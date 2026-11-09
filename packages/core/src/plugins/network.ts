@@ -2,6 +2,7 @@ import { MAX_SOCKET_MESSAGE_SIZE } from '@capybara-devtools/protocol';
 import type { Plugin } from '../client.js';
 import { isXhrFetch, patchFetch } from './network/fetch.js';
 import { resolveSettings, type NetworkPluginOptions } from './network/settings.js';
+import { requestTiming } from './network/timing.js';
 import { patchXhr } from './network/xhr.js';
 import { hookWebSockets } from './websocket.js';
 
@@ -15,7 +16,8 @@ export function networkPlugin(options: NetworkPluginOptions = {}): Plugin {
     name: 'network',
     setup(ctx) {
       const settings = resolveSettings(options);
-      const teardowns: Array<() => void> = [() => settings.failures.stop()];
+      if (options.timing !== false) settings.timing = requestTiming(ctx);
+      const teardowns: Array<() => void> = [() => settings.failures.stop(), () => settings.timing?.stop()];
       const fetchOverXhr = options.xhr !== false && isXhrFetch();
       if (options.fetch !== false && !fetchOverXhr) teardowns.push(patchFetch(ctx, settings));
       if (options.xhr !== false) teardowns.push(patchXhr(ctx, settings, fetchOverXhr));

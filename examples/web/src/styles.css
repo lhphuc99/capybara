@@ -88,3 +88,39 @@ button:hover {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
 }
+
+.perf-banner {
+  margin-bottom: 16px;
+  padding: 120px 16px;
+  border-radius: 8px;
+  background: #ffe9a8;
+  color: #3d2c00;
+  font-weight: 600;
+}
+
+.perf-hero {
+  display: block;
+  width: 100%;
+  max-width: 960px;
+  height: auto;
+  margin-bottom: 12px;
+  border-radius: 8px;
+}
+
+.perf-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.perf-hint,
+.perf-note {
+  font-size: 13px;
+}
+
+.perf-list {
+  max-height: 260px;
+  overflow: auto;
+  font-size: 12px;
+}

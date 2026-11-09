@@ -1,5 +1,6 @@
 import { MAX_BODY_SIZE } from '@capybara-devtools/protocol';
 import { failureExplainer, type FailureExplainer } from './failure.js';
+import type { RequestTiming } from './timing.js';
 
 export interface NetworkPluginOptions {
   /** Patch `fetch`. Where fetch runs on XHR (whatwg-fetch), its requests are recorded once, by the XHR patch, as fetch. */
@@ -15,6 +16,8 @@ export interface NetworkPluginOptions {
   maxMessageSize?: number;
   /** Header names (case-insensitive) whose values are replaced with "[redacted]". */
   redactHeaders?: string[];
+  /** How long each step of a request took, from the browser's Resource Timing, where it reports it. Default true. */
+  timing?: boolean;
 }
 
 export interface Settings {
@@ -22,6 +25,7 @@ export interface Settings {
   isIgnored(url: string): boolean;
   redact(headers: Record<string, string>): Record<string, string>;
   failures: FailureExplainer;
+  timing?: RequestTiming;
 }
 
 export function resolveSettings(options: NetworkPluginOptions): Settings {

@@ -30,6 +30,12 @@ function mockApi(): Plugin {
         if (req.url?.startsWith('/api/socket')) sockets.handleUpgrade(req, socket, head, (ws) => sockets.emit('connection', ws, req));
       });
     },
+    // `vite build` then `vite preview` measures the production build against the same API.
+    configurePreviewServer(server) {
+      server.middlewares.use('/api', (req, res) => {
+        void handle(req, res);
+      });
+    },
   };
 }
 
@@ -63,6 +69,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(200, { ok: true, waitedMs: 1_500 });
   }
   if (url.pathname === '/error') return json(500, { error: 'Internal Server Error', code: 'E_DB_TIMEOUT' });
+  if (url.pathname === '/slow-image') {
+    // A large picture that arrives late: with ?perf=lcp, the page's Largest Contentful Paint, which then needs improvement.
+    await new Promise((resolve) => setTimeout(resolve, 2_600));
+    res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+    return res.end(heroSvg());
+  }
   if (url.pathname === '/stream') {
     // One line every 300 ms, as AI APIs stream an answer.
     res.writeHead(200, { 'content-type': 'application/x-ndjson' });
@@ -74,6 +86,22 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end();
   }
   return json(404, { error: `No mock for ${req.method} ${url.pathname}` });
+}
+
+/**
+ * Tea bushes in rows, detailed enough to weigh about 100 KB: Chrome leaves images under 0.05 bits per pixel out of
+ * LCP, taking them for placeholders, and a few shapes over 960 by 360 pixels would be one.
+ */
+function heroSvg(): string {
+  let seed = 7;
+  const random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const leaves: string[] = [];
+  for (let i = 0; i < 2_400; i++) {
+    const x = (random() * 960).toFixed(1);
+    const y = (120 + random() * 240).toFixed(1);
+    leaves.push(`<ellipse cx="${x}" cy="${y}" rx="${(3 + random() * 6).toFixed(1)}" ry="${(2 + random() * 3).toFixed(1)}" fill="hsl(${Math.round(90 + random() * 50)} ${Math.round(35 + random() * 30)}% ${Math.round(28 + random() * 30)}%)"/>`);
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360"><rect width="960" height="360" fill="#f6d9a8"/><circle cx="760" cy="80" r="50" fill="#f4a259"/>${leaves.join('')}</svg>`;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

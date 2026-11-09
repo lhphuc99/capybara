@@ -65,6 +65,7 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
       headers: settings.redact(info.headers),
       body: previewRequestBody(body, settings.maxBody, findHeader(info.headers, 'content-type')),
     });
+    settings.timing?.track(id, absoluteUrl(info.url), start);
 
     let failure: 'error' | 'timeout' | 'abort' | undefined;
     const listeners: Record<string, () => void> = {

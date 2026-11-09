@@ -8,6 +8,8 @@ export type { SocketFactory, SocketLike } from './transport.js';
 export { consolePlugin, type ConsolePluginOptions } from './plugins/console.js';
 export { networkPlugin } from './plugins/network.js';
 export type { NetworkPluginOptions } from './plugins/network.js';
+export { observePerformance, performancePlugin } from './plugins/performance/index.js';
+export type { ObserveOptions, PerfEmit, PerformancePlatform, PerformancePluginOptions, WebVitalsLike } from './plugins/performance/index.js';
 export { hookWebSockets } from './plugins/websocket.js';
 export type { WebSocketEventKind, WebSocketHookOptions } from './plugins/websocket.js';
 export { storagePlugin } from './plugins/storage.js';

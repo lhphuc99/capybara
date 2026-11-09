@@ -204,8 +204,12 @@ export interface NetworkTimingPayload {
   /** Sending the request. */
   sent?: number;
   /** Request sent to first byte of the response: the server's time plus the round trip. */
-  waiting: number;
-  download: number;
+  waiting?: number;
+  download?: number;
+  /** The browser hid the steps: another origin without `Timing-Allow-Origin`. Only the total is known. */
+  hidden?: boolean;
+  /** Milliseconds from the start to the last byte, as the browser measured it. */
+  total?: number;
   /** e.g. `h2`, `http/1.1`. */
   protocol?: string;
   /** Answered from the browser's cache, or by a service worker. */
@@ -393,6 +397,8 @@ export interface PerfEnvPayload {
   entryTypes?: string[];
   /** Only development builds of React report render times. */
   react?: { version?: string; profiling: boolean };
+  /** Why part of the measuring stopped, e.g. React internals it could not read. */
+  notes?: string[];
   /** CPU and network conditions Capybara applied through the DevTools protocol, and since when (epoch ms). */
   conditions?: { cpu?: number; network?: string; cacheDisabled?: boolean; since: number };
 }
@@ -578,6 +584,8 @@ export interface PerfCommit {
   duration: number;
   /** The slowest ones, by `self`. */
   components: PerfComponentTime[];
+  /** The walk of a large tree stopped early, so components further down are missing. */
+  truncated?: boolean;
 }
 
 export interface PerfRenderPayload {

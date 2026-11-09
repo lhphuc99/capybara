@@ -117,7 +117,10 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
     }
     case 'renders': {
       const components = topComponents(slice.commits, options.limit ?? 20).filter((component) => !matcher || matcher.test(component.name));
-      lines.push(`${count(slice.commits.length, 'React commit')}; components by their own render time, children left out:`);
+      const truncated = slice.commits.filter((commit) => commit.truncated).length;
+      lines.push(
+        `${count(slice.commits.length, 'React commit')}; components by their own render time, child components left out${truncated > 0 ? `; ${truncated} commits had trees too large to walk whole` : ''}:`,
+      );
       for (const component of components) {
         lines.push(`${component.name}  ${duration(component.self)} self  ${duration(component.total)} with children  ${count(component.count, 'render')} in ${count(component.commits, 'commit')}${component.mounts ? `, ${component.mounts} mounts` : ''}`);
       }
@@ -226,7 +229,8 @@ function interactionLines(slice: PerfSlice, interaction: PerfInteractionEntry, l
   const { frames, commits } = overlapping(slice, interaction.start, interaction.start + interaction.duration);
   const components = topComponents(commits, 5);
   if (components.length > 0) {
-    lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}`);
+    const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
+    lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
   }
   for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  '));
   return lines;
