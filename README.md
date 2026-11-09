@@ -2,7 +2,7 @@
 
 # Capybara
 
-Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state (Redux, Zustand, XState, MobX, TanStack Query, SWR, React Context), streamed live to a local UI.
+Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state (Redux, Zustand, XState, MobX, TanStack Query, SWR, React Context), and what makes a web page slow, streamed live to a local UI.
 
 **[Website](https://capybara.lhphuc.com)** · [Download](https://capybara.lhphuc.com/#download)
 
@@ -247,6 +247,24 @@ Capybara never sends the app's `Authorization` header or cookies. It does not se
 
 React Native has no CORS. With the SDK, failed XHR and axios requests (and `fetch` in bare React Native, which runs on XHR) show the error text from the native networking layer instead of "Network request failed".
 
+### Why a page is slow (web)
+
+With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, and [`get_performance`](#ai-assistants-mcp) tells an AI assistant the same:
+
+- **Web Vitals** (LCP, INP, CLS, FCP, TTFB) of each page load, and of each route of a single-page app where Chrome reports soft navigations, rated against Google's thresholds, each with what caused it. Click one for its parts: for LCP, the wait for the first byte, how late the image started loading, how long it took to arrive (and how much of that was the server) and to paint.
+- **Interactions**: every click, tap or key press of 16 ms or more, split into input delay, processing and presentation. Their details say what took the time, with the handler that ran, the React components that rendered and for how long, and the scripts the browser ran, on one time axis. The app's own scripts point to their line in your source files, read from the dev server's source maps as stack traces are; libraries are named by their file.
+- **Long frames** with their scripts, **layout shifts** with the elements that moved and how far, a **waterfall** of what the page loaded (the dev server's own modules hidden until you ask for them), `performance.mark()` and `measure()`, and **React render times** by commit and by component.
+- While the overview is open, a monitor samples the JS heap (Chrome and Edge), the number of DOM nodes and the frame rate once a second. **Highlight in page** outlines an element in the page for a moment.
+- In the Network tab, a request's **Timing** shows its steps (queueing, DNS, connecting, waiting for the server, download) and the server's own `Server-Timing`.
+
+Numbers from a development build run higher than in production: Vite serves every module on its own, and React's development build does more work. The tab says so. Compare before and after a change rather than against the thresholds, or measure a production build: pass `allowProduction: true` to `init()`, then run `vite build && vite preview` (`next build && next start` in Next.js). **Clear** empties the lists to measure again; each page load's Web Vitals stay until it reloads. Hot updates don't reload the page, so INP and CLS keep adding up until you do.
+
+- React render times come from React's development build, and only when `init()` runs before react-dom loads, as shown [for the web](#web-react-vite-nextjs-client).
+- Chrome and Edge report everything. Safari and Firefox report no layout shifts or long frames, so CLS stays empty and slow interactions come without the scripts that ran.
+- Elements are named by a selector precise enough to find them again, the text of a button or link, a field's label, and the React component and handler behind them; never by what is typed into a field.
+- `init({ performance: false })` turns it off. It adds about 11 KB (brotli) to a bundle with the SDK, half of it the `web-vitals` library.
+- React Native and Flutter apps are not measured yet.
+
 ### Optional React Native SDK (storage editing)
 
 As on [the web](#web-react-vite-nextjs-client), call `init()` in a file of its own and import it on the first line of the app's entry file:
@@ -314,7 +332,7 @@ Packages land in `apps/desktop/release/`, named like `Capybara-0.1.0-win-x64.exe
 
 ## AI assistants (MCP)
 
-`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage and state. When you ask it to, the assistant can also change the app's storage, refetch or reset its queries, and clear what Capybara recorded. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
+`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and the performance of web pages. When you ask it to, the assistant can also change the app's storage, refetch or reset its queries, and clear what Capybara recorded. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
 
 ```bash
 claude mcp add capybara -- npx capybara-devtools mcp    # Claude Code
@@ -349,9 +367,10 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_state` | The app's state stores with their ids and latest change, or one store's current state, whole or at a `path` such as `cart.items[0]` |
 | `get_state_actions` | Changes to the stores, newest last: the action and the paths it changed, with skipped and missed changes marked; one change in full by `seq`. Works after the app disconnects |
 | `get_queries` | TanStack Query and SWR entries, filtered by status (`error`, `pending`, `success`, `fetching`, `stale`) or key; one entry's data by `key` |
+| `get_performance` | Why a web page is slow: the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components and scripts behind them (scripts mapped to source files), long frames, layout shifts, slow resources, React render times and marks. `section` picks one list and `search` filters it |
 | `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on |
 | `act_on_query` | Refetch, invalidate, reset, cancel or remove a TanStack Query query, or revalidate, clear or reset an SWR key, as the State tab's buttons do |
-| `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its state changes), or remove a disconnected app from the list |
+| `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its state changes or its performance entries), or remove a disconnected app from the list |
 
 - The tools that change things are marked as such, so clients that confirm such tools ask you first, and the server tells the assistant to use them only when you ask. `capybara mcp --read-only` leaves them out. The others only read; `diagnose_request` sends the request's preflight and, for GET and HEAD, the request itself again from this computer, without the app's credentials.
 - What the tools return goes to the AI model. Values that look like credentials are replaced with `[hidden]`: Authorization and cookie headers, JSON keys and query parameters such as `token`, `password`, `jwt` or `privateKey`, and storage keys such as `authToken`. In state, so are values at a path through such a key, the rest of an action whose type names one (`auth/setToken`), and the data of a query or SWR key named like one. JWTs, `Bearer …` values and Stripe, GitHub, Slack and AWS keys are hidden in the keys and errors of queries and SWR entries. Empty values (`null`, `undefined`, `false`, `''`) are shown as they are, so a signed-out app reads differently from a signed-in one. A credential under an ordinary name still reaches the model, as in storage. Pass `--show-secrets` to turn that off.

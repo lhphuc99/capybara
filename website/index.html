@@ -6,7 +6,7 @@
     <title>Capybara · Debug React Native, Flutter and web apps from one place</title>
     <meta
       name="description"
-      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod and Bloc, streamed live to a local UI. Free and open source for macOS, Windows and Linux."
+      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage, state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod and Bloc, and what makes a web page slow, streamed live to a local UI. Free and open source for macOS, Windows and Linux."
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="./src/assets/logo.svg" />
@@ -16,7 +16,7 @@
     <meta property="og:title" content="Capybara" />
     <meta
       property="og:description"
-      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and app state, streamed live to a local UI."
+      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage, app state and web performance, streamed live to a local UI."
     />
     <meta property="og:image" content="https://capybara.lhphuc.com/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -51,9 +51,9 @@
             <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
             <h1>Debug React Native, Flutter and web apps from one place</h1>
             <p class="lead">
-              Logs, network (including WebSockets), storage, and state from Redux, Zustand, TanStack Query, SWR, React Context,
-              Riverpod and Bloc, streamed live from your app to a local UI. React Native 0.85 and later needs no SDK for logs, network
-              and storage, and Flutter none for logs and network.
+              Logs, network (including WebSockets), storage, state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod
+              and Bloc, and what makes a web page slow, streamed live from your app to a local UI. React Native 0.85 and later needs
+              no SDK for logs, network and storage, and Flutter none for logs and network.
             </p>
             <div class="actions">
               <a class="button primary" id="hero-download" href="#download">Download</a>
@@ -114,6 +114,61 @@
                     height="620"
                     loading="lazy"
                     alt="A failed request explained: blocked by CORS because the response has no Access-Control-Allow-Origin header."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>Find what makes a page slow</h3>
+                <p>
+                  LCP, INP, CLS, FCP and TTFB for each page load and route, each with what caused it: the image that painted last
+                  and whether it waited on the server, the click behind INP, the element that moved. Next to them, the page's
+                  slowest interactions, longest frames, React renders and resources.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-dark.webp 1x, ./src/assets/screenshots/performance-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-light.webp"
+                    srcset="./src/assets/screenshots/performance-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="The Performance tab: a page's Web Vitals with what caused each, and its slowest interactions, longest frames, React renders, resources and layout shifts."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>See why a click was slow</h3>
+                <p>
+                  Each click, tap or key press split into input delay, processing and paint: the handler that ran, the React
+                  components that rendered and for how long, and the scripts behind a long frame, down to the line in your source.
+                  Numbers from a development build say so; compare before and after a fix, or
+                  <a href="https://github.com/lhphuc99/capybara#why-a-page-is-slow-web">measure a production build</a>.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-interaction-dark.webp 1x, ./src/assets/screenshots/performance-interaction-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-interaction-light.webp"
+                    srcset="./src/assets/screenshots/performance-interaction-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="A slow click explained: 420 ms to the next paint, 236 ms of it React rendering ProductList, with the long frame and its scripts on one time axis."
                   />
                 </picture>
               </figure>
@@ -262,7 +317,7 @@
               <h3>Ask your AI assistant</h3>
               <p>
                 Capybara's MCP server lets Claude Code, Cursor and other MCP clients add Capybara to your app, then read and filter
-                its logs, requests, storage and state, with credentials hidden.
+                its logs, requests, storage, state and performance, with credentials hidden.
               </p>
             </article>
           </div>
@@ -381,7 +436,7 @@ if (import.meta.env.DEV) init({ appName: 'My web app' });</code></pre>
                       <button type="button" class="copy-button" data-copy>Copy</button>
                     </div>
                   </li>
-                  <li>Then ask it about your app: its logs, failed requests, storage and state.</li>
+                  <li>Then ask it about your app: its logs, failed requests, storage and state, or why a page is slow.</li>
                 </ol>
               </div>
             </article>

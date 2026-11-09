@@ -102,15 +102,15 @@ const scenes = {
   },
   performance: {
     app: apps.web,
-    height: 800,
+    height: 620,
     async show(page) {
       await page.click('.tabs [role=tab]', 'Performance');
-      await page.waitFor('.pf-monitor .pf-spark');
+      await page.waitFor('.pf-vitals .pf-card');
     },
   },
   'performance-interaction': {
     app: apps.web,
-    height: 800,
+    height: 620,
     async show(page) {
       await page.click('.tabs [role=tab]', 'Performance');
       await page.click('.pf-subbar [role=tab]', 'Interactions');
