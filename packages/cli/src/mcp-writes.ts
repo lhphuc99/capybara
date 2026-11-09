@@ -165,10 +165,10 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
     {
       title: "Clear a session's records",
       description:
-        "Clears what Capybara recorded for an app, as the Clear button does: its logs, requests, WebSocket messages and state changes, or with scope state only the state changes. The app keeps running and what it does next is recorded as before.",
+        "Clears what Capybara recorded for an app, as the Clear button does: its logs, requests, WebSocket messages, state changes and performance entries, or with scope state only the state changes, with scope perf only the performance entries (each page load's Web Vitals stay). The app keeps running and what it does next is recorded as before.",
       inputSchema: {
         session,
-        scope: z.enum(['all', 'state']).optional().describe('all (the default) or state.'),
+        scope: z.enum(['all', 'state', 'perf']).optional().describe('all (the default), state or perf.'),
       },
       annotations: changes,
     },
@@ -176,10 +176,11 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
       run(async () => {
         const { sessions } = await connection.listSessions();
         const meta = pickSession(sessions, args.session);
-        await connection.clear(meta.info.id, args.scope === 'state' ? 'state' : undefined);
-        return args.scope === 'state'
-          ? `Cleared the state changes recorded for ${sessionHeader(meta)}.`
-          : `Cleared the logs, requests, WebSocket messages and state changes recorded for ${sessionHeader(meta)}.`;
+        const scope = args.scope === 'state' || args.scope === 'perf' ? args.scope : undefined;
+        await connection.clear(meta.info.id, scope);
+        if (scope === 'state') return `Cleared the state changes recorded for ${sessionHeader(meta)}.`;
+        if (scope === 'perf') return `Cleared the performance entries recorded for ${sessionHeader(meta)}; the Web Vitals of each page load stay.`;
+        return `Cleared the logs, requests, WebSocket messages, state changes and performance entries recorded for ${sessionHeader(meta)}.`;
       }),
   );
 

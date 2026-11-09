@@ -4,7 +4,9 @@ import {
   type CapybaraEvent,
   type CommandResult,
   type NetworkDiagnosis,
+  type ScriptPosition,
   type ServerInfo,
+  type SourcePosition,
   type ServerToViewer,
   type SessionMeta,
   type StateCommands,
@@ -79,8 +81,13 @@ export class ViewerConnection {
     return this.request((id) => ({ t: 'diagnose', id, sessionId, requestId }), DIAGNOSE_TIMEOUT_MS);
   }
 
-  /** Clears what the server recorded of the session, or only its state changes, as the UI's Clear does. */
-  clear(sessionId: string, scope?: 'state'): Promise<void> {
+  /** Script positions of a web page mapped to its source files by the server, null where nothing maps. */
+  locate(sessionId: string, positions: ScriptPosition[]): Promise<Array<SourcePosition | null>> {
+    return this.request((id) => ({ t: 'locate', id, sessionId, positions }), TIMEOUT_MS);
+  }
+
+  /** Clears what the server recorded of the session, or only its state changes or performance entries, as the UI's Clear does. */
+  clear(sessionId: string, scope?: 'state' | 'perf'): Promise<void> {
     return this.confirmed(`cleared ${sessionId}`, scope ? { t: 'clear', sessionId, scope } : { t: 'clear', sessionId });
   }
 

@@ -4,6 +4,7 @@ import type { CapybaraEvent } from '@capybara-devtools/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createServer } from '../src/server.js';
+import { mapScriptPositions } from '../src/source-maps.js';
 import { localWebOrigin, needsSymbolication, symbolicateEvents } from '../src/symbolicate.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -284,5 +285,68 @@ describe('server: stacks of React Native errors', () => {
     expect(viewer.messages.filter((m) => m.t === 'events' || m.t === 'cleared').map((m) => m.t)).toEqual(['events', 'cleared']);
     viewer.ws.send(JSON.stringify({ t: 'history', sessionId: 'app-1' }));
     await vi.waitFor(() => expect(viewer.messages.find((m) => m.t === 'history')?.events).toEqual([]));
+  });
+});
+
+describe('script positions of long frames', () => {
+  // `export function run` starts on the third line of the fake Vite module, which its map points at App.tsx:49:43.
+  const RUN = 'const a = 1;\nconst b = 2;\n'.length + 4;
+
+  it('maps UTF-16 offsets and lines of the dev server\'s scripts to their sources, and nothing else', async () => {
+    const dev = await fakeDevServer();
+    const signal = AbortSignal.timeout(5_000);
+    const mapped = await mapScriptPositions(
+      [
+        { url: `${dev.origin}/src/App.tsx`, offset: RUN },
+        { url: `${dev.origin}/_next/static/chunks/page.js`, line: 2, column: 11 },
+        { url: 'http://cdn.example.test/lib.js', offset: 10 },
+        { url: `${dev.origin}/src/App.tsx`, offset: -1 },
+        { url: `${dev.origin}/admin/delete`, offset: 0 },
+      ],
+      dev.origin,
+      signal,
+    );
+    expect(mapped).toEqual([
+      { file: 'src/App.tsx', line: 49, column: 43 },
+      { file: '/Users/dev/shop/app/page.tsx', line: 31, column: 71, name: 'onClick' },
+      null,
+      null,
+      null,
+    ]);
+    // The module and the chunk once each, though App.tsx was asked for twice.
+    expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
+  });
+
+  it('answers a viewer\'s locate for a page on this computer, and refuses other sessions', async () => {
+    const dev = await fakeDevServer();
+    const server = createServer({ port: 0, host: '127.0.0.1', version: 'test' });
+    const { port } = await server.start();
+    cleanups.push(() => server.close());
+    const open = (path: string, headers: Record<string, string> = {}) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
+      cleanups.push(() => ws.terminate());
+      const messages: any[] = [];
+      ws.on('message', (data) => messages.push(JSON.parse(data.toString())));
+      return { ws, messages, opened: new Promise((resolve) => ws.once('open', resolve)) };
+    };
+    const hello = (id: string, url?: string) => ({
+      t: 'hello',
+      protocol: 1,
+      session: { id, appName: 'Shop', platform: url ? 'web' : 'ios', sdk: { name: 'test', version: '0' }, startedAt: 1, ...(url && { url }) },
+    });
+    const page = open('/client');
+    const phone = open('/client');
+    const viewer = open('/viewer', { origin: `http://127.0.0.1:${port}` });
+    await Promise.all([page.opened, phone.opened, viewer.opened]);
+    page.ws.send(JSON.stringify(hello('web-1', `${dev.origin}/`)));
+    phone.ws.send(JSON.stringify(hello('app-1')));
+    await vi.waitFor(() => expect(page.messages.some((m) => m.t === 'welcome') && phone.messages.some((m) => m.t === 'welcome')).toBe(true));
+
+    viewer.ws.send(JSON.stringify({ t: 'locate', id: 'l1', sessionId: 'web-1', positions: [{ url: `${dev.origin}/src/App.tsx`, offset: RUN }] }));
+    viewer.ws.send(JSON.stringify({ t: 'locate', id: 'l2', sessionId: 'app-1', positions: [{ url: `${dev.origin}/src/App.tsx`, offset: RUN }] }));
+    await vi.waitFor(() => expect(viewer.messages.filter((m) => m.t === 'result')).toHaveLength(2), { timeout: 3_000 });
+    const result = (id: string) => viewer.messages.find((m) => m.t === 'result' && m.id === id);
+    expect(result('l1')).toEqual({ t: 'result', id: 'l1', ok: true, result: [{ file: 'src/App.tsx', line: 49, column: 43 }] });
+    expect(result('l2')).toMatchObject({ ok: false, error: expect.stringContaining('served from this computer') });
   });
 });

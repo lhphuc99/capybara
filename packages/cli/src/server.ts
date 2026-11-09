@@ -4,12 +4,15 @@ import { networkInterfaces } from 'node:os';
 import {
   CLIENT_PATH,
   COMMAND_TIMEOUT_MS,
+  PERF_MAX_LOCATE,
   PROTOCOL_VERSION,
   VIEWER_PATH,
   type ClientToServer,
   type CommandResult,
   type CapybaraEvent,
+  type EventKind,
   type EventOf,
+  type EventPayloads,
   type LatestVersions,
   type ServerInfo,
   type ServerToClient,
@@ -22,6 +25,7 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { diagnoseRequest } from './diagnose.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
+import { mapScriptPositions } from './source-maps.js';
 import { localWebOrigin, needsSymbolication, symbolicateEvents } from './symbolicate.js';
 
 export { reverseAndroidPorts } from './adb.js';
@@ -54,6 +58,13 @@ export interface ServerOptions {
    * push logs and requests out. The latest `state.store` of each store is kept regardless. Default 2000.
    */
   maxStateEvents?: number;
+  /**
+   * `perf.*` events kept per session, apart from the others for the same reason as state. What each source can
+   * measure, each navigation and its latest Web Vitals are kept regardless. Default 3000.
+   */
+  maxPerfEvents?: number;
+  /** `perf.samples` kept per session, apart again: one comes each second while someone watches. Default 600. */
+  maxPerfSamples?: number;
   /** Milliseconds to wait for an app to answer a command. Default 10s. */
   commandTimeout?: number;
   version?: string;
@@ -82,8 +93,16 @@ export interface RecordedSession {
   /** In seq order, state included. */
   events: CapybaraEvent[];
   lastSeq: number;
+  /** The seq of the newest stored event; missing from servers that kept the app's own seq. */
+  seq?: number;
   lastSeen: number;
   address?: string;
+}
+
+/** Adds events to a session from inside this process, e.g. what a bridge measures on a page that runs the SDK. */
+export interface SessionSink {
+  emit<K extends EventKind>(kind: K, payload: EventPayloads[K], ts?: number): void;
+  close(): void;
 }
 
 export interface CapybaraServer {
@@ -101,6 +120,11 @@ export interface CapybaraServer {
   setFlutterAttach(attach: ((uri: string) => Promise<{ appName: string }>) | undefined): void;
   /** The sessions it keeps, oldest first, for a server that takes over from it (`ServerOptions.sessions`). */
   recorded(): RecordedSession[];
+  /**
+   * A second source for a session an app opened, numbered after the app's events; undefined when there is no such
+   * session. Only code in this process can join: apps on the network reach `/client`, where one socket owns a session.
+   */
+  join(sessionId: string): SessionSink | undefined;
 }
 
 interface Session {
@@ -113,7 +137,20 @@ interface Session {
     /** The latest `state.store` of each store, by store id, oldest first. */
     stores: Map<string, EventOf<'state.store'>>;
   };
+  perf: {
+    /** All `perf.*` but samples and what is pinned. */
+    events: CapybaraEvent[];
+    samples: CapybaraEvent[];
+    /** What stays through a clear, by `pinKey`, oldest first. */
+    pins: Map<string, CapybaraEvent>;
+  };
+  /** The app's own seq of the newest event it sent, so what it replays after a reconnect is recognised. */
   lastSeq: number;
+  /**
+   * Stored events are numbered by the server, since a bridge can add events between the app's: viewers merge and page
+   * by these.
+   */
+  seq: number;
   socket: WebSocket | null;
   lastSeen: number;
   /** The device's address, when the app connects from another one. */
@@ -133,6 +170,12 @@ interface PendingCommand {
 const HEARTBEAT_MS = 15_000;
 const LATEST_REFRESH_MS = 12 * 60 * 60 * 1_000;
 const MAX_PINNED_STORES = 200;
+/** Up to 4 sources, and 50 navigations with 5 metrics each. */
+const MAX_PERF_PINS = 300;
+/** A bridge's events reach viewers together, as an app's arrive in batches. */
+const SINK_BATCH_MS = 20;
+/** Fetching scripts and their maps from the dev server; what is not in by then stays unmapped. */
+const LOCATE_TIMEOUT_MS = 5_000;
 const MAX_HINTS = 10;
 /** Characters of events per part of a history sent in parts. */
 const HISTORY_PART_CHARS = 4 * 1024 * 1024;
@@ -141,6 +184,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const maxSessions = options.maxSessions ?? 20;
   const maxEvents = options.maxEventsPerSession ?? 5_000;
   const maxStateEvents = options.maxStateEvents ?? 2_000;
+  const maxPerfEvents = options.maxPerfEvents ?? 3_000;
+  const maxPerfSamples = options.maxPerfSamples ?? 600;
   const commandTimeout = options.commandTimeout ?? COMMAND_TIMEOUT_MS;
   const allowedOrigins = options.allowedOrigins ?? [];
   const sessions = new Map<string, Session>();
@@ -248,13 +293,15 @@ export function createServer(options: ServerOptions): CapybaraServer {
     info: s.info,
     connected: s.socket !== null,
     lastSeen: s.lastSeen,
-    eventCount: s.events.length + s.state.events.length + s.state.stores.size,
+    eventCount: s.events.length + s.state.events.length + s.state.stores.size + s.perf.events.length + s.perf.samples.length + s.perf.pins.size,
     ...(s.address && { address: s.address }),
   });
 
-  // The UI skips events at or below the last seq it applied, so the three lists must merge in seq order.
+  // The UI skips events at or below the last seq it applied, so the lists must merge in seq order.
   const history = (s: Session): CapybaraEvent[] =>
-    [...s.events, ...s.state.stores.values(), ...s.state.events].sort((a, b) => a.seq - b.seq);
+    [...s.events, ...s.state.stores.values(), ...s.state.events, ...s.perf.pins.values(), ...s.perf.events, ...s.perf.samples].sort(
+      (a, b) => a.seq - b.seq,
+    );
 
   const serverInfo = (viewer?: WebSocket): ServerInfo => ({
     version: options.version ?? '0.0.0',
@@ -314,7 +361,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
         info,
         events: [],
         state: { events: [], stores: new Map() },
+        perf: { events: [], samples: [], pins: new Map() },
         lastSeq: 0,
+        seq: 0,
         socket: ws,
         lastSeen: Date.now(),
         address,
@@ -339,8 +388,29 @@ export function createServer(options: ServerOptions): CapybaraServer {
     stores.delete(stale.payload.store.id);
   };
 
+  const keepPerf = (session: Session, event: CapybaraEvent) => {
+    const key = pinKey(event);
+    if (key) {
+      const { pins } = session.perf;
+      // Re-inserting moves it to the end, so the map stays oldest first.
+      pins.delete(key);
+      pins.set(key, event);
+      if (pins.size > MAX_PERF_PINS) {
+        // What each source measures is a handful of pins and explains everything else, so it stays longest.
+        const oldest = [...pins.keys()].find((pinned) => !pinned.startsWith('env:')) ?? pins.keys().next().value!;
+        pins.delete(oldest);
+      }
+    } else if (event.kind === 'perf.samples') {
+      session.perf.samples.push(event);
+    } else {
+      session.perf.events.push(event);
+    }
+  };
+
   const keep = (session: Session, event: CapybaraEvent) => {
-    if (!event.kind.startsWith('state.')) {
+    if (event.kind.startsWith('perf.')) {
+      keepPerf(session, event);
+    } else if (!event.kind.startsWith('state.')) {
       session.events.push(event);
     } else if (event.kind === 'state.store' && typeof event.payload?.store?.id === 'string') {
       pin(session.state.stores, event);
@@ -355,7 +425,10 @@ export function createServer(options: ServerOptions): CapybaraServer {
       info: recorded.info,
       events: [],
       state: { events: [], stores: new Map() },
+      perf: { events: [], samples: [], pins: new Map() },
       lastSeq: recorded.lastSeq,
+      // Servers before 0.9 stored the app's own seq.
+      seq: recorded.seq ?? recorded.events.reduce((highest, event) => Math.max(highest, event.seq), recorded.lastSeq),
       socket: null,
       lastSeen: recorded.lastSeen,
       address: recorded.address,
@@ -388,12 +461,14 @@ export function createServer(options: ServerOptions): CapybaraServer {
   };
 
   const store = (session: Session, fresh: CapybaraEvent[]) => {
-    for (const event of fresh) keep(session, event);
-    if (session.events.length > maxEvents) session.events.splice(0, session.events.length - maxEvents);
-    const timeline = session.state.events;
-    if (timeline.length > maxStateEvents) timeline.splice(0, timeline.length - maxStateEvents);
+    const stored = fresh.map((event) => ({ ...event, seq: ++session.seq }));
+    for (const event of stored) keep(session, event);
+    trimTo(session.events, maxEvents);
+    trimTo(session.state.events, maxStateEvents);
+    trimTo(session.perf.events, maxPerfEvents);
+    trimTo(session.perf.samples, maxPerfSamples);
     session.lastSeen = Date.now();
-    broadcast({ t: 'events', sessionId: session.info.id, events: fresh });
+    broadcast({ t: 'events', sessionId: session.info.id, events: stored });
   };
 
   /** Runs `task` once the batches still waiting for Metro are stored, so nothing overtakes them. */
@@ -519,6 +594,23 @@ export function createServer(options: ServerOptions): CapybaraServer {
     }
   };
 
+  const locate = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'locate' }>) => {
+    const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    const session = sessions.get(message.sessionId);
+    if (!session) return fail('This session is gone');
+    const origin = localWebOrigin(session.info);
+    if (!origin) return fail('Only pages served from this computer can be mapped to their source files');
+    if (!Array.isArray(message.positions)) return fail('No positions given');
+    try {
+      // Positions a map does not come for in time stay unmapped (null), like stack frames.
+      const signal = AbortSignal.any([AbortSignal.timeout(LOCATE_TIMEOUT_MS), closing.signal]);
+      const result = await mapScriptPositions(message.positions.slice(0, PERF_MAX_LOCATE), origin, signal);
+      send(viewer, { t: 'result', id: message.id, ok: true, result });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   /**
    * A busy session's history can pass what a client takes in one message (ws stops at 100 MiB) and even what one
    * string can hold, so viewers that ask get it in parts.
@@ -575,15 +667,23 @@ export function createServer(options: ServerOptions): CapybaraServer {
         case 'stop':
           stop(ws, message);
           break;
+        case 'locate':
+          void locate(ws, message);
+          break;
         case 'clear': {
           const session = sessions.get(message.sessionId);
           if (!session) break;
-          const scope = message.scope === 'state' ? 'state' : undefined;
+          const scope = message.scope === 'state' || message.scope === 'perf' ? message.scope : undefined;
           const clear = () => {
             // lastSeq stays, so events the app replays later are still recognised as already seen.
             if (!scope) session.events = [];
             // Registered stores stay: the app still has them, and their current state can still be read.
-            session.state.events = [];
+            if (scope !== 'perf') session.state.events = [];
+            // Pins stay: Web Vitals belong to a page load, and are measured again by reloading.
+            if (scope !== 'state') {
+              session.perf.events = [];
+              session.perf.samples = [];
+            }
             broadcast(scope ? { t: 'cleared', sessionId: message.sessionId, scope } : { t: 'cleared', sessionId: message.sessionId });
           };
           // Batches waiting for Metro arrived before the clear, so they are cleared too.
@@ -674,10 +774,61 @@ export function createServer(options: ServerOptions): CapybaraServer {
         info: s.info,
         events: history(s),
         lastSeq: s.lastSeq,
+        seq: s.seq,
         lastSeen: s.lastSeen,
         ...(s.address && { address: s.address }),
       })),
+
+    join(sessionId) {
+      const session = sessions.get(sessionId);
+      if (!session) return undefined;
+      let batch: CapybaraEvent[] = [];
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let open = true;
+      const current = () => !closed && sessions.get(sessionId) === session;
+      const flush = () => {
+        timer = undefined;
+        const events = batch;
+        batch = [];
+        if (events.length === 0 || !current()) return;
+        // Batches of the app still waiting for their stacks to be mapped came first.
+        if (session.queue) inOrder(session, () => (current() ? store(session, events) : undefined));
+        else store(session, events);
+      };
+      return {
+        emit(kind, payload, ts = Date.now()) {
+          if (!open) return;
+          batch.push({ seq: 0, ts, kind, payload } as CapybaraEvent);
+          timer ??= setTimeout(flush, SINK_BATCH_MS);
+        },
+        close() {
+          if (!open) return;
+          open = false;
+          clearTimeout(timer);
+          flush();
+        },
+      };
+    },
   };
+}
+
+/** Where a `perf.*` event is pinned, through clears and past the ring; undefined for those the ring keeps. */
+function pinKey(event: CapybaraEvent): string | undefined {
+  const payload = event.payload as Record<string, unknown> | undefined;
+  switch (event.kind) {
+    case 'perf.env':
+      return typeof payload?.source === 'string' ? `env:${payload.source}` : undefined;
+    case 'perf.navigation':
+      return typeof payload?.id === 'number' ? `navigation:${payload.id}` : undefined;
+    case 'perf.metric':
+      return typeof payload?.navigation === 'number' && typeof payload.name === 'string' ? `metric:${payload.navigation}:${payload.name}` : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function trimTo(list: unknown[], max: number) {
+  if (list.length > max) list.splice(0, list.length - max);
 }
 
 /** Where phones on the network reach a server listening on `bound`: nowhere when that is loopback. */

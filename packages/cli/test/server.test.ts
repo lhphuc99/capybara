@@ -704,3 +704,121 @@ describe('static UI', () => {
     }
   });
 });
+
+const perfEvent = (seq: number, kind: string, payload: Record<string, unknown>) => ({ seq, ts: seq, kind, payload });
+const interactionAt = (seq: number) =>
+  perfEvent(seq, 'perf.interaction', { id: seq, type: 'click', start: seq, duration: 48, inputDelay: 1, processing: 40, presentation: 7 });
+function kindsOf(events: Array<{ kind: string }>) {
+  const counts: Record<string, number> = {};
+  for (const event of events) counts[event.kind] = (counts[event.kind] ?? 0) + 1;
+  return counts;
+}
+
+describe('performance events', () => {
+  it('keeps them apart from logs, and pins what each source measures and each navigation\'s Web Vitals', async () => {
+    await start({ maxEventsPerSession: 50, maxPerfEvents: 30, maxPerfSamples: 5 });
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [
+      perfEvent(1, 'perf.env', { source: 'sdk', build: 'development' }),
+      perfEvent(2, 'perf.navigation', { id: 7, type: 'navigate', url: 'http://localhost:5173/', start: 0 }),
+      perfEvent(3, 'perf.metric', { name: 'LCP', value: 300, rating: 'good', id: 'a', navigation: 7 }),
+      ...Array.from({ length: 100 }, (_, i) => (i % 2 ? log(i + 4) : interactionAt(i + 4))),
+      perfEvent(104, 'perf.metric', { name: 'LCP', value: 280, rating: 'good', id: 'a', navigation: 7 }),
+      ...Array.from({ length: 8 }, (_, i) => perfEvent(105 + i, 'perf.samples', { source: 'page', samples: [{ t: i, values: { domNodes: i } }] })),
+    ]);
+
+    const { meta, events } = await load();
+    expect(kindsOf(events)).toEqual({ log: 50, 'perf.interaction': 30, 'perf.samples': 5, 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1 });
+    expect(events.find((e: any) => e.kind === 'perf.metric').payload.value).toBe(280);
+    expect(events.map((e: any) => e.seq)).toEqual([...events.map((e: any) => e.seq)].sort((a, b) => a - b));
+    expect(meta.eventCount).toBe(88);
+  });
+
+  it('clears performance entries on their own, and keeps the pins through any clear', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [
+      perfEvent(1, 'perf.env', { source: 'sdk' }),
+      perfEvent(2, 'perf.navigation', { id: 7, type: 'navigate', url: 'http://localhost:5173/', start: 0 }),
+      perfEvent(3, 'perf.metric', { name: 'INP', value: 176, rating: 'good', id: 'b', navigation: 7 }),
+      interactionAt(4),
+      log(5),
+      stateChange(6),
+    ]);
+
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'perf' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === 'perf');
+    expect(kindsOf((await load()).events)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1, log: 1, 'state.change': 1 });
+
+    ui.send({ t: 'clear', sessionId: 'app-1' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === undefined);
+    expect(kindsOf((await load()).events)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1 });
+  });
+
+  it('numbers what a bridge in this process adds after the app\'s events, and still takes the app\'s next ones', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [log(1), log(2)]);
+
+    const sink = server!.join('app-1')!;
+    sink.emit('perf.env', { source: 'chrome' });
+    sink.emit('perf.samples', { source: 'chrome', samples: [{ t: 1, values: { jsHeap: 1 } }] });
+    const batch = await ui.next((m) => m.t === 'events' && m.events.some((e: any) => e.kind === 'perf.env'));
+    expect(batch.events.map((e: any) => [e.seq, e.kind])).toEqual([
+      [3, 'perf.env'],
+      [4, 'perf.samples'],
+    ]);
+
+    app.send({ t: 'events', events: [log(3)] });
+    await ui.next((m) => m.t === 'events' && m.events.some((e: any) => e.payload?.args?.[0] === '#3'));
+    expect((await load()).events.map((e: any) => [e.seq, e.kind])).toEqual([
+      [1, 'log'],
+      [2, 'log'],
+      [3, 'perf.env'],
+      [4, 'perf.samples'],
+      [5, 'log'],
+    ]);
+
+    // A reconnecting app resumes from its own numbering.
+    app.ws.terminate();
+    const again = await connectApp();
+    expect(again.welcome.lastSeq).toBe(3);
+
+    sink.close();
+    sink.emit('perf.env', { source: 'chrome' });
+    expect(server!.join('no-such-session')).toBeUndefined();
+  });
+
+  it('hands its numbering to a server that takes over', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [log(1)]);
+    server!.join('app-1')!.emit('perf.env', { source: 'chrome' });
+    await ui.next((m) => m.t === 'events' && m.events.some((e: any) => e.kind === 'perf.env'));
+    const recorded = server!.recorded();
+    expect(recorded[0]).toMatchObject({ lastSeq: 1, seq: 2 });
+    for (const ws of sockets.splice(0)) ws.terminate();
+    await server!.close();
+
+    await start({ sessions: recorded });
+    const next = viewer();
+    await next.opened;
+    const { app: resumed, welcome } = await connectApp();
+    expect(welcome.lastSeq).toBe(1);
+    resumed.send({ t: 'events', events: [log(2)] });
+    await next.next((m) => m.t === 'events');
+    expect((await load()).events.map((e: any) => [e.seq, e.kind])).toEqual([
+      [1, 'log'],
+      [2, 'perf.env'],
+      [3, 'log'],
+    ]);
+  });
+});

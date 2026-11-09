@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StatePanel } from '../src/panels/StatePanel';
+import { emptyPerfSlice } from '@capybara-devtools/protocol';
 import { applyStateEvent, emptyStateSlice } from '../src/state';
 import type { SessionState } from '../src/store';
 
@@ -43,6 +44,7 @@ function session(withQueries: boolean): SessionState {
     network: [],
     storageVersions: {},
     state,
+    perf: emptyPerfSlice(),
   };
 }
 

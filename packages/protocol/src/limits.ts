@@ -13,3 +13,18 @@ export const STORAGE_PREVIEW_LENGTH = 2_000;
 export const STORAGE_VALUE_LENGTH = 1_000_000;
 /** How long the server waits for an app to answer a command. The UI and `capybara mcp` wait longer, so its answer comes first. */
 export const COMMAND_TIMEOUT_MS = 10_000;
+
+/** Scripts kept per long frame, the longest first. */
+export const PERF_MAX_SCRIPTS = 10;
+/** Components kept per React commit, the slowest first. */
+export const PERF_MAX_COMPONENTS = 10;
+/** Resource entries per `perf.resources` event. */
+export const PERF_MAX_RESOURCES = 100;
+/** URLs in performance entries are cut after this many characters. */
+export const PERF_MAX_URL = 512;
+/** Characters of a mark's or measure's `detail`, serialized. */
+export const PERF_MAX_DETAIL = 1_024;
+/** Script positions per `locate` request. */
+export const PERF_MAX_LOCATE = 50;
+/** Longest `monitor` lease. */
+export const PERF_MAX_MONITOR_MS = 60_000;
