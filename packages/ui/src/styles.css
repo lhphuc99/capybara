@@ -33,6 +33,15 @@
   --lib-bloc: #2563eb;
   --lib-watch: #7c3aed;
   --shadow: 0 10px 30px rgb(15 20 30 / 0.16);
+  /* Each chart colour has one job across the Performance tab: 1 JS work, 2 rendering, 3 download, 4 waiting,
+     5 DNS and first byte, 6 connection. Checked as adjacent pairs for colour-blind contrast, in both themes. */
+  --chart-1: #1069da;
+  --chart-2: #9f7df6;
+  --chart-3: #02939f;
+  --chart-4: #e47001;
+  --chart-5: #45b0e8;
+  --chart-6: #ef84b4;
+  --chart-grid: #eceff3;
   --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
   --radius: 6px;
@@ -71,6 +80,13 @@
   --lib-bloc: #60a5fa;
   --lib-watch: #a78bfa;
   --shadow: 0 10px 30px rgb(0 0 0 / 0.5);
+  --chart-1: #2065da;
+  --chart-2: #a579e5;
+  --chart-3: #109392;
+  --chart-4: #c76a00;
+  --chart-5: #3f9fcb;
+  --chart-6: #a73271;
+  --chart-grid: #1c232c;
 }
 
 * {
@@ -145,6 +161,8 @@ code {
 .main {
   display: flex;
   flex-direction: column;
+  /* A row that scrolls sideways, like the Performance sub-tabs, would otherwise widen the page. */
+  min-width: 0;
   min-height: 0;
 }
 
@@ -2468,4 +2486,1370 @@ body.resizing {
 /* A JSON tree's frame takes focus only to pass keys on to its rows. */
 .tree:focus {
   outline: none;
+}
+
+/* ------------------------------------------------------------ performance */
+
+.pf-subbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.pf-subbar .subtabs {
+  flex: none;
+}
+
+.pf-select {
+  flex: none;
+  height: 26px;
+  max-width: 300px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  font-size: 12px;
+}
+
+.pf-subbar .pf-select {
+  margin-left: auto;
+}
+
+.pf-sel,
+.pf-mono {
+  font-family: var(--font-mono);
+}
+
+.pf-sel {
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.pf-faint {
+  color: var(--text-faint);
+}
+
+.pf-muted {
+  color: var(--text-muted);
+}
+
+.pf-sans {
+  font-family: var(--font-sans);
+}
+
+.pf-ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font: 500 10.5px/1 var(--font-sans);
+  white-space: nowrap;
+}
+
+.pf-tag.accent {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+
+.pf-shape {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  fill: currentColor;
+}
+
+.pf-mark {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pf-mark .pf-shape {
+  margin: 0;
+}
+
+.pf-mark.ok {
+  color: var(--ok);
+}
+
+.pf-mark.warn {
+  color: var(--warn);
+}
+
+.pf-mark.error {
+  color: var(--error);
+}
+
+.pf-dur {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.pf-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.pf-legend b {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-sw {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+/* Fills shared by every chart; the order of the slots follows the --chart-* tokens. */
+.pf-c1 {
+  background: var(--chart-1);
+}
+
+.pf-c2 {
+  background: var(--chart-2);
+}
+
+.pf-c3 {
+  background: var(--chart-3);
+}
+
+.pf-c4 {
+  background: var(--chart-4);
+}
+
+.pf-c5 {
+  background: var(--chart-5);
+}
+
+.pf-c6 {
+  background: var(--chart-6);
+}
+
+.pf-cq {
+  background: color-mix(in srgb, var(--text-faint) 60%, var(--bg));
+}
+
+.pf-cn {
+  background: color-mix(in srgb, var(--text-muted) 42%, var(--bg));
+}
+
+.pf-cl {
+  background: color-mix(in srgb, var(--chart-1) 26%, var(--bg));
+}
+
+/* Banners */
+
+.pf-dev {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.pf-dev-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 12px;
+}
+
+.pf-dev-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-dev strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pf-dev-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--debug) 14%, transparent);
+  color: var(--debug);
+  font: 650 10.5px/17px var(--font-sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pf-dev .link-button {
+  flex: none;
+  font-size: 12px;
+}
+
+.pf-dev-more {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+.pf-dev-more p {
+  margin: 0;
+}
+
+.pf-dev-code {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pf-dev-code .code {
+  padding: 7px 10px;
+  font-size: 11.5px;
+  line-height: 17px;
+}
+
+.pf-notes {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pf-notes .callout {
+  margin: 0;
+}
+
+/* Web Vitals */
+
+.pf-vitals {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px 2px;
+}
+
+.pf-card {
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  text-align: left;
+  container-type: inline-size;
+}
+
+button.pf-card:hover {
+  border-color: var(--border-strong);
+}
+
+.pf-card[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* A narrow card keeps the rating's shape and colour; the word moves to the tooltip. */
+@container (max-width: 190px) {
+  .pf-card .pf-rate .pf-rtext {
+    display: none;
+  }
+
+  .pf-card .pf-rate {
+    padding: 0 6px;
+  }
+
+  .pf-card .pf-rate .pf-shape {
+    margin-right: 0;
+  }
+}
+
+@container (max-width: 170px) {
+  .pf-track-label {
+    display: none;
+  }
+}
+
+.pf-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pf-card-name {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+}
+
+.pf-card-value {
+  display: block;
+  margin: 3px 0 2px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-card-value small {
+  margin-left: 3px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.pf-card-value.missing {
+  color: var(--text-faint);
+}
+
+.pf-card-sub {
+  display: block;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-track {
+  position: relative;
+  display: block;
+  height: 24px;
+  margin: 1px 0 3px;
+}
+
+.pf-track > i {
+  position: absolute;
+  top: 5px;
+  height: 4px;
+}
+
+.pf-track > .good {
+  left: 0;
+  border-radius: 2px 0 0 2px;
+  background: color-mix(in srgb, var(--ok) 34%, transparent);
+}
+
+.pf-track > .ni {
+  background: color-mix(in srgb, var(--warn) 42%, transparent);
+}
+
+.pf-track > .poor {
+  right: 0;
+  border-radius: 0 2px 2px 0;
+  background: color-mix(in srgb, var(--error) 34%, transparent);
+}
+
+.pf-needle {
+  position: absolute;
+  top: 1px;
+  width: 3px;
+  height: 12px;
+  margin-left: -1.5px;
+  border-radius: 1.5px;
+  background: var(--text);
+  box-shadow: 0 0 0 1.5px var(--bg);
+}
+
+.pf-track-label {
+  position: absolute;
+  top: 12px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 12px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.pf-explain {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  margin: 10px 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-faint);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+}
+
+.pf-explain.warn {
+  border-left-color: var(--warn);
+}
+
+.pf-explain.error {
+  border-left-color: var(--error);
+}
+
+.pf-explain.ok {
+  border-left-color: var(--ok);
+}
+
+.pf-explain-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.pf-explain-head strong {
+  font-size: 13px;
+}
+
+.pf-explain-head .pane-actions {
+  margin-left: auto;
+}
+
+.pf-explain p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.pf-bigbar {
+  position: relative;
+  height: 18px;
+}
+
+.pf-bigbar > i {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+
+.pf-bigbar > i:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+/* Overview */
+
+.pf-over {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.pf-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+
+.pf-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.pf-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 33px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+
+.pf-panel-head h4 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pf-panel-head .note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-panel-head .link-button {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.pf-panel-empty {
+  padding: 12px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.pf-prow {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  font: 12px var(--font-mono);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pf-prow:last-child {
+  border-bottom: 0;
+}
+
+button.pf-prow:hover {
+  background: var(--bg-hover);
+}
+
+.pf-prow > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-prow.pf-prow-note {
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--text-faint);
+  font-family: var(--font-sans);
+}
+
+.pf-p-ix {
+  grid-template-columns: minmax(0, 1fr) minmax(70px, 118px) 70px;
+}
+
+.pf-p-fr {
+  grid-template-columns: 54px minmax(0, 1fr) 62px;
+}
+
+.pf-p-rn {
+  grid-template-columns: minmax(0, 1fr) 62px minmax(40px, 92px) 62px;
+}
+
+.pf-p-rs {
+  grid-template-columns: minmax(0, 1fr) minmax(40px, 96px) 62px;
+}
+
+.pf-p-sh {
+  grid-template-columns: 54px minmax(0, 1fr) minmax(30px, 70px) 40px;
+}
+
+.pf-p-tm {
+  grid-template-columns: minmax(0, 1fr) 62px 54px 62px;
+}
+
+.pf-monitor {
+  display: grid;
+  grid-template-columns: 200px repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 10px;
+  margin: 0 12px 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.pf-monitor-title {
+  display: grid;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pf-monitor-title .note {
+  font-weight: 400;
+}
+
+.pf-mon-tile {
+  min-width: 0;
+  padding: 6px 8px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.pf-mon-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pf-mon-head b {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-spark {
+  position: relative;
+  height: 22px;
+  margin-top: 2px;
+}
+
+.pf-spark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.pf-spark .line {
+  fill: none;
+  stroke: var(--chart-1);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.pf-spark .area {
+  fill: color-mix(in srgb, var(--chart-1) 10%, transparent);
+}
+
+.pf-spark-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: var(--chart-1);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.pf-spark-none {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+/* Lists */
+
+.pf-split {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.pf-split.with-detail {
+  grid-template-columns: minmax(340px, 1fr) minmax(340px, var(--pane-width, 46%));
+}
+
+.pf-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pf-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pf-strip strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pf-strip .pf-legend {
+  flex-wrap: nowrap;
+  margin-left: auto;
+}
+
+.pf-head,
+.pf-row {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+}
+
+.pf-head {
+  flex: none;
+  height: 26px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pf-head > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.pf-row {
+  height: 28px;
+  border-bottom: 1px solid var(--border);
+  font: 12px var(--font-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pf-row > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-row:hover {
+  background: var(--bg-hover);
+}
+
+.pf-row.selected {
+  background: var(--bg-selected);
+}
+
+.pf-t {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-ev {
+  color: var(--text-muted);
+}
+
+.pf-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pf-target > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-ix {
+  grid-template-columns: 58px minmax(0, 1fr) minmax(120px, 0.9fr) 76px;
+}
+
+.pf-sh {
+  grid-template-columns: 58px minmax(0, 1fr) minmax(60px, 0.5fr) 56px;
+}
+
+.pf-fr {
+  grid-template-columns: 58px minmax(0, 1fr) 76px 76px;
+}
+
+.pf-rs {
+  grid-template-columns: minmax(0, 1fr) 60px 64px minmax(160px, 1.1fr) 66px;
+}
+
+.pf-tm {
+  grid-template-columns: 58px minmax(0, 1fr) 64px 76px;
+}
+
+.pf-cm {
+  grid-template-columns: 58px minmax(0, 1fr) 76px 76px;
+}
+
+.pf-co {
+  grid-template-columns: minmax(0, 1fr) 70px 66px minmax(60px, 0.6fr) 76px;
+}
+
+.with-detail .pf-rs {
+  grid-template-columns: minmax(0, 1fr) 64px minmax(110px, 1fr) 66px;
+}
+
+.with-detail .pf-rs > :nth-child(2) {
+  display: none;
+}
+
+.with-detail .pf-co {
+  grid-template-columns: minmax(0, 1fr) 70px minmax(50px, 0.6fr) 76px;
+}
+
+.with-detail .pf-co > :nth-child(3) {
+  display: none;
+}
+
+/* Bars drawn in HTML, positioned in percent of their cell so nothing has to be measured. */
+.pf-phase {
+  position: relative;
+  height: 16px;
+}
+
+.pf-phase > i {
+  position: absolute;
+  top: 4px;
+  height: 8px;
+}
+
+.pf-phase > i.end {
+  border-radius: 0 3px 3px 0;
+}
+
+.pf-phase > .pf-tick,
+.pf-wf > .pf-tick {
+  top: 1px;
+  width: 0;
+  height: 14px;
+  border-left: 1px dashed var(--border-strong);
+}
+
+.pf-wf > .pf-vline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px solid color-mix(in srgb, var(--text-faint) 55%, transparent);
+}
+
+.pf-wf {
+  position: relative;
+  height: 16px;
+}
+
+.pf-wf > i {
+  position: absolute;
+  top: 4px;
+  height: 8px;
+}
+
+.pf-wf > i.end {
+  border-radius: 0 3px 3px 0;
+}
+
+.pf-axis {
+  position: relative;
+  display: block;
+  height: 14px;
+  overflow: hidden;
+  text-transform: none;
+  letter-spacing: 0;
+  container-type: inline-size;
+}
+
+/* Without room before the first tick the title would run into it. */
+@container (max-width: 180px) {
+  .pf-axis-title {
+    display: none;
+  }
+}
+
+.pf-axis > i {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 14px;
+  transform: translateX(-50%);
+}
+
+.pf-axis > i.mark {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pf-axis > .pf-axis-title {
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.03em;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
+.pf-hbar-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pf-hbar {
+  display: block;
+  flex: none;
+  height: 8px;
+  border-radius: 0 3px 3px 0;
+}
+
+/* Detail panes */
+
+.pf-dhead {
+  flex-wrap: nowrap;
+  min-height: 41px;
+  padding: 6px 8px 6px 14px;
+}
+
+.pf-dtitle {
+  min-width: 0;
+  overflow: hidden;
+  font: 600 13px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-dhead .note {
+  flex: none;
+  white-space: nowrap;
+}
+
+.pf-why {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+}
+
+.pf-why.warn {
+  border-left-color: var(--warn);
+}
+
+.pf-why.error {
+  border-left-color: var(--error);
+}
+
+.pf-why.ok {
+  border-left-color: var(--ok);
+}
+
+.pf-why .diagnosis-head {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.pf-why .diagnosis-head strong {
+  font-size: 13px;
+}
+
+.pf-why p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.pf-why b {
+  font-weight: 600;
+}
+
+.pf-h3note {
+  margin-left: 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.pf-detail .section + .section {
+  margin-top: 16px;
+}
+
+.pf-detail .kv-row {
+  grid-template-columns: minmax(96px, 30%) minmax(0, 1fr);
+}
+
+.pf-detail .kv dd {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.pf-detail .pf-legend {
+  margin-top: 6px;
+}
+
+.pf-ctable,
+.pf-scripts {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.pf-crow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(110px, 1.1fr) 62px 74px;
+  align-items: center;
+  gap: 10px;
+  height: 25px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  font: 12px var(--font-mono);
+  white-space: nowrap;
+}
+
+.pf-crow:last-child {
+  border-bottom: 0;
+}
+
+.pf-crow > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-crow.pf-chead {
+  height: 23px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font: 550 10.5px var(--font-sans);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.pf-crow.top {
+  background: color-mix(in srgb, var(--chart-1) 7%, transparent);
+}
+
+.pf-crow.top > :first-child {
+  font-weight: 650;
+}
+
+.pf-script {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pf-script:last-child {
+  border-bottom: 0;
+}
+
+.pf-script-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: 12px var(--font-mono);
+}
+
+.pf-script-main .pf-fn {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-script.lib .pf-fn {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.pf-script-main .pf-dur {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.pf-script-sub {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-loc {
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+/* One interaction and what ran during it, on one time axis. */
+.pf-lanes {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  font-size: 12px;
+}
+
+.pf-lane-label {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  color: var(--text-muted);
+  border-top: 1px solid var(--chart-grid);
+}
+
+.pf-lane {
+  position: relative;
+  height: 22px;
+  border-top: 1px solid var(--chart-grid);
+}
+
+.pf-lane-label:first-child,
+.pf-lane-label:first-child + .pf-lane {
+  border-top: 0;
+}
+
+.pf-lane > i {
+  position: absolute;
+  top: 4px;
+  height: 14px;
+  overflow: hidden;
+  padding: 0 6px;
+  border-radius: 2px;
+  color: #fff;
+  font: 600 10.5px/14px var(--font-sans);
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-lane > i.light {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.pf-lane > .pf-guide {
+  top: 0;
+  bottom: 0;
+  height: auto;
+  padding: 0;
+  border-left: 1px solid var(--border-strong);
+  border-radius: 0;
+}
+
+.pf-lanes-axis {
+  position: relative;
+  height: 18px;
+  border-top: 1px solid var(--border-strong);
+}
+
+.pf-lanes-axis > i {
+  position: absolute;
+  top: 3px;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-style: normal;
+  transform: translateX(-50%);
+}
+
+.pf-moved {
+  display: grid;
+  gap: 6px;
+}
+
+.pf-source {
+  display: grid;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.pf-source-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pf-source-main .pf-sel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-source-main .btn {
+  margin-left: auto;
+}
+
+/* Network Timing */
+
+.pf-trow {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 66px;
+  align-items: center;
+  gap: 10px;
+  height: 22px;
+  font-size: 12px;
+}
+
+.pf-trow .num {
+  font-family: var(--font-mono);
+}
+
+.pf-tlabel {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-tbar {
+  position: relative;
+  height: 14px;
+}
+
+.pf-tbar::before {
+  content: '';
+  position: absolute;
+  top: 7px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--chart-grid);
+}
+
+.pf-tbar > i {
+  position: absolute;
+  top: 3px;
+  min-width: 2px;
+  height: 8px;
+  border-radius: 3px;
+}
+
+.pf-tgroup {
+  margin: 10px 0 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pf-tgroup:first-of-type {
+  margin-top: 4px;
+}
+
+.pf-trow.axis {
+  height: 16px;
+}
+
+.pf-ttotal {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 66px;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pf-ttotal .num {
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 860px) {
+  .pf-split.with-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pf-split.with-detail > .pf-list {
+    display: none;
+  }
+
+  .pf-grid3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pf-vitals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pf-rs {
+    grid-template-columns: minmax(0, 1fr) 64px minmax(110px, 1fr) 62px;
+  }
+
+  .pf-rs > :nth-child(2) {
+    display: none;
+  }
+
+  .pf-strip .pf-legend {
+    display: none;
+  }
+
+  .pf-dev-code {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pf-monitor {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pf-monitor-title {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: baseline;
+    gap: 8px;
+  }
+}
+
+@media (max-width: 720px) {
+  .pf-vitals {
+    gap: 8px;
+    padding: 8px 10px 2px;
+  }
+
+  .pf-card {
+    padding: 7px 10px;
+  }
+
+  .pf-card-value {
+    font-size: 19px;
+  }
 }

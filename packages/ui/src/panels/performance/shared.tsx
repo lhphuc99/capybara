@@ -1,0 +1,154 @@
+import type {
+  Matcher,
+  PerfCommitEntry,
+  PerfEnvEntry,
+  PerfFrameEntry,
+  PerfInteractionEntry,
+  PerfNavigationView,
+  PerfResourceEntry,
+  PerfShiftEntry,
+  PerfSlice,
+  PerfTimingEntry,
+} from '@capybara-devtools/protocol';
+import { useRef, type CSSProperties, type ReactNode } from 'react';
+import { ResizeHandle, usePaneWidth } from '../../components/ResizeHandle';
+import { perfCommand } from '../../connection';
+import { formatTime } from '../../format';
+import { showToast } from '../../toast';
+
+export type View = 'overview' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'renders';
+
+/** What every part of the tab reads: the session, the navigation shown and its entries. */
+export interface PerfContext {
+  sessionId: string;
+  connected: boolean;
+  slice: PerfSlice;
+  /** The navigation shown; missing until the first one arrives. */
+  navigation?: PerfNavigationView;
+  env?: PerfEnvEntry;
+  /** The page's host, which resource names leave out. */
+  pageHost?: string;
+  /** Entries of the navigation shown. */
+  lists: {
+    interactions: PerfInteractionEntry[];
+    shifts: PerfShiftEntry[];
+    frames: PerfFrameEntry[];
+    resources: PerfResourceEntry[];
+    timings: PerfTimingEntry[];
+    commits: PerfCommitEntry[];
+  };
+  matcher: Matcher | null;
+  /** The interaction INP points at, by id. */
+  inpId?: number;
+  open(view: View, key?: string): void;
+}
+
+export function filtered<T>(list: readonly T[], matcher: Matcher | null, text: (item: T) => string): readonly T[] {
+  return matcher ? list.filter((item) => matcher.test(text(item))) : list;
+}
+
+/** The wall-clock time of a page time, when the page said when it began. */
+export function clockOf(ctx: PerfContext, start: number): string | undefined {
+  const origin = ctx.env?.timeOrigin;
+  return origin === undefined ? undefined : formatTime(origin + start);
+}
+
+export function supports(ctx: PerfContext, entryType: string): boolean {
+  const types = ctx.env?.entryTypes;
+  return !types || types.includes(entryType);
+}
+
+export async function highlight(ctx: PerfContext, selector: string): Promise<void> {
+  try {
+    const { found } = await perfCommand(ctx.sessionId, 'highlight', { selector });
+    if (!found) showToast('That element is no longer on the page', 'error');
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : String(error), 'error');
+  }
+}
+
+export function HighlightButton({ ctx, selector, label = 'Highlight in page' }: { ctx: PerfContext; selector: string; label?: string }) {
+  return (
+    <button
+      type="button"
+      className="btn small"
+      disabled={!ctx.connected}
+      title={ctx.connected ? `Outline ${selector} in the page for a moment` : 'The page is not connected'}
+      onClick={() => void highlight(ctx, selector)}
+    >
+      <TargetIcon />
+      {label}
+    </button>
+  );
+}
+
+function TargetIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>
+      <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="8" cy="8" r="1.6" fill="currentColor" />
+      <path d="M8 0.8v2.4M8 12.8v2.4M0.8 8h2.4M12.8 8h2.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** A list beside the details of the entry selected in it; the pane's width is shared by every list of the tab. */
+export function Split({ list, detail }: { list: ReactNode; detail?: ReactNode }) {
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const pane = usePaneWidth('capybara:pane:performance', 46);
+  return (
+    <div
+      ref={layoutRef}
+      className={`pf-split${detail ? ' with-detail' : ''}`}
+      style={{ '--pane-width': `${pane.width}%` } as CSSProperties}
+    >
+      {list}
+      {detail && (
+        <aside className="detail pf-detail">
+          <ResizeHandle
+            container={layoutRef}
+            width={pane.width}
+            min={25}
+            max={75}
+            onChange={pane.setWidth}
+            onCommit={pane.save}
+            onReset={pane.reset}
+            label="Resize the details pane"
+          />
+          {detail}
+        </aside>
+      )}
+    </div>
+  );
+}
+
+export function DetailHead({ title, note, actions, onClose }: { title: ReactNode; note?: string; actions?: ReactNode; onClose: () => void }) {
+  return (
+    <div className="detail-head pf-dhead">
+      <span className="pf-dtitle">{title}</span>
+      {note && <span className="note">{note}</span>}
+      <div className="pane-actions">
+        {actions}
+        <button type="button" className="btn small icon" onClick={onClose} aria-label="Close details">
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function KeyValues({ rows }: { rows: Array<[string, ReactNode] | false | null | undefined | ''> }) {
+  return (
+    <dl className="kv">
+      {rows.map(
+        (row) =>
+          row && (
+            <div key={row[0]} className="kv-row">
+              <dt>{row[0]}</dt>
+              <dd>{row[1]}</dd>
+            </div>
+          ),
+      )}
+    </dl>
+  );
+}

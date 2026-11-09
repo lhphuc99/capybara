@@ -4,7 +4,10 @@ import {
   VIEWER_PATH,
   type CommandResult,
   type NetworkDiagnosis,
+  type PerformanceCommands,
+  type ScriptPosition,
   type ServerToViewer,
+  type SourcePosition,
   type StateCommands,
   type StorageCommands,
   type ViewerToServer,
@@ -121,6 +124,19 @@ export function stateCommand<M extends keyof StateCommands>(
   params: StateCommands[M]['params'],
 ): Promise<StateCommands[M]['result']> {
   return command(sessionId, 'state', method, params);
+}
+
+export function perfCommand<M extends keyof PerformanceCommands>(
+  sessionId: string,
+  method: M,
+  params: PerformanceCommands[M]['params'],
+): Promise<PerformanceCommands[M]['result']> {
+  return command(sessionId, 'performance', method, params);
+}
+
+/** Maps places in scripts the page loaded to source files, through the dev server's source maps; null where it can't. */
+export function locate(sessionId: string, positions: ScriptPosition[]): Promise<Array<SourcePosition | null>> {
+  return request((id) => ({ t: 'locate', id, sessionId, positions }), 10_000);
 }
 
 function settle(result: CommandResult): void {

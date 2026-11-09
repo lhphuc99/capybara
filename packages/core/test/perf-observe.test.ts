@@ -120,6 +120,18 @@ describe('observePerformance', () => {
     expect(key.target).toEqual({ selector: 'input' });
   });
 
+  it('names a field by its label, leaving out what is in the field', () => {
+    const run = start();
+    document.body.innerHTML = '<label><input type="checkbox" id="fast"> Fast version</label><label>Notes <textarea id="notes">secret text</textarea></label>';
+    const box = document.querySelector('#fast')!;
+    const notes = document.querySelector('#notes')!;
+    FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, box), event('keydown', 2, 100, 40, 101, 120, notes));
+    run.flush();
+    const [click, key] = run.of('perf.interaction');
+    expect(click.target).toEqual({ selector: 'input#fast', text: 'Fast version' });
+    expect(key.target).toEqual({ selector: 'textarea#notes', text: 'Notes' });
+  });
+
   it('describes elements without an id by their place among siblings', () => {
     const run = start();
     document.body.innerHTML = '<section class="lab"><button>One</button><button class="qty-plus">Two</button></section>';

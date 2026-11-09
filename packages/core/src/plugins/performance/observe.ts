@@ -124,9 +124,27 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   const CONTROL = 'button, a, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"]';
   const textOf = (element: any): string | undefined => {
     if (!element?.closest) return undefined;
-    if (element.localName === 'input') return /^(?:submit|button|reset)$/i.test(element.type ?? '') ? clip(element.value) : undefined;
+    if (element.localName === 'input' || element.localName === 'textarea' || element.localName === 'select') {
+      if (/^(?:submit|button|reset)$/i.test(element.type ?? '')) return clip(element.value);
+      // The field's label, never what is in it.
+      const label = element.labels?.[0];
+      return clip(element.getAttribute('aria-label') || (label && labelText(label)));
+    }
     const control = element.closest(CONTROL);
-    return control ? clip(control.getAttribute('aria-label') || control.textContent) : undefined;
+    if (!control) return undefined;
+    return clip(control.getAttribute('aria-label') || (control.localName === 'label' ? labelText(control) : control.textContent));
+  };
+  /** A label's own text: a field inside it can hold what someone typed, e.g. a textarea's text. */
+  const labelText = (label: any): string => {
+    let text = '';
+    const walk = (node: any) => {
+      for (const child of node.childNodes ?? []) {
+        if (child.nodeType === 3) text += child.nodeValue;
+        else if (child.nodeType === 1 && !/^(?:input|textarea|select)$/.test(child.localName)) walk(child);
+      }
+    };
+    walk(label);
+    return text;
   };
 
   // One gesture fires several events, the first often pointerdown: look for the handler of the whole gesture,

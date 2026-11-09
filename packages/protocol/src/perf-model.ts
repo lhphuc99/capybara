@@ -59,7 +59,7 @@ export interface PerfNavigationView {
   start?: number;
   timing?: PerfNavigationPayload['timing'];
   /** The latest value of each metric. */
-  metrics: Partial<Record<PerfMetricName, PerfMetricEntry>>;
+  metrics: { [N in PerfMetricName]?: Extract<PerfMetricEntry, { name: N }> };
   seq: number;
 }
 
@@ -259,7 +259,7 @@ export function navigationAt(slice: PerfSlice, start: number): PerfNavigationVie
 }
 
 /** Entries of one navigation: from its start up to the next one's. */
-export function inNavigation<T extends { start: number }>(slice: PerfSlice, list: readonly T[], navigation: PerfNavigationView): T[] {
+export function inNavigation<T extends { start: number }>(slice: Pick<PerfSlice, 'navigations'>, list: readonly T[], navigation: PerfNavigationView): T[] {
   const started = slice.navigations.filter((known) => known.start !== undefined);
   const index = started.indexOf(navigation);
   if (index < 0) return slice.navigations.length <= 1 ? list.slice() : [];

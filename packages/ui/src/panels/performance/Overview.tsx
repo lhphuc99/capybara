@@ -1,0 +1,239 @@
+import { topComponents, type PerfMetricName } from '@capybara-devtools/protocol';
+import { useEffect, useMemo, type ReactNode } from 'react';
+import { perfCommand } from '../../connection';
+import { formatBytes } from '../../format';
+import {
+  commitSearchText,
+  formatAt,
+  formatMs,
+  formatScore,
+  frameSearchText,
+  interactionParts,
+  interactionSearchText,
+  rateInteraction,
+  resourceSearchText,
+  shiftSearchText,
+  targetLabel,
+  timingSearchText,
+} from '../../perf';
+import { Duration, HBar, PhaseBar, Sparkline } from './charts';
+import { frameDuring, frameKey, loadEnd } from './Frames';
+import { interactionKey, phaseMax } from './Interactions';
+import { componentKey, renderNote } from './Renders';
+import { resourceKey, resourceName } from './Resources';
+import { shiftKey, shiftTarget } from './Shifts';
+import { timingKey } from './Timings';
+import { MetricExplain, Vitals } from './Vitals';
+import { filtered, type PerfContext, type View } from './shared';
+
+const ROWS = 5;
+
+export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: PerfMetricName | null; onMetric: (name: PerfMetricName | null) => void }) {
+  const { lists, matcher } = ctx;
+  const explained = metric ? ctx.navigation?.metrics[metric] : undefined;
+
+  const interactions = useMemo(
+    () => [...filtered(lists.interactions, matcher, interactionSearchText)].sort((a, b) => b.duration - a.duration).slice(0, ROWS),
+    [lists.interactions, matcher],
+  );
+  const frames = useMemo(() => [...filtered(lists.frames, matcher, frameSearchText)].sort((a, b) => b.duration - a.duration).slice(0, ROWS), [lists.frames, matcher]);
+  const components = useMemo(() => topComponents(filtered(lists.commits, matcher, commitSearchText), ROWS), [lists.commits, matcher]);
+  const hidden = useMemo(() => lists.resources.filter((entry) => entry.dev).length, [lists.resources]);
+  const resources = useMemo(
+    () =>
+      filtered(lists.resources, matcher, resourceSearchText)
+        .filter((entry) => !entry.dev)
+        .sort((a, b) => b.duration - a.duration)
+        .slice(0, ROWS),
+    [lists.resources, matcher],
+  );
+  const counted = useMemo(() => filtered(lists.shifts, matcher, shiftSearchText).filter((entry) => !entry.hadRecentInput), [lists.shifts, matcher]);
+  const shifts = useMemo(
+    () =>
+      [...counted]
+        .sort((a, b) => b.value - a.value)
+        .slice(0, ROWS)
+        .sort((a, b) => a.start - b.start),
+    [counted],
+  );
+  const uncounted = lists.shifts.length - lists.shifts.filter((entry) => !entry.hadRecentInput).length;
+  const timings = useMemo(
+    () =>
+      [...filtered(lists.timings, matcher, timingSearchText)]
+        .sort((a, b) => (b.duration ?? -1) - (a.duration ?? -1) || b.start - a.start)
+        .slice(0, ROWS)
+        .sort((a, b) => a.start - b.start),
+    [lists.timings, matcher],
+  );
+
+  const ixMax = phaseMax(interactions);
+  const lcpUrl = ctx.navigation?.metrics.LCP?.attribution?.url;
+  const cls = ctx.navigation?.metrics.CLS;
+  const open = (view: View, key?: string) => () => ctx.open(view, key);
+
+  return (
+    <div className="pf-over">
+      <Vitals ctx={ctx} selected={explained ? metric : null} onSelect={onMetric} />
+      {explained && <MetricExplain ctx={ctx} metric={explained} onClose={() => onMetric(null)} />}
+      <div className="pf-grid3">
+        <Panel title="Slowest interactions" rows={interactions.length} note={count(lists.interactions.length, 'in all')} onAll={open('interactions')} empty="Click, tap or type in the page.">
+          {interactions.map((entry) => (
+            <button key={interactionKey(entry)} type="button" className="pf-prow pf-p-ix" onClick={open('interactions', interactionKey(entry))}>
+              <span className="pf-target" title={entry.target?.selector}>
+                <span>{targetLabel(entry.target)}</span>
+                {entry.id === ctx.inpId && <span className="pf-tag accent">INP</span>}
+              </span>
+              <PhaseBar parts={interactionParts(entry)} max={ixMax} ticks={[200]} />
+              <Duration value={entry.duration} rating={rateInteraction(entry.duration)} />
+            </button>
+          ))}
+        </Panel>
+        <Panel title="Longest frames" rows={frames.length} note={count(lists.frames.length, 'over 50 ms')} onAll={open('frames')} empty="No frame has taken over 50 ms.">
+          {frames.map((frame) => (
+            <button key={frameKey(frame)} type="button" className="pf-prow pf-p-fr" onClick={open('frames', frameKey(frame))}>
+              <span className="pf-faint">{formatAt(frame.start)}</span>
+              <span className="pf-sans">{frameDuring(frame, lists.interactions, loadEnd(ctx)) ?? '—'}</span>
+              <Duration value={frame.duration} />
+            </button>
+          ))}
+        </Panel>
+        <Panel
+          title="Most render time"
+          rows={components.length}
+          note={lists.commits.length > 0 ? count(lists.commits.length, 'commits') : undefined}
+          onAll={open('renders')}
+          empty={renderNote(ctx) ?? 'No React renders over 1 ms yet.'}
+        >
+          {components.map((component) => (
+            <button key={component.name} type="button" className="pf-prow pf-p-rn" onClick={() => ctx.open('renders', componentKey(component))}>
+              <span>{component.name}</span>
+              <span className="num pf-muted">×{component.count.toLocaleString('en-US')}</span>
+              <span className="pf-hbar-cell">
+                <HBar value={component.self} max={components[0]!.self} width={84} />
+              </span>
+              <span className="num">{formatMs(component.self)}</span>
+            </button>
+          ))}
+        </Panel>
+        <Panel
+          title="Slowest resources"
+          rows={resources.length}
+          note={hidden > 0 ? `${hidden} dev-server modules hidden` : count(lists.resources.length, 'in all')}
+          onAll={open('resources')}
+          empty={hidden > 0 ? 'Only dev-server modules so far.' : 'Nothing loaded yet.'}
+        >
+          {resources.map((entry) => (
+            <button key={resourceKey(entry)} type="button" className="pf-prow pf-p-rs" title={entry.url} onClick={open('resources', resourceKey(entry))}>
+              <span className="pf-target">
+                <span>{resourceName(entry, ctx.pageHost)}</span>
+                {lcpUrl === entry.url && <span className="pf-tag accent">LCP</span>}
+              </span>
+              <span className="pf-hbar-cell">
+                <HBar value={entry.duration} max={resources[0]!.duration} width={92} color={3} />
+              </span>
+              <Duration value={entry.duration} />
+            </button>
+          ))}
+        </Panel>
+        <Panel title="Layout shifts" rows={shifts.length + uncounted} note={cls ? `CLS ${formatScore(cls.value)}` : count(lists.shifts.length, 'in all')} onAll={open('shifts')} empty="Nothing has moved.">
+          {shifts.map((entry) => (
+            <button key={shiftKey(entry)} type="button" className="pf-prow pf-p-sh" onClick={open('shifts', shiftKey(entry))}>
+              <span className="pf-faint">{formatAt(entry.start)}</span>
+              <span>{shiftTarget(entry)}</span>
+              <span className="pf-hbar-cell">
+                <HBar value={entry.value} max={shifts.reduce((max, shift) => Math.max(max, shift.value), 0)} width={64} color={2} />
+              </span>
+              <span className="num">{formatScore(entry.value)}</span>
+            </button>
+          ))}
+          {uncounted > 0 && (
+            <div className="pf-prow pf-prow-note">
+              {uncounted === 1 ? '1 shift right after input, not counted' : `${uncounted} shifts right after input, not counted`}
+            </div>
+          )}
+        </Panel>
+        <Panel title="Timings" rows={timings.length} note="marks and measures" onAll={open('timings')} empty="No performance.mark() or measure() calls.">
+          {timings.map((entry) => (
+            <button key={timingKey(entry)} type="button" className="pf-prow pf-p-tm" onClick={open('timings', timingKey(entry))}>
+              <span>{entry.name}</span>
+              <span className="pf-muted pf-sans">{entry.kind}</span>
+              <span className="num pf-faint">{formatAt(entry.start)}</span>
+              <span className="num">{entry.duration === undefined ? '—' : formatMs(entry.duration)}</span>
+            </button>
+          ))}
+        </Panel>
+      </div>
+      <Monitor ctx={ctx} />
+    </div>
+  );
+}
+
+function count(total: number, what: string): string | undefined {
+  return total > 0 ? `${total.toLocaleString('en-US')} ${what}` : undefined;
+}
+
+function Panel({ title, note, rows, onAll, empty, children }: { title: string; note?: string; rows: number; onAll: () => void; empty: string; children: ReactNode }) {
+  return (
+    <section className="pf-panel">
+      <div className="pf-panel-head">
+        <h4>{title}</h4>
+        {note && <span className="note">{note}</span>}
+        <button type="button" className="link-button" onClick={onAll}>
+          View all →
+        </button>
+      </div>
+      {rows > 0 ? children : <div className="pf-panel-empty">{empty}</div>}
+    </section>
+  );
+}
+
+/** How long a lease asks the page to sample for, and how often it is renewed while the monitor shows. */
+const LEASE_MS = 15_000;
+const RENEW_MS = 10_000;
+
+/** Numbers the page samples once a second, only while someone is looking at them. */
+function Monitor({ ctx }: { ctx: PerfContext }) {
+  const { sessionId, connected } = ctx;
+  const sampling = ctx.env?.source === 'sdk';
+
+  useEffect(() => {
+    if (!connected || !sampling) return;
+    const ask = () => void perfCommand(sessionId, 'monitor', { ttl: LEASE_MS }).catch(() => undefined);
+    ask();
+    const timer = window.setInterval(ask, RENEW_MS);
+    return () => window.clearInterval(timer);
+  }, [sessionId, connected, sampling]);
+
+  const samples = useMemo(() => ctx.slice.samples.filter((sample) => sample.source === 'page').slice(-60), [ctx.slice.samples]);
+  if (!sampling) return null;
+  const series = (name: string) => samples.map((sample) => sample.values[name]).filter((value): value is number => typeof value === 'number');
+  const heap = series('jsHeap');
+  const nodes = series('domNodes');
+  const fps = series('fps');
+  const tiles: Array<{ name: string; values: number[]; value: string; min?: number; max?: number; none: string }> = [
+    { name: 'JS heap', values: heap, value: heap.length ? formatBytes(heap.at(-1)) : '—', none: 'Chromium only' },
+    { name: 'DOM nodes', values: nodes, value: nodes.length ? nodes.at(-1)!.toLocaleString('en-US') : '—', min: 0, none: '' },
+    { name: 'Frame rate', values: fps, value: fps.length ? `${Math.round(fps.at(-1)!)} fps` : '—', min: 0, max: 64, none: 'while the page is visible' },
+  ];
+
+  return (
+    <div className="pf-monitor">
+      <span className="pf-monitor-title">
+        Monitor <span className="note">{connected ? 'while this tab is open · 1 sample/s' : 'the page is not connected'}</span>
+      </span>
+      {tiles.map((tile) => (
+        <div key={tile.name} className="pf-mon-tile">
+          <div className="pf-mon-head">
+            <span>{tile.name}</span>
+            <b>{tile.value}</b>
+          </div>
+          {tile.values.length === 0 && samples.length > 0 ? (
+            <div className="pf-spark-none">{tile.none || 'not reported'}</div>
+          ) : (
+            <Sparkline values={tile.values} min={tile.min} max={tile.max ?? (tile.min === 0 ? Math.max(...tile.values, 1) * 1.1 : undefined)} />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
