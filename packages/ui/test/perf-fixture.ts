@@ -95,6 +95,66 @@ export function pageEvents(): CapybaraEvent[] {
   ];
 }
 
+/** The same page as a production build (`vite build`): one bundle with minified names, no React render times. */
+export const BUNDLE = 'http://localhost:4173/assets/index-DD0ElSgU.js';
+export function productionEvents(): CapybaraEvent[] {
+  return [
+    event('perf.env', { source: 'sdk', build: 'production', timeOrigin: 1_700_000_000_000, entryTypes: ['event', 'layout-shift', 'long-animation-frame', 'resource', 'navigation', 'paint', 'largest-contentful-paint'], react: { version: '19.2.3', profiling: false } }),
+    event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:4173/', start: 0 }),
+    event('perf.frame', {
+      type: 'loaf',
+      start: 4_659,
+      duration: 644,
+      blocking: 594,
+      scripts: [
+        { invoker: 'DIV#root.onclick', invokerType: 'event-listener', url: BUNDLE, fn: 'cp', char: 311_206, start: 4_662, duration: 604 },
+        { invoker: 'TimerHandler:setTimeout', invokerType: 'user-callback', url: BUNDLE, char: 324_016, start: 5_270, duration: 20 },
+      ],
+    }),
+    event('perf.interaction', { id: 21, type: 'click', target: { selector: 'button#slow-save', text: 'Slow click (300 ms)', component: 'Ba', handler: 'd' }, start: 4_660, duration: 640, inputDelay: 2, processing: 607, presentation: 31 }),
+  ];
+}
+
+/** What Safari 27 sent for the same page: it reports no layout shifts and no long animation frames. */
+export function safariEvents(): CapybaraEvent[] {
+  return [
+    event('perf.env', { source: 'sdk', build: 'development', timeOrigin: 1_700_000_000_000, entryTypes: ['event', 'first-input', 'largest-contentful-paint', 'mark', 'measure', 'navigation', 'paint', 'resource'], react: { profiling: true } }),
+    event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:5173/?perf=lcp', start: 0 }),
+    event('perf.metric', { name: 'TTFB', value: 6, rating: 'good', id: 'v1', navigation: 0, attribution: { waiting: 1, cache: 0, dns: 0, connection: 0, request: 5 } }),
+    event('perf.metric', { name: 'FCP', value: 175, rating: 'good', id: 'v2', navigation: 0, attribution: { ttfb: 6, toFcp: 169 } }),
+    event('perf.metric', {
+      name: 'LCP',
+      value: 2_800,
+      rating: 'needs-improvement',
+      id: 'v3',
+      navigation: 0,
+      attribution: { target: 'div#root > main.page > img.perf-hero', url: 'http://localhost:5173/api/slow-image', ttfb: 6, loadDelay: 149, loadDuration: 2_605, renderDelay: 40 },
+    }),
+    event('perf.render', {
+      commits: [
+        {
+          start: 5_485,
+          duration: 6_006,
+          components: [
+            { name: 'ProductRow', self: 6_000, total: 6_000, count: 3_000, mounts: 3_000 },
+            { name: 'ProductList', self: 5, total: 6_005, count: 1, mounts: 1 },
+            { name: 'Performance', self: 1, total: 6_006, count: 1 },
+          ],
+        },
+      ],
+    }),
+    event('perf.interaction', { id: 452, type: 'click', target: SAVE, start: 5_181, duration: 6_368, inputDelay: 0, processing: 6_319, presentation: 49 }),
+    event('perf.metric', {
+      name: 'INP',
+      value: 6_368,
+      rating: 'poor',
+      id: 'v4',
+      navigation: 0,
+      attribution: { target: 'button#slow-save', type: 'pointer', time: 5_181, inputDelay: 0, processing: 6_319, presentation: 49 },
+    }),
+  ];
+}
+
 export function perfSession(events: CapybaraEvent[], info: Partial<SessionInfo> = {}, connected = true): SessionState {
   const base: SessionState = {
     meta: {

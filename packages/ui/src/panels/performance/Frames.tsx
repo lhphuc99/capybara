@@ -1,10 +1,10 @@
-import { overlapping, type PerfFrameEntry, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { describeScript, overlapping, type PerfFrameEntry, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
-import { fileOf, formatAt, formatMs, frameParts, frameSearchText, isReactDispatch, largestPart, scriptName, targetLabel } from '../../perf';
+import { fileOf, formatAt, formatMs, frameParts, frameSearchText, largestPart, readableName, scriptLabel, targetLabel } from '../../perf';
 import { BigBar, Duration, Legend } from './charts';
 import { PerfList } from './PerfList';
-import { ComponentsSection, ScriptsSection } from './sections';
+import { ComponentsSection, ScriptsSection, useScripts } from './sections';
 import { DetailHead, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
 
 export type FrameOrder = 'longest' | 'time';
@@ -23,16 +23,22 @@ export function interactionDuring(frame: PerfFrameEntry, interactions: readonly 
 
 /**
  * What a frame was doing, in a few words: the interaction it was in, else its longest script, said to be part of the
- * page load when it came before the load event (`loadEnd`, a page time).
+ * page load when it came before the load event.
  */
-export function frameDuring(frame: PerfFrameEntry, interactions: readonly PerfInteractionEntry[], loadEnd?: number): string | undefined {
-  const interaction = interactionDuring(frame, interactions);
+export function frameDuring(ctx: PerfContext, frame: PerfFrameEntry): string | undefined {
+  const interaction = interactionDuring(frame, ctx.lists.interactions);
   if (interaction) return `${interaction.type} on ${targetLabel(interaction.target)}`;
-  if (frame.type !== 'loaf') return loadEnd !== undefined && frame.start < loadEnd ? 'page load' : undefined;
+  const loaded = loadEnd(ctx);
+  const loading = loaded !== undefined && frame.start < loaded;
+  if (frame.type !== 'loaf') return loading ? 'page load' : undefined;
   const script = [...frame.scripts].sort((a, b) => b.duration - a.duration)[0];
-  const file = fileOf(script?.url);
-  const what = !script ? undefined : isReactDispatch(script) ? 'React event dispatch' : script.fn ? (file ? `${script.fn} · ${file}` : script.fn) : file || script.invoker;
-  if (loadEnd !== undefined && frame.start < loadEnd) return what ? `page load · ${what}` : 'page load';
+  let what: string | undefined;
+  if (script) {
+    const label = scriptLabel(script, describeScript(script), ctx.env?.build === 'production');
+    const file = fileOf(script.url);
+    what = file && label !== 'React event dispatch' ? `${label} · ${file}` : label;
+  }
+  if (loading) return what ? `page load · ${what}` : 'page load';
   return what;
 }
 
@@ -90,7 +96,7 @@ export function FramesView({
       row={(frame) => (
         <>
           <span className="pf-t">{formatAt(frame.start)}</span>
-          <span className="pf-sans">{frameDuring(frame, ctx.lists.interactions, loadEnd(ctx)) ?? <span className="pf-faint">—</span>}</span>
+          <span className="pf-sans">{frameDuring(ctx, frame) ?? <span className="pf-faint">—</span>}</span>
           <span className="num pf-muted">{frame.type === 'loaf' ? formatMs(frame.blocking) : '—'}</span>
           <Duration value={frame.duration} />
         </>
@@ -118,7 +124,9 @@ function FrameDetail({ ctx, frame, onClose }: { ctx: PerfContext; frame: PerfFra
   const interaction = interactionDuring(frame, ctx.lists.interactions);
   const clock = clockOf(ctx, frame.start);
   const largest = largestPart(parts);
-  const top = frame.type === 'loaf' ? [...frame.scripts].sort((a, b) => b.duration - a.duration)[0] : undefined;
+  const frames = useMemo(() => [frame], [frame]);
+  const scripts = useScripts(ctx, frames);
+  const top = scripts[0];
 
   return (
     <>
@@ -134,7 +142,7 @@ function FrameDetail({ ctx, frame, onClose }: { ctx: PerfContext; frame: PerfFra
             The page could not respond to input while it ran.{' '}
             {top && largest.label === 'Tasks' ? (
               <>
-                Most of it went to scripts: <b>{isReactDispatch(top) ? 'React event dispatch' : scriptName(top)}</b> ran for <b>{formatMs(top.duration)}</b>.
+                Most of it went to scripts: <b>{top.label}</b> ran for <b>{formatMs(top.script.duration)}</b>.
               </>
             ) : largest.label === 'Style, layout and paint' ? (
               <>
@@ -150,7 +158,7 @@ function FrameDetail({ ctx, frame, onClose }: { ctx: PerfContext; frame: PerfFra
             <Legend parts={parts.filter((part) => part.value >= 0.05)} values />
           </section>
         )}
-        <ScriptsSection ctx={ctx} frames={[frame]} handler={interaction?.target?.handler} title="Scripts in the frame" />
+        <ScriptsSection ctx={ctx} scripts={scripts} handler={readableName(interaction?.target?.handler, ctx.env?.build === 'production')} title="Scripts in the frame" />
         {commits.length > 0 && <ComponentsSection commits={commits} title="React rendered" />}
         <section className="section">
           <h3>Frame</h3>

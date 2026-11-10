@@ -30,8 +30,8 @@ export function PerfBanners({ ctx, appName }: { ctx: PerfContext; appName: strin
           {open && (
             <div className="pf-dev-more">
               <p>
-                Let Capybara run in a production build with <code>allowProduction</code>, build the app and serve the build. Hot updates do not reload the page,
-                so INP and CLS keep adding up until you reload it.
+                Let Capybara run in a production build with <code>allowProduction</code>, build the app and serve the build; with source maps, scripts still
+                point to your source files. Hot updates do not reload the page, so INP and CLS keep adding up until you reload it.
               </p>
               <div className="pf-dev-code">
                 <pre className="code">
@@ -39,7 +39,7 @@ export function PerfBanners({ ctx, appName }: { ctx: PerfContext; appName: strin
                   {`init({ appName: '${appName.replace(/'/g, "\\'")}', allowProduction: true });`}
                 </pre>
                 <pre className="code">
-                  {'vite build && vite preview\n'}
+                  {'vite build --sourcemap && vite preview\n'}
                   <span className="code-comment"># Next.js: next build && next start</span>
                 </pre>
               </div>

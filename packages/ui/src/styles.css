@@ -3645,11 +3645,12 @@ button.pf-prow:hover {
   top: 4px;
   height: 14px;
   overflow: hidden;
-  padding: 0 6px;
   border-radius: 2px;
   color: #fff;
   font: 600 10.5px/14px var(--font-sans);
   font-style: normal;
+  /* Not padding: it would keep a short box from being as narrow as its time. */
+  text-indent: 6px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3663,7 +3664,6 @@ button.pf-prow:hover {
   top: 0;
   bottom: 0;
   height: auto;
-  padding: 0;
   border-left: 1px solid var(--border-strong);
   border-radius: 0;
 }

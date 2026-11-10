@@ -1,4 +1,6 @@
 import {
+  describeScript,
+  looksMinified,
   overlapping,
   topComponents,
   type PerfFrameEntry,
@@ -46,6 +48,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
     return lines.join('\n');
   }
   const { section, redact } = options;
+  const production = envOf(slice)?.build === 'production';
   const matcher = searchMatcher(options.search);
   const page = <T extends { seq: number }>(items: T[], fallback: number) => {
     const ranged = items.filter((item) => (options.after === undefined || item.seq > options.after) && (options.before === undefined || item.seq < options.before));
@@ -59,9 +62,9 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const located = await locateScripts(slowest.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames), options);
       if (slowest.length > 0) {
         lines.push('', `Slowest interactions (${count(slice.interactions.length, 'interaction')}, ${slice.interactions.filter((entry) => entry.duration >= 200).length} at 200 ms or more):`);
-        for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact));
+        for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production));
       }
-      lines.push(...overviewLines(slice, redact));
+      lines.push(...overviewLines(slice, redact, production));
       lines.push('', 'Pass section (vitals, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
       break;
     }
@@ -70,12 +73,12 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact));
       break;
     case 'interactions': {
-      const matched = slice.interactions.filter((entry) => !matcher || matcher.test(`${entry.type} ${targetText(entry.target)}`));
+      const matched = slice.interactions.filter((entry) => !matcher || matcher.test(`${entry.type} ${targetText(entry.target, production)}`));
       const { shown, omitted } = page(matched, 20);
       const frames = shown.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames);
       const located = await locateScripts(frames, options);
       lines.push(`${count(matched.length, 'interaction')} at 16 ms or more${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
-      for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact));
+      for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact, production));
       break;
     }
     case 'frames': {
@@ -83,14 +86,14 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const { shown, omitted } = page(matched, 20);
       const located = await locateScripts(shown, options);
       lines.push(`${count(matched.length, 'long frame')} (50 ms or more)${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
-      for (const frame of shown) lines.push(...frameLines(frame, located, redact, ''));
+      for (const frame of shown) lines.push(...frameLines(frame, located, redact, '', production));
       break;
     }
     case 'shifts': {
       const { shown, omitted } = page(slice.shifts, 50);
       lines.push(`${count(slice.shifts.length, 'layout shift')}${omitted > 0 ? `; showing the newest ${shown.length}` : ''}. Shifts within 500 ms of input do not count toward CLS.`);
       for (const shift of shown) {
-        const sources = shift.sources.map((source) => targetText(source.target)).filter(Boolean).join(', ');
+        const sources = shift.sources.map((source) => targetText(source.target, production)).filter(Boolean).join(', ');
         lines.push(`seq ${shift.seq}  ${at(shift.start)}  ${shift.value.toFixed(3)}${shift.hadRecentInput ? ' (after input, not counted)' : ''}  ${sources || 'unknown element'}`);
       }
       break;
@@ -119,10 +122,10 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const components = topComponents(slice.commits, options.limit ?? 20).filter((component) => !matcher || matcher.test(component.name));
       const truncated = slice.commits.filter((commit) => commit.truncated).length;
       lines.push(
-        `${count(slice.commits.length, 'React commit')}; components by their own render time, child components left out${truncated > 0 ? `; ${truncated} commits had trees too large to walk whole` : ''}:`,
+        `${count(slice.commits.length, 'React commit')}; components by their own render time, child components left out${truncated > 0 ? `; ${count(truncated, 'commit')} had a tree too large to walk whole` : ''}:`,
       );
       for (const component of components) {
-        lines.push(`${component.name}  ${duration(component.self)} self  ${duration(component.total)} with children  ${count(component.count, 'render')} in ${count(component.commits, 'commit')}${component.mounts ? `, ${component.mounts} mounts` : ''}`);
+        lines.push(`${component.name}  ${duration(component.self)} self  ${duration(component.total)} with children  ${count(component.count, 'render')} in ${count(component.commits, 'commit')}${component.mounts ? `, ${count(component.mounts, 'mount')}` : ''}`);
       }
       const slowest = [...slice.commits].sort((a, b) => b.duration - a.duration).slice(0, 5);
       if (slowest.length > 0) lines.push('Slowest commits:', ...slowest.map((commit) => `  ${at(commit.start)}  ${duration(commit.duration)}  ${commit.components.slice(0, 3).map((c) => `${c.name} ${duration(c.self)}`).join(', ')}`));
@@ -141,8 +144,12 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
   return lines.join('\n');
 }
 
+function envOf(slice: PerfSlice) {
+  return slice.env.sdk ?? slice.env.chrome ?? Object.values(slice.env)[0];
+}
+
 function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
-  const env = slice.env.sdk ?? slice.env.chrome ?? Object.values(slice.env)[0];
+  const env = envOf(slice);
   const lines = [`${sessionHeader(meta)}: performance.`];
   if (env?.build === 'development') {
     lines.push(
@@ -156,6 +163,11 @@ function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
   const missing = ['largest-contentful-paint', 'event', 'layout-shift', 'long-animation-frame'].filter((type) => env?.entryTypes && !env.entryTypes.includes(type));
   if (missing.length > 0) lines.push(`This browser does not report ${missing.join(', ')}, so those lists stay empty.`);
   if (env?.react && !env.react.profiling) lines.push('React render times need a development build of React.');
+  if (env?.build === 'production') {
+    lines.push(
+      'A production build: its numbers are the real ones, but functions carry the names its minifier gave them unless the page serves source maps, and component and handler names that short are left out. The development build names them.',
+    );
+  }
   const skipped = Object.entries(slice.skipped).filter(([, n]) => n && n > 0);
   if (skipped.length > 0) lines.push(`The app dropped some entries to stay light: ${skipped.map(([kind, n]) => `${n} ${kind}`).join(', ')}.`);
   if (meta.info.attachedLate) lines.push('Capybara started reading this page after it had loaded; reload it to measure the load.');
@@ -222,9 +234,9 @@ export function metricLine(metric: PerfMetricEntry): string {
   }
 }
 
-function interactionLines(slice: PerfSlice, interaction: PerfInteractionEntry, located: Located, redact: Redactor): string[] {
+function interactionLines(slice: PerfSlice, interaction: PerfInteractionEntry, located: Located, redact: Redactor, production: boolean): string[] {
   const lines = [
-    `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}`,
+    `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target, production) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}`,
   ];
   const { frames, commits } = overlapping(slice, interaction.start, interaction.start + interaction.duration);
   const components = topComponents(commits, 5);
@@ -232,33 +244,37 @@ function interactionLines(slice: PerfSlice, interaction: PerfInteractionEntry, l
     const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
     lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
   }
-  for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  '));
+  for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  ', production));
   return lines;
 }
 
-function frameLines(frame: PerfFrameEntry, located: Located, redact: Redactor, indent: string): string[] {
+function frameLines(frame: PerfFrameEntry, located: Located, redact: Redactor, indent: string, production: boolean): string[] {
   if (frame.type !== 'loaf') return [`${indent}Long task ${duration(frame.duration)} at ${at(frame.start)}`];
   const lines = [`${indent}Long frame ${duration(frame.duration)} at ${at(frame.start)}, blocking ${duration(frame.blocking)}${frame.scripts.length ? ':' : ''}`];
-  for (const script of frame.scripts) lines.push(`${indent}  ${scriptLine(script, located, redact)}`);
+  for (const script of frame.scripts) lines.push(`${indent}  ${scriptLine(script, located, redact, production)}`);
   return lines;
 }
 
-function scriptLine(script: PerfScript, located: Located, redact: Redactor): string {
+function scriptLine(script: PerfScript, located: Located, redact: Redactor, production: boolean): string {
   const where = located.get(positionKey(script));
+  const view = describeScript(script, where);
   const place = where ? `${where.file}:${where.line}:${where.column}` : script.url ? redact.url(script.url) : 'no source (another origin, or the browser)';
-  const dispatch = isReactDispatch(script) ? ' (React event dispatch: the handler and the render ran inside it)' : '';
-  return `${script.fn || '(anonymous)'} ${duration(script.duration)}  ${script.invoker} · ${place}${dispatch}${script.forcedLayout ? ` · forced layout ${duration(script.forcedLayout)}` : ''}`;
+  // A name from the source map is the original; one from a production bundle that short is a minifier's.
+  const name = !view.name ? '(anonymous)' : !where?.name && production && looksMinified(view.name) ? `${view.name} (minified name)` : view.name;
+  const whose =
+    view.kind === 'react-dispatch'
+      ? ' (React event dispatch: the handler and the render ran inside it)'
+      : view.kind === 'library'
+        ? ` (${view.package ? `package ${view.package}` : 'a package'}${view.package === 'scheduler' ? ': React rendering it had queued' : ''})`
+        : '';
+  return `${name} ${duration(script.duration)}  ${script.invoker} · ${place}${whose}${script.forcedLayout ? ` · forced layout ${duration(script.forcedLayout)}` : ''}`;
 }
 
 function scriptName(script: { fn?: string; url?: string }): string {
   return script.fn || script.url?.split('/').pop()?.split('?')[0] || '(anonymous)';
 }
 
-function isReactDispatch(script: PerfScript): boolean {
-  return /react-dom/.test(script.url ?? '') && /^dispatch/.test(script.fn ?? '');
-}
-
-function overviewLines(slice: PerfSlice, redact: Redactor): string[] {
+function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean): string[] {
   const lines: string[] = [];
   const frames = slice.frames;
   if (frames.length > 0) {
@@ -268,7 +284,7 @@ function overviewLines(slice: PerfSlice, redact: Redactor): string[] {
   if (slice.shifts.length > 0) {
     const counted = slice.shifts.filter((shift) => !shift.hadRecentInput);
     const largest = counted.reduce<(typeof counted)[number] | undefined>((a, b) => (!a || b.value > a.value ? b : a), undefined);
-    lines.push(`Layout shifts: ${slice.shifts.length}${largest ? `; the largest ${largest.value.toFixed(3)} at ${at(largest.start)} by ${largest.sources.map((s) => targetText(s.target)).filter(Boolean).join(', ') || 'an unknown element'}` : ''}.`);
+    lines.push(`Layout shifts: ${slice.shifts.length}${largest ? `; the largest ${largest.value.toFixed(3)} at ${at(largest.start)} by ${largest.sources.map((s) => targetText(s.target, production)).filter(Boolean).join(', ') || 'an unknown element'}` : ''}.`);
   }
   const resources = slice.resources.filter((entry) => !entry.dev);
   if (resources.length > 0) {
@@ -287,9 +303,10 @@ function resourceLine(entry: PerfResourceEntry, redact: Redactor): string {
   return `${redact.url(entry.url)}  ${entry.type}  ${duration(entry.duration)}${size ? `  ${size}` : ''}${entry.renderBlocking ? '  render-blocking' : ''}${steps ? `  (${steps})` : ''}`;
 }
 
-function targetText(target: PerfTarget | undefined): string {
+function targetText(target: PerfTarget | undefined, production: boolean): string {
   if (!target) return '';
-  const extra = [target.text && `"${target.text}"`, target.component && `in ${target.component}`, target.handler && `handler ${target.handler}`].filter(Boolean).join(', ');
+  const named = (name: string | undefined) => (name && !(production && looksMinified(name)) ? name : undefined);
+  const extra = [target.text && `"${target.text}"`, named(target.component) && `in ${target.component}`, named(target.handler) && `handler ${target.handler}`].filter(Boolean).join(', ');
   return `${target.selector}${extra ? ` (${extra})` : ''}`;
 }
 
@@ -320,7 +337,8 @@ async function locateScripts(frames: PerfFrameEntry[], options: PerfTextOptions)
   for (const frame of frames) {
     if (frame.type !== 'loaf') continue;
     for (const script of frame.scripts) {
-      if (!script.url || script.char === undefined || script.char < 0 || isReactDispatch(script)) continue;
+      // A dev server's URL already tells a package's script; the rest, a production bundle included, is mapped.
+      if (!script.url || script.char === undefined || script.char < 0 || describeScript(script).kind !== 'app') continue;
       if (wanted.size < MAX_LOCATED) wanted.set(positionKey(script), { url: script.url, offset: script.char });
     }
   }

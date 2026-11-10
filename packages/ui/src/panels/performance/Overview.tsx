@@ -17,14 +17,14 @@ import {
   timingSearchText,
 } from '../../perf';
 import { Duration, HBar, PhaseBar, Sparkline } from './charts';
-import { frameDuring, frameKey, loadEnd } from './Frames';
+import { frameDuring, frameKey } from './Frames';
 import { interactionKey, phaseMax } from './Interactions';
 import { componentKey, renderNote } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey, shiftTarget } from './Shifts';
 import { timingKey } from './Timings';
 import { MetricExplain, Vitals } from './Vitals';
-import { filtered, type PerfContext, type View } from './shared';
+import { filtered, supports, type PerfContext, type View } from './shared';
 
 const ROWS = 5;
 
@@ -76,7 +76,13 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
       <Vitals ctx={ctx} selected={explained ? metric : null} onSelect={onMetric} />
       {explained && <MetricExplain ctx={ctx} metric={explained} onClose={() => onMetric(null)} />}
       <div className="pf-grid3">
-        <Panel title="Slowest interactions" rows={interactions.length} note={count(lists.interactions.length, 'in all')} onAll={open('interactions')} empty="Click, tap or type in the page.">
+        <Panel
+          title="Slowest interactions"
+          rows={interactions.length}
+          note={count(lists.interactions.length, 'in all')}
+          onAll={open('interactions')}
+          empty={supports(ctx, 'event') ? 'Click, tap or type in the page.' : 'This browser does not report interactions.'}
+        >
           {interactions.map((entry) => (
             <button key={interactionKey(entry)} type="button" className="pf-prow pf-p-ix" onClick={open('interactions', interactionKey(entry))}>
               <span className="pf-target" title={entry.target?.selector}>
@@ -88,11 +94,17 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
             </button>
           ))}
         </Panel>
-        <Panel title="Longest frames" rows={frames.length} note={count(lists.frames.length, 'over 50 ms')} onAll={open('frames')} empty="No frame has taken over 50 ms.">
+        <Panel
+          title="Longest frames"
+          rows={frames.length}
+          note={count(lists.frames.length, 'over 50 ms')}
+          onAll={open('frames')}
+          empty={supports(ctx, 'long-animation-frame') ? 'No frame has taken over 50 ms.' : 'This browser does not report long frames; Chrome and Edge do.'}
+        >
           {frames.map((frame) => (
             <button key={frameKey(frame)} type="button" className="pf-prow pf-p-fr" onClick={open('frames', frameKey(frame))}>
               <span className="pf-faint">{formatAt(frame.start)}</span>
-              <span className="pf-sans">{frameDuring(frame, lists.interactions, loadEnd(ctx)) ?? '—'}</span>
+              <span className="pf-sans">{frameDuring(ctx, frame) ?? '—'}</span>
               <Duration value={frame.duration} />
             </button>
           ))}
@@ -135,7 +147,13 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
             </button>
           ))}
         </Panel>
-        <Panel title="Layout shifts" rows={shifts.length + uncounted} note={cls ? `CLS ${formatScore(cls.value)}` : count(lists.shifts.length, 'in all')} onAll={open('shifts')} empty="Nothing has moved.">
+        <Panel
+          title="Layout shifts"
+          rows={shifts.length + uncounted}
+          note={cls ? `CLS ${formatScore(cls.value)}` : count(lists.shifts.length, 'in all')}
+          onAll={open('shifts')}
+          empty={supports(ctx, 'layout-shift') ? 'Nothing has moved.' : 'This browser does not report layout shifts; Chrome and Edge do.'}
+        >
           {shifts.map((entry) => (
             <button key={shiftKey(entry)} type="button" className="pf-prow pf-p-sh" onClick={open('shifts', shiftKey(entry))}>
               <span className="pf-faint">{formatAt(entry.start)}</span>

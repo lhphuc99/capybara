@@ -7,10 +7,12 @@ import {
   formatMetric,
   formatMs,
   formatScore,
+  isInlineHandler,
   labelShift,
   metricCause,
   perfAvailability,
   perfBadge,
+  readableName,
   resourceParts,
   selectorLabel,
   targetLabel,
@@ -62,6 +64,11 @@ describe('element labels', () => {
     expect(targetLabel({ selector: 'ul.list > li:nth-of-type(4)' })).toBe('ul.list > li:nth-of-type(4)');
     expect(targetLabel(undefined)).toBe('an element no longer on the page');
     expect(selectorLabel('div#root > main.page > img.perf-hero')).toBe('img.perf-hero');
+  });
+
+  it('tells a handler written inline, named after its prop, from one with a name of its own', () => {
+    expect([isInlineHandler('onClick'), isInlineHandler('onChange'), isInlineHandler('onSlowSave'), isInlineHandler('save')]).toEqual([true, true, false, false]);
+    expect([readableName('d', true), readableName('d', false), readableName('onClick', true), readableName(undefined, true)]).toEqual([undefined, 'd', 'onClick', undefined]);
   });
 
   it('says how a shifted element moved, in pixels', () => {

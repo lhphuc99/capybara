@@ -2,6 +2,7 @@ import {
   METRIC_THRESHOLDS,
   isFlutterSession,
   isNewerVersion,
+  looksMinified,
   rateMetric,
   type PerfCommitEntry,
   type PerfFrameEntry,
@@ -16,6 +17,7 @@ import {
   type PerfSlice,
   type PerfTarget,
   type PerfTimingEntry,
+  type ScriptView,
   type SessionInfo,
 } from '@capybara-devtools/protocol';
 
@@ -251,24 +253,35 @@ export function targetLabel(target: PerfTarget | undefined): string {
   return selectorLabel(target.selector);
 }
 
-/** Scripts of libraries, as served by a dev server or bundler, as opposed to the app's own. */
-export function isLibraryUrl(url: string | undefined): boolean {
-  return !!url && /\/node_modules\/|\/\.vite\/deps\/|\/chunks\/[^/]*node_modules|react-dom|scheduler/.test(url);
-}
-
-/** react-dom's entry point for every event it handles; the handler it ran is in the interaction's target. */
-export function isReactDispatch(script: { url?: string; fn?: string }): boolean {
-  return /react-dom/.test(script.url ?? '') && /^dispatch/.test(script.fn ?? '');
-}
-
 export function fileOf(url: string | undefined): string {
   if (!url) return '';
   const path = url.split(/[?#]/)[0] ?? url;
   return path.split('/').pop() || path;
 }
 
-export function scriptName(script: Pick<PerfScript, 'fn' | 'invoker'>): string {
-  return script.fn || script.invoker || 'anonymous';
+/**
+ * What to call a script: React's event dispatch, its function's name, or what the browser called it from when it has
+ * no name or, in a production build, only the one a minifier gave it. `mapped` names came from a source map.
+ */
+export function scriptLabel(script: Pick<PerfScript, 'invoker'>, view: ScriptView, production: boolean, mapped = false): string {
+  if (view.kind === 'react-dispatch') return 'React event dispatch';
+  if (view.name && (mapped || !production || !looksMinified(view.name))) return view.name;
+  return script.invoker || 'anonymous';
+}
+
+const EVENT_PROP = /^on(?:Click|ClickCapture|AuxClick|ContextMenu|Pointer(?:Down|Up)|Mouse(?:Down|Up)|Touch(?:Start|End)|Key(?:Down|Up|Press)|Change|Input|BeforeInput)$/;
+
+/**
+ * Whether a handler's name is only the prop it was passed as: a function written inline has no name of its own, and
+ * JavaScript then names it after the prop, e.g. `onClick`.
+ */
+export function isInlineHandler(handler: string): boolean {
+  return EVENT_PROP.test(handler);
+}
+
+/** A component or handler name worth showing: in a production build, not one a minifier made. */
+export function readableName(name: string | undefined, production: boolean): string | undefined {
+  return name && !(production && looksMinified(name)) ? name : undefined;
 }
 
 /** Where a frame's time went, from Long Animation Frame timings: tasks, then animation frame callbacks, then rendering. */

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   applySessionEvents,
   clearPerfRecords,
+  describeScript,
   emptySessionModel,
   inNavigation,
+  looksMinified,
   navigationAt,
   overlapping,
   rateMetric,
@@ -156,6 +158,38 @@ describe('perf model', () => {
     expect(perf.interactions).toEqual([]);
     expect(perf.resources).toEqual([]);
     expect(network[0]!.timing).toEqual({ dns: 0, connect: 1.2, waiting: 30, download: 2, protocol: 'h2' });
+  });
+
+  it('tells whose a script is from its URL on a dev server, and from its mapped source in a production bundle', () => {
+    // Vite dev: react-dom is a pre-bundled dependency, the app's modules are served as they are.
+    expect(describeScript({ url: 'http://localhost:5173/node_modules/.vite/deps/react-dom_client.js?v=8c1f2a', fn: 'dispatchDiscreteEvent', invokerType: 'event-listener' })).toEqual({
+      name: 'dispatchDiscreteEvent',
+      kind: 'react-dispatch',
+      package: 'react-dom',
+    });
+    expect(describeScript({ url: 'http://localhost:5173/src/Performance.tsx', fn: 'crunchNumbers', invokerType: 'user-callback' })).toEqual({ name: 'crunchNumbers', kind: 'app' });
+    expect(describeScript({ url: 'http://localhost:5173/node_modules/.vite/deps/@tanstack_react-query.js?v=1', fn: 'notify', invokerType: 'user-callback' })).toMatchObject({ kind: 'library', package: '@tanstack/react-query' });
+    expect(describeScript({ url: 'http://localhost:5173/node_modules/.vite/deps/chunk-ABC123.js?v=1', fn: 'flush', invokerType: 'user-callback' })).toEqual({ name: 'flush', kind: 'library' });
+    // A production bundle: one file, minified names; the source map tells the package and the name.
+    const bundle = { url: 'http://localhost:4173/assets/index-DD0ElSgU.js', fn: 'cp', invokerType: 'event-listener' };
+    expect(describeScript(bundle)).toEqual({ name: 'cp', kind: 'app' });
+    expect(describeScript(bundle, null)).toEqual({ name: 'cp', kind: 'app' });
+    expect(describeScript(bundle, { file: 'node_modules/react-dom/cjs/react-dom-client.production.js', line: 15263, column: 10, name: 'dispatchDiscreteEvent' })).toEqual({
+      name: 'dispatchDiscreteEvent',
+      kind: 'react-dispatch',
+      package: 'react-dom',
+    });
+    expect(describeScript({ ...bundle, fn: 'E', invokerType: 'event-listener' }, { file: 'node_modules/scheduler/cjs/scheduler.production.js', line: 121, column: 10, name: 'performWorkUntilDeadline' })).toEqual({
+      name: 'performWorkUntilDeadline',
+      kind: 'library',
+      package: 'scheduler',
+    });
+    expect(describeScript({ ...bundle, fn: undefined, invokerType: 'user-callback' }, { file: 'src/Performance.tsx', line: 92, column: 16 })).toEqual({ name: '', kind: 'app' });
+    // Next.js ships its own react-dom; pnpm nests packages.
+    expect(describeScript({ url: 'http://localhost:3005/_next/static/chunks/main-app.js', fn: 'dispatchDiscreteEvent', invokerType: 'event-listener' }, { file: 'node_modules/next/dist/compiled/react-dom/cjs/react-dom-client.development.js', line: 1, column: 1 }).kind).toBe('react-dispatch');
+    expect(describeScript({ url: 'http://localhost:3005/_next/static/chunks/node_modules_next_dist_compiled_react-dom_1f56dc06._.js', fn: 'dispatchDiscreteEvent', invokerType: 'event-listener' }).kind).toBe('react-dispatch');
+    expect(describeScript({ url: 'http://localhost:5173/x.js', fn: 'run', invokerType: 'user-callback' }, { file: 'node_modules/.pnpm/zustand@5.0.0/node_modules/zustand/esm/vanilla.mjs', line: 3, column: 2 }).package).toBe('zustand');
+    expect([looksMinified('d'), looksMinified('Ba'), looksMinified('App'), looksMinified('')]).toEqual([true, true, false, false]);
   });
 
   it('rates values on Google thresholds, the boundary still in the better band', () => {

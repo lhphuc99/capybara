@@ -123,12 +123,16 @@ export function PhaseBar({ parts, max, ticks = [] }: { parts: readonly Part[]; m
   );
 }
 
-/** Labels for a bar column's scale; `title` shows at the left when the first label leaves room for it. */
+/**
+ * Labels for a bar column's scale; `title` shows at the left when the first label leaves room for it. On a long scale
+ * the ticks come close together, and a label the next one would run into is left out.
+ */
 export function Axis({ max, ticks, title, format = formatMs }: { max: number; ticks: number[]; title?: string; format?: (value: number) => string }) {
+  const labels = ticks.filter((tick, index) => index === ticks.length - 1 || (ticks[index + 1]! - tick) / max > 0.17);
   return (
     <span className="pf-axis">
       {title && (ticks[0] ?? 0) / max > 0.3 && <span className="pf-axis-title">{title}</span>}
-      {ticks.map((tick) => (
+      {labels.map((tick) => (
         <i key={tick} style={{ left: pct(tick / max), transform: labelShift(tick / max) }}>
           {format(tick)}
         </i>

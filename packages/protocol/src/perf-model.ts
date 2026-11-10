@@ -11,9 +11,11 @@ import type {
   PerfRating,
   PerfResource,
   PerfSamplesPayload,
+  PerfScript,
   PerfShiftPayload,
   PerfSource,
   PerfTimingPayload,
+  SourcePosition,
 } from './index.js';
 
 // What a session's `perf.*` events add up to, as the UI shows it and `capybara mcp` reports it.
@@ -304,6 +306,55 @@ export function topComponents(commits: readonly PerfCommit[], limit = 20): Compo
     }
   }
   return [...totals.values()].sort((a, b) => b.self - a.self).slice(0, limit);
+}
+
+export interface ScriptView {
+  /** The function's name, the original one where a source map gave it; empty when it has none. */
+  name: string;
+  /** Whose code it is: the app's, a package's, or react-dom passing an event on to the app's handlers. */
+  kind: 'app' | 'library' | 'react-dispatch';
+  /** The npm package of a library script, e.g. `react-dom`, when its path tells. */
+  package?: string;
+}
+
+/**
+ * Whose a script of a long frame is, from its URL and, once the server mapped it (`locate`), its source file. A
+ * production bundle holds the app and its packages in one file, so only the mapped position tells them apart.
+ */
+export function describeScript(script: Pick<PerfScript, 'url' | 'fn' | 'invokerType'>, located?: SourcePosition | null): ScriptView {
+  const name = located?.name || script.fn || '';
+  const origin = packageOf(located?.file) ?? packageOf(script.url);
+  if (!origin) return { name, kind: 'app' };
+  const pkg = origin.name;
+  // React listens at the root for every event, so its event listeners are it dispatching one.
+  if (pkg === 'react-dom' && (/^dispatch/.test(name) || script.invokerType === 'event-listener')) return { name, kind: 'react-dispatch', package: pkg };
+  return pkg ? { name, kind: 'library', package: pkg } : { name, kind: 'library' };
+}
+
+/** The package a path is in; `name` is missing for a dev server's shared chunk of several. Undefined for app code. */
+function packageOf(path: string | undefined): { name?: string } | undefined {
+  if (!path) return undefined;
+  // Next.js ships its own copies of react-dom and others.
+  const vendored = /node_modules\/next\/dist\/compiled\/(@[^/]+\/[^/]+|[^/@][^/]*)/.exec(path);
+  if (vendored) return { name: vendored[1] };
+  // Vite's pre-bundled dependencies: `react-dom_client.js`, `@tanstack_react-query.js`, `chunk-ABC123.js`.
+  const dep = /\/\.vite\/deps\/([^/?#]+?)(?:\.js)?(?:[?#]|$)/.exec(path);
+  if (dep) {
+    const parts = dep[1]!.split('_');
+    if (dep[1]!.startsWith('chunk-')) return {};
+    return { name: parts[0]!.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0] };
+  }
+  // The last one: pnpm nests `node_modules/.pnpm/react-dom@19/node_modules/react-dom`.
+  const installed = [...path.matchAll(/(?:^|\/)node_modules\/(@[^/]+\/[^/]+|[^/.@][^/]*)/g)].at(-1);
+  if (installed) return { name: installed[1] };
+  // Bundler chunks named after what they hold, as Turbopack's `node_modules_react-dom_…js`.
+  if (/\/chunks\/[^/]*node_modules/.test(path)) return /react-dom/.test(path) ? { name: 'react-dom' } : {};
+  return undefined;
+}
+
+/** A name a minifier made, as production builds have them: one or two characters. Real names that short are rare. */
+export function looksMinified(name: string): boolean {
+  return name.length > 0 && name.length <= 2;
 }
 
 function editable(slice: PerfSlice, owned: WeakSet<object>): PerfSlice {

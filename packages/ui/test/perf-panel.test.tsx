@@ -7,7 +7,7 @@ import { App } from '../src/App';
 import { PerformancePanel } from '../src/panels/PerformancePanel';
 import { RequestDetail } from '../src/panels/network/RequestDetail';
 import { receive, type NetworkEntry } from '../src/store';
-import { event, pageEvents, perfSession } from './perf-fixture';
+import { BUNDLE, event, pageEvents, perfSession, productionEvents, safariEvents } from './perf-fixture';
 
 const { send, perfCommand, locate } = vi.hoisted(() => ({
   send: vi.fn(() => true),
@@ -96,7 +96,7 @@ describe('the Performance overview', () => {
     expect(text('.pf-dev-text')).toContain('Measured on a development build (Vite dev server)');
     await click(find('.pf-dev button', 'How?'));
     expect(text('.pf-dev-more')).toContain("init({ appName: 'Example web app', allowProduction: true });");
-    expect(text('.pf-dev-more')).toContain('vite build && vite preview');
+    expect(text('.pf-dev-more')).toContain('vite build --sourcemap && vite preview');
   });
 
   it('asks the page to sample numbers while the monitor shows, and stops asking once it is gone', async () => {
@@ -133,6 +133,7 @@ describe('the Performance lists', () => {
       expect.stringMatching(/^7\.10 skeydown input#search.*232 ms$/),
       expect.stringMatching(/^6\.72 sclick button “Insert a banner \(layout shift\)”.*16 ms$/),
     ]);
+    expect(all('.pf-head .pf-axis i').map((label) => label.textContent)).toEqual(['200 ms', '500 ms']);
     await click(all('.pf-body [role=option]')[0]);
     expect(text('.pf-dtitle')).toBe('click · button#slow-save');
     expect(all('.pf-lane-label').map((label) => label.textContent)).toEqual(['Interaction', 'Long frame', 'Scripts', 'React']);
@@ -187,6 +188,74 @@ describe('the Performance lists', () => {
     });
     expect([count('Interactions'), count('Frames'), count('Timings')]).toEqual(['3', '1', '0']);
     expect(all('.pf-vitals .pf-card')[1]!.textContent).toContain('968ms');
+  });
+});
+
+describe('the Performance tab on a production build', () => {
+  const openSlowClick = async (id: string) => {
+    await render(productionEvents(), { id, url: 'http://localhost:4173/' });
+    await view('Interactions');
+    await click(all('.pf-body [role=option]')[0]);
+    // The answer to `locate` arrives a tick later.
+    await act(async () => {});
+  };
+
+  it('leaves the names a minifier made out of the explanation, and says how to see source files', async () => {
+    locate.mockImplementation(async (_session, positions) => (positions as unknown[]).map(() => null));
+    await openSlowClick('prod1');
+    expect(container.querySelector('.pf-dev')).toBeNull();
+    expect(text('.pf-why p')).toBe(
+      'Processing took 607 ms of the 640 ms: the event handlers, and what they made React render. A production build shortens names and gives no render times; the development build tells which handler and components.',
+    );
+    expect(text('.pf-detail .kv')).not.toMatch(/Component|Handler/);
+    // The bundle holds the app and its packages alike, so an unmapped script is neither's.
+    expect(all('.pf-script').map((row) => row.querySelector('.pf-fn')?.textContent)).toEqual(['DIV#root.onclick', 'TimerHandler:setTimeout']);
+    expect(all('.pf-script .pf-tag').map((tag) => tag.textContent)).toEqual(['bundle', 'bundle']);
+    expect(text('.pf-detail')).toContain('Serve source maps with the build');
+  });
+
+  it('names packages and source files from the build’s source maps', async () => {
+    const mapped: Record<number, object> = {
+      311206: { file: 'node_modules/react-dom/cjs/react-dom-client.production.js', line: 15_263, column: 10, name: 'dispatchDiscreteEvent' },
+      324016: { file: 'src/Performance.tsx', line: 92, column: 16 },
+    };
+    locate.mockImplementation(async (_session, positions) => (positions as Array<{ offset: number }>).map((position) => mapped[position.offset] ?? null));
+    await openSlowClick('prod2');
+    expect(locate).toHaveBeenCalledWith('prod2', [
+      { url: BUNDLE, offset: 311_206 },
+      { url: BUNDLE, offset: 324_016 },
+    ]);
+    const scripts = all('.pf-script');
+    expect(scripts[0]!.textContent).toBe('React event dispatchreact-dom604 msreact-dom-client.production.js · DIV#root.onclick · runs the event handlers and the React render');
+    expect(scripts[1]!.querySelector('.pf-tag')?.textContent).toBe('your code');
+    expect(scripts[1]!.querySelector('.pf-loc')?.textContent).toBe('src/Performance.tsx:92:16');
+    expect(text('.pf-detail')).not.toContain('Serve source maps');
+    expect(all('.pf-lane i').map((box) => box.textContent)).toContain('React event dispatch · 604 ms');
+  });
+});
+
+describe('the Performance tab for a page in Safari', () => {
+  it('says what the browser does not report, rather than that nothing happened', async () => {
+    await render(safariEvents(), { id: 'safari1' });
+    expect(all('.pf-vitals .pf-card')[2]!.textContent).toBe('CLSmissing—not in this browser');
+    const panel = (title: string) => all('.pf-panel').find((element) => element.querySelector('h4')?.textContent === title)!;
+    expect(panel('Longest frames').querySelector('.pf-panel-empty')?.textContent).toBe('This browser does not report long frames; Chrome and Edge do.');
+    expect(panel('Layout shifts').querySelector('.pf-panel-empty')?.textContent).toBe('This browser does not report layout shifts; Chrome and Edge do.');
+    await view('Frames');
+    expect(text('.pf-list .empty')).toContain('This browser does not report long animation frames');
+  });
+
+  it('explains a slow interaction from React’s render times alone, and keeps the labels of a long scale apart', async () => {
+    await render(safariEvents(), { id: 'safari2' });
+    await view('Interactions');
+    // On six seconds, 200 ms and 500 ms are a few pixels apart.
+    expect(all('.pf-head .pf-axis i').map((label) => label.textContent)).toEqual(['500 ms']);
+    await click(all('.pf-body [role=option]')[0]);
+    expect(text('.pf-why p')).toBe(
+      'Processing took 6.32 s of the 6.37 s: React rendered for 6.01 s, most of it in ProductRow (6 s of its own time), and onSlowSave and what it called ran for about 313 ms.',
+    );
+    expect(all('.pf-lane-label').map((label) => label.textContent)).toEqual(['Interaction', 'React']);
+    expect(container.querySelector('.pf-scripts')).toBeNull();
   });
 });
 

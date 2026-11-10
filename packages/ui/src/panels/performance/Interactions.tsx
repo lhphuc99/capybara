@@ -1,4 +1,4 @@
-import { overlapping, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { describeScript, overlapping, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import {
@@ -7,16 +7,16 @@ import {
   formatMs,
   interactionParts,
   interactionSearchText,
-  isLibraryUrl,
-  isReactDispatch,
+  isInlineHandler,
   largestPart,
   rateInteraction,
-  scriptName,
+  readableName,
+  scriptLabel,
   targetLabel,
 } from '../../perf';
 import { Axis, Duration, Legend, PhaseBar, RatingPill } from './charts';
 import { PerfList } from './PerfList';
-import { ComponentsSection, Lanes, ScriptsSection, type Box, type Lane } from './sections';
+import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
 import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
 
 export type InteractionFilter = 'all' | 'click' | 'key' | 'slow';
@@ -144,6 +144,9 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
   const parts = interactionParts(entry);
   const target = entry.target;
   const clock = clockOf(ctx, entry.start);
+  const scripts = useScripts(ctx, frames);
+  const production = ctx.env?.build === 'production';
+  const handler = readableName(target?.handler, production);
 
   // Times on the lanes are from the interaction's start; a frame that held up its input begins before it.
   const from = Math.min(0, ...frames.map((frame) => frame.start - entry.start));
@@ -151,15 +154,14 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
   const lanes: Lane[] = [{ label: 'Interaction', boxes: phaseBoxes(entry) }];
   if (frames.length > 0) {
     lanes.push({ label: 'Long frame', boxes: frames.flatMap((frame) => frameBoxes(frame, entry.start)) });
-    const scripts = frames.flatMap((frame) => (frame.type === 'loaf' ? frame.scripts : []));
     if (scripts.length > 0) {
       lanes.push({
         label: 'Scripts',
-        boxes: scripts.map((script) => ({
+        boxes: scripts.map(({ script, label }) => ({
           from: script.start - entry.start,
           to: script.start + script.duration - entry.start,
           color: 1,
-          label: isReactDispatch(script) ? `React event dispatch · ${formatMs(script.duration)}` : `${scriptName(script)} · ${formatMs(script.duration)}`,
+          label: `${label} · ${formatMs(script.duration)}`,
         })),
       });
     }
@@ -189,7 +191,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
         onClose={onClose}
       />
       <div className="detail-body">
-        <InteractionWhy ctx={ctx} entry={entry} />
+        <InteractionWhy ctx={ctx} entry={entry} scripts={scripts} />
         <section className="section">
           <h3>
             Phases and what ran <span className="pf-h3note">0 = the {entry.type}</span>
@@ -201,15 +203,15 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
         {ctx.env?.react && !ctx.env.react.profiling && commits.length === 0 && (
           <p className="note">React render times need a development build of React.</p>
         )}
-        <ScriptsSection ctx={ctx} frames={frames} handler={target?.handler} />
+        <ScriptsSection ctx={ctx} scripts={scripts} handler={handler} title={frames.length > 1 ? 'Scripts in the long frames' : 'Scripts in the long frame'} />
         <section className="section">
           <h3>Event</h3>
           <KeyValues
             rows={[
               ['Target', target?.selector ?? 'an element no longer on the page'],
               target?.text !== undefined && ['Text', target.text],
-              target?.component !== undefined && ['Component', target.component],
-              target?.handler !== undefined && ['Handler', target.handler],
+              readableName(target?.component, production) !== undefined && ['Component', target!.component],
+              handler !== undefined && ['Handler', handler],
               ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
               ['Phases', parts.map((part) => `${part.label.toLowerCase()} ${formatMs(part.value)}`).join(' · ')],
             ]}
@@ -251,7 +253,7 @@ function frameBoxes(frame: PerfContext['lists']['frames'][number], origin: numbe
 }
 
 /** What took the time, in a sentence, from the interaction's phases and what overlapped it. */
-function InteractionWhy({ ctx, entry }: { ctx: PerfContext; entry: PerfInteractionEntry }) {
+function InteractionWhy({ ctx, entry, scripts }: { ctx: PerfContext; entry: PerfInteractionEntry; scripts: ScriptInfo[] }) {
   const rating = rateInteraction(entry.duration);
   return (
     <div className={`diagnosis pf-why ${RATING_TONE[rating]}`}>
@@ -262,15 +264,26 @@ function InteractionWhy({ ctx, entry }: { ctx: PerfContext; entry: PerfInteracti
         <RatingPill rating={rating} />
         <span className="note">good is 200 ms or less</span>
       </div>
-      <p>{interactionStory(ctx, entry)}</p>
+      <p>{interactionStory(ctx, entry, scripts)}</p>
     </div>
   );
 }
 
-/** What took an interaction's time, in a sentence, from its phases and what ran meanwhile. */
-export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry): ReactNode {
+/**
+ * What took an interaction's time, in a sentence, from its phases and what ran meanwhile. `scripts` are those of its
+ * frames once mapped; without them, scripts are told apart by their URLs alone.
+ */
+export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry, scripts?: ScriptInfo[]): ReactNode {
   const largest = largestPart(interactionParts(entry));
   const { frames, commits } = overlapping(ctx.slice, entry.start, entry.start + entry.duration);
+  const production = ctx.env?.build === 'production';
+  const infoOf = (frame: (typeof frames)[number]): ScriptInfo[] =>
+    frame.type !== 'loaf'
+      ? []
+      : frame.scripts.map((script) => {
+          const view = describeScript(script);
+          return { script, located: null, view, label: scriptLabel(script, view, production) };
+        });
   let text: ReactNode;
   if (largest.label === 'Processing') {
     // Commits React made for the handlers; one in the presentation phase (an effect's update) is not part of it.
@@ -283,11 +296,11 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry):
     );
     const top = topComponents(rendered, 1)[0];
     const rest = entry.processing - react;
-    const handler = entry.target?.handler;
-    const own = frames
-      .flatMap((frame) => (frame.type === 'loaf' ? frame.scripts : []))
-      .filter((script) => !isReactDispatch(script) && !isLibraryUrl(script.url))
-      .sort((a, b) => b.duration - a.duration)[0];
+    const handler = readableName(entry.target?.handler, production);
+    // The app's own longest script, by a name people would know: not a package's, and not a minifier's.
+    const own = (scripts ?? frames.flatMap(infoOf))
+      .filter((info) => info.view.kind === 'app' && info.label !== info.script.invoker)
+      .sort((a, b) => b.script.duration - a.script.duration)[0];
     const pieces: ReactNode[] = [];
     if (react >= 1) {
       pieces.push(
@@ -304,13 +317,20 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry):
     if (handler && rest > 5) {
       pieces.push(
         <span key="handler">
-          <b>{handler}</b> and what it called ran for about <b>{formatMs(rest)}</b>
+          {isInlineHandler(handler) ? (
+            <>
+              its <b>{handler}</b> handler
+            </>
+          ) : (
+            <b>{handler}</b>
+          )}{' '}
+          and what it called ran for about <b>{formatMs(rest)}</b>
         </span>,
       );
-    } else if (own && own.duration > 5) {
+    } else if (own && own.script.duration > 5) {
       pieces.push(
         <span key="script">
-          <b>{scriptName(own)}</b> ran for <b>{formatMs(own.duration)}</b>
+          <b>{own.label}</b> ran for <b>{formatMs(own.script.duration)}</b>
         </span>,
       );
     }
@@ -322,6 +342,8 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry):
             : {pieces[0]}
             {pieces[1] && <>, and {pieces[1]}</>}.
           </>
+        ) : production ? (
+          ': the event handlers, and what they made React render. A production build shortens names and gives no render times; the development build tells which handler and components.'
         ) : (
           ': the event handlers ran that long.'
         )}
@@ -329,13 +351,13 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry):
     );
   } else if (largest.label === 'Input delay') {
     const before = frames.find((frame) => frame.start < entry.start);
-    const script = before?.type === 'loaf' ? [...before.scripts].sort((a, b) => b.duration - a.duration)[0] : undefined;
+    const script = before ? infoOf(before).sort((a, b) => b.script.duration - a.script.duration)[0] : undefined;
     text = (
       <>
         The page was busy when the {entry.type} came: it waited <b>{formatMs(entry.inputDelay)}</b> before its handlers could run.
         {before && (
           <>
-            {' '}A {formatMs(before.duration)} frame was running{script ? <>, mostly <b>{scriptName(script)}</b></> : ''}.
+            {' '}A {formatMs(before.duration)} frame was running{script ? <>, mostly <b>{script.label}</b></> : ''}.
           </>
         )}
       </>

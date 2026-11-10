@@ -1,6 +1,6 @@
-import { topComponents, type PerfCommit, type PerfFrameEntry, type PerfScript } from '@capybara-devtools/protocol';
+import { describeScript, topComponents, type PerfCommit, type PerfFrameEntry, type PerfScript, type ScriptView, type SourcePosition } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
-import { axisTicks, fileOf, formatAt, formatMs, isLibraryUrl, isReactDispatch, labelShift, scriptName, type ChartColor } from '../../perf';
+import { axisTicks, fileOf, formatAt, formatMs, isInlineHandler, labelShift, scriptLabel, type ChartColor } from '../../perf';
 import { HBar, fill } from './charts';
 import { sourceText, useLocations } from './locate';
 import type { PerfContext } from './shared';
@@ -43,34 +43,61 @@ export function ComponentsSection({ commits, title = 'React components', limit =
   );
 }
 
-/** Where the browser called into JavaScript during long frames: entry points, not every function that ran. */
-export function ScriptsSection({ ctx, frames, handler, title = 'Scripts in the long frame' }: { ctx: PerfContext; frames: readonly PerfFrameEntry[]; handler?: string; title?: string }) {
+export interface ScriptInfo {
+  script: PerfScript;
+  /** Its place in the source: undefined while the server maps it, null when it could not or was not asked. */
+  located: SourcePosition | null | undefined;
+  view: ScriptView;
+  label: string;
+}
+
+/** The scripts of some long frames, the longest first, each with whose code it is. */
+export function useScripts(ctx: PerfContext, frames: readonly PerfFrameEntry[]): ScriptInfo[] {
   const scripts = useMemo(() => frames.flatMap((frame) => (frame.type === 'loaf' ? frame.scripts : [])).sort((a, b) => b.duration - a.duration), [frames]);
-  // Libraries are named by their file; mapping them into node_modules would say no more.
-  const own = useMemo(() => scripts.filter((script) => !isReactDispatch(script) && !isLibraryUrl(script.url)), [scripts]);
-  const located = useLocations(ctx.sessionId, own);
+  // A dev server's URLs tell packages apart; the rest is mapped, which in a production bundle is also what tells them apart.
+  const unknown = useMemo(() => scripts.filter((script) => describeScript(script).kind === 'app'), [scripts]);
+  const located = useLocations(ctx.sessionId, unknown);
+  const production = ctx.env?.build === 'production';
+  return scripts.map((script) => {
+    const position = describeScript(script).kind === 'app' ? located(script) : null;
+    const view = describeScript(script, position);
+    return { script, located: position, view, label: scriptLabel(script, view, production, Boolean(position?.name)) };
+  });
+}
+
+/** Where the browser called into JavaScript during long frames: entry points, not every function that ran. */
+export function ScriptsSection({ ctx, scripts, handler, title = 'Scripts in the long frame' }: { ctx: PerfContext; scripts: ScriptInfo[]; handler?: string; title?: string }) {
   if (scripts.length === 0) return null;
+  const production = ctx.env?.build === 'production';
+  const unmapped = production && scripts.some((info) => info.view.kind === 'app' && info.located === null);
   return (
     <section className="section">
       <h3>
-        {frames.length > 1 ? title.replace('the long frame', 'the long frames') : title}{' '}
-        <span className="pf-h3note">where the browser called into JavaScript</span>
+        {title} <span className="pf-h3note">where the browser called into JavaScript</span>
       </h3>
       <div className="pf-scripts">
-        {scripts.slice(0, 8).map((script, index) => (
-          <ScriptRow key={`${script.start}-${index}`} script={script} located={located(script)} handler={handler} />
+        {scripts.slice(0, 8).map((info, index) => (
+          <ScriptRow key={`${info.script.start}-${index}`} info={info} handler={handler} bundle={production} />
         ))}
       </div>
       {scripts.length > 8 && <p className="note">{scripts.length - 8} shorter ones left out.</p>}
+      {unmapped && (
+        <p className="note">
+          Names are as the production build shortened them. Serve source maps with the build (<code>vite build --sourcemap</code>) to see source files and
+          lines here.
+        </p>
+      )}
     </section>
   );
 }
 
-function ScriptRow({ script, located, handler }: { script: PerfScript; located: ReturnType<ReturnType<typeof useLocations>>; handler?: string }) {
-  const dispatch = isReactDispatch(script);
-  const library = dispatch || isLibraryUrl(script.url);
-  const where: ReactNode = library ? (
-    fileOf(script.url) || script.invokerType
+function ScriptRow({ info, handler, bundle }: { info: ScriptInfo; handler?: string; bundle: boolean }) {
+  const { script, located, view, label } = info;
+  const own = view.kind === 'app';
+  // An unmapped script of a production bundle may be the app's or a package's: the file holds both.
+  const unknown = own && bundle && located === null;
+  const where: ReactNode = !own ? (
+    fileOf(located?.file ?? script.url) || script.invokerType
   ) : located ? (
     <span className="pf-loc">{sourceText(located)}</span>
   ) : located === undefined && script.url ? (
@@ -78,17 +105,21 @@ function ScriptRow({ script, located, handler }: { script: PerfScript; located: 
   ) : (
     fileOf(script.url) || script.invokerType
   );
-  const details: ReactNode[] = [where, <span key="invoker" className="pf-mono">{script.invoker}</span>];
-  if (dispatch) details.push(handler ? `runs ${handler} and the React render` : 'runs the event handlers and the React render');
+  const details: ReactNode[] = [where];
+  if (label !== script.invoker) details.push(<span className="pf-mono">{script.invoker}</span>);
+  if (view.kind === 'react-dispatch') {
+    details.push(!handler ? 'runs the event handlers and the React render' : isInlineHandler(handler) ? `runs its ${handler} handler and the React render` : `runs ${handler} and the React render`);
+  }
+  if (view.package === 'scheduler') details.push('React rendering it had queued');
   if (script.forcedLayout) details.push(`forced layout ${formatMs(script.forcedLayout)}`);
   if (script.pause) details.push(`paused ${formatMs(script.pause)}`);
   return (
-    <div className={`pf-script${library ? ' lib' : ''}`}>
+    <div className={`pf-script${own ? '' : ' lib'}`}>
       <div className="pf-script-main">
         <span className="pf-fn" title={script.fn}>
-          {dispatch ? 'React event dispatch' : scriptName(script)}
+          {label}
         </span>
-        <span className={`pf-tag${library ? '' : ' accent'}`}>{dispatch ? 'react-dom' : library ? 'library' : 'your code'}</span>
+        <span className={`pf-tag${own && !unknown ? ' accent' : ''}`}>{!own ? (view.package ?? 'library') : unknown ? 'bundle' : 'your code'}</span>
         <span className="pf-dur">{formatMs(script.duration)}</span>
       </div>
       <div className="pf-script-sub">
@@ -139,7 +170,7 @@ export function Lanes({ lanes, from, to, guides = [], unit = 'ms' }: { lanes: La
             <i
               key={index}
               className={`${fill(box.color)}${box.light ? ' light' : ''}`}
-              style={{ left: pct(box.from), width: `max(2px, calc(${pct(box.to)} - ${pct(box.from)}))` }}
+              style={{ left: `min(${pct(box.from)}, calc(100% - 2px))`, width: `max(2px, calc(${pct(box.to)} - ${pct(box.from)}))` }}
               title={box.title ?? box.label}
             >
               {box.label}

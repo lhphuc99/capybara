@@ -101,11 +101,14 @@ function PerformanceTab({ session }: { session: SessionState }) {
   const env = slice.env.sdk ?? slice.env.chrome;
   const pageHost = splitUrl(session.meta.info.url ?? navigation?.url ?? '').host || undefined;
 
-  const inpTime = navigation?.metrics.INP?.attribution?.time;
-  const inpId = useMemo(
-    () => (inpTime === undefined ? undefined : lists.interactions.find((entry) => Math.abs(entry.start - inpTime) < 1)?.id),
-    [lists.interactions, inpTime],
-  );
+  const inp = navigation?.metrics.INP;
+  const inpId = useMemo(() => {
+    const time = inp?.attribution?.time;
+    if (time === undefined) return undefined;
+    // web-vitals names the first event of the frame, the SDK the longest: a tap's pointerup and click start within a millisecond or two.
+    const near = lists.interactions.filter((entry) => Math.abs(entry.start - time) <= 16);
+    return (near.find((entry) => entry.duration === inp!.value) ?? near[0])?.id;
+  }, [lists.interactions, inp]);
 
   const ctx: PerfContext = {
     sessionId,
