@@ -63,8 +63,10 @@ describe('React render times', () => {
     expect(info).toMatchObject({ profiling: true, version: React.version });
     const mount = commits.at(-1)!;
     expect(mount.duration).toBeGreaterThanOrEqual(4);
-    expect(mount.components[0]).toMatchObject({ name: 'Slow', count: 1, mounts: 1 });
-    expect(mount.components[0]!.self).toBeGreaterThanOrEqual(3.5);
+    // Not by its place in the list: on a busy machine, mounting the fifty rows can take longer than Slow does.
+    const slow = mount.components.find((c) => c.name === 'Slow')!;
+    expect(slow).toMatchObject({ count: 1, mounts: 1 });
+    expect(slow.self).toBeGreaterThanOrEqual(3.5);
     expect(mount.components.find((c) => c.name === 'Row')).toMatchObject({ count: 50, mounts: 50 });
     expect(mount.components.map((c) => c.self)).toEqual([...mount.components.map((c) => c.self)].sort((a, b) => b - a));
 
@@ -92,6 +94,19 @@ describe('React render times', () => {
     clock.mockRestore();
     expect(commits.at(-1)).toMatchObject({ components: [expect.objectContaining({ name: 'Row', count: 15_000 })] });
     expect(commits.at(-1)!.truncated).toBeUndefined();
+  });
+
+  it('gives the walk more time after a commit that took long to render', () => {
+    // A clock that moves a millisecond each time it is read: a slow walk, as Safari's of a page's first large commit.
+    let time = 1_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => time++);
+    scope[HOOK].onCommitFiberRoot(1, syntheticRoot(3_000));
+    const slow = syntheticRoot(3_000);
+    slow.current.actualDuration = 1_000;
+    scope[HOOK].onCommitFiberRoot(1, slow);
+    clock.mockRestore();
+    expect(commits.map((commit) => commit.truncated)).toEqual([true, undefined]);
+    expect(commits[1]!.components[0]).toMatchObject({ name: 'Row', count: 3_000 });
   });
 
   it('tells a development build that cannot time renders, because Capybara started after react-dom', () => {

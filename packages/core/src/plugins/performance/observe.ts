@@ -215,17 +215,24 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   // Queues, filed by observers and sent in batches
   // ---------------------------------------------------------------------------
 
+  /** One event of an interaction, as Event Timing reports it. */
+  interface InteractionEvent {
+    start: number;
+    duration: number;
+    processingStart: number;
+    processingEnd: number;
+  }
   interface Interaction {
     id: number;
     type: string;
     rank: number;
     target?: PerfTarget;
-    start: number;
-    duration: number;
-    processingStart: number;
-    processingEnd: number;
+    /** A tap has pointerdown, pointerup and click; a key press keydown and keyup. */
+    events: InteractionEvent[];
     changed: boolean;
   }
+  /** Events kept per interaction, the longest ones: a key held down repeats. */
+  const MAX_EVENTS = 8;
   /** Which event names an interaction: what it is to the person, over what began it. */
   const RANK: Record<string, number> = { click: 6, keydown: 5, pointerup: 4, keyup: 3, pointerdown: 2, input: 1 };
 
@@ -276,31 +283,32 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
         if (!id) continue;
         let item = interactions.get(id);
         if (!item) {
-          item = {
-            id,
-            type: entry.name,
-            rank: RANK[entry.name] ?? 0,
-            start: entry.startTime,
-            duration: entry.duration,
-            processingStart: entry.processingStart,
-            processingEnd: entry.processingEnd,
-            changed: true,
-          };
+          item = { id, type: entry.name, rank: RANK[entry.name] ?? 0, events: [], changed: true };
           interactions.set(id, item);
           if (interactions.size > REMEMBERED) interactions.delete(interactions.keys().next().value!);
-        } else {
-          item.start = Math.min(item.start, entry.startTime);
-          item.duration = Math.max(item.duration, entry.duration);
-          item.processingStart = Math.min(item.processingStart, entry.processingStart);
-          item.processingEnd = Math.max(item.processingEnd, entry.processingEnd);
-          if ((RANK[entry.name] ?? 0) > item.rank) {
-            item.type = entry.name;
-            item.rank = RANK[entry.name] ?? 0;
-          }
+        } else if ((RANK[entry.name] ?? 0) > item.rank) {
+          item.type = entry.name;
+          item.rank = RANK[entry.name] ?? 0;
+        }
+        const part = { start: entry.startTime, duration: entry.duration, processingStart: entry.processingStart, processingEnd: entry.processingEnd };
+        if (item.events.length < MAX_EVENTS) {
+          item.events.push(part);
           item.changed = true;
+        } else {
+          let shortest = 0;
+          for (let i = 1; i < item.events.length; i++) if (item.events[i]!.duration < item.events[shortest]!.duration) shortest = i;
+          if (part.duration > item.events[shortest]!.duration) {
+            item.events[shortest] = part;
+            item.changed = true;
+          }
         }
         // The element may leave the page before the batch, so it is described now.
         if (!item.target && entry.target) item.target = targetOf(entry.target, entry.name);
+        // Enter or Space on a button runs its click handler, which the names looked for at the key press miss.
+        else if (entry.name === 'click' && item.target && !item.target.handler && entry.target) {
+          const { handler } = reactOf(entry.target.nodeType === 1 ? entry.target : entry.target.parentElement, 'click');
+          if (handler) item.target.handler = handler;
+        }
       }
     },
     { durationThreshold: Math.max(16, options.threshold) },
@@ -586,6 +594,31 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   // Batches
   // ---------------------------------------------------------------------------
 
+  /**
+   * An interaction as INP measures it: its longest event, with the events painted in the same frame. Events of
+   * other frames stay out: a key or button held down has its release handled frames later, and that wait is not
+   * time the page took.
+   */
+  function measure(events: InteractionEvent[]) {
+    let longest = events[0]!;
+    for (const part of events) {
+      if (part.duration > longest.duration || (part.duration === longest.duration && part.start < longest.start)) longest = part;
+    }
+    const painted = longest.start + longest.duration;
+    let processingStart = longest.processingStart;
+    let processingEnd = longest.processingEnd;
+    for (const part of events) {
+      // Durations are rounded to 8 ms, so the events of one frame can seem to end that far apart.
+      if (Math.abs(part.start + part.duration - painted) > 8) continue;
+      processingStart = Math.min(processingStart, part.processingStart);
+      processingEnd = Math.max(processingEnd, part.processingEnd);
+    }
+    // Clamped so the three phases add up to the duration, whatever the rounding did.
+    const begin = Math.min(Math.max(processingStart, longest.start), painted);
+    const end = Math.min(Math.max(processingEnd, begin), painted);
+    return { start: longest.start, duration: longest.duration, inputDelay: begin - longest.start, processing: end - begin, presentation: painted - end };
+  }
+
   function flush() {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
@@ -603,20 +636,21 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
 
     const changed = [...interactions.values()].filter((item) => item.changed);
     for (const item of changed) item.changed = false;
-    const slow = changed.filter((item) => item.duration >= options.threshold).sort((a, b) => b.duration - a.duration);
+    const slow = changed
+      .map((item) => ({ item, ...measure(item.events) }))
+      .filter((measured) => measured.duration >= options.threshold)
+      .sort((a, b) => b.duration - a.duration);
     skipped.interactions += Math.max(0, slow.length - PER_BATCH.interactions);
-    for (const item of slow.slice(0, PER_BATCH.interactions).sort((a, b) => a.start - b.start)) {
-      const inputDelay = Math.max(0, item.processingStart - item.start);
-      const processing = Math.max(0, item.processingEnd - item.processingStart);
+    for (const { item, start, duration, inputDelay, processing, presentation } of slow.slice(0, PER_BATCH.interactions).sort((a, b) => a.start - b.start)) {
       emit('perf.interaction', {
         id: item.id,
         type: item.type,
         ...(item.target && { target: item.target }),
-        start: round(item.start),
-        duration: item.duration,
+        start: round(start),
+        duration,
         inputDelay: round(inputDelay),
         processing: round(processing),
-        presentation: round(Math.max(0, item.start + item.duration - item.processingEnd)),
+        presentation: round(presentation),
         ...(skipped.interactions > 0 && { skipped: skipped.interactions }),
       });
       skipped.interactions = 0;

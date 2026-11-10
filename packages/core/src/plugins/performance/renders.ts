@@ -18,10 +18,13 @@ export interface ReactInfo {
 }
 
 /**
- * A commit's walk stops past either, and the commit is marked truncated: what it did not reach would count toward the
- * components above. Walking takes about 0.03 µs a fiber (12 000 in 0.4 ms), so the time budget is what usually holds.
+ * A commit's walk stops past its time or its fibers, and the commit is marked truncated: what it did not reach would
+ * count toward the components above. The time is 2 ms, or this share of what the commit took to render when that is
+ * more. Chrome walks a fiber in about 0.03 µs (12 000 in 0.4 ms); Safari took ten times as long on a page's first
+ * large commit, and 2 ms cut a list of 3 000 rows short.
  */
 const BUDGET_MS = 2;
+const BUDGET_SHARE = 0.02;
 const MAX_FIBERS = 50_000;
 /** Commits quicker than this are not reported: they are the bulk of commits and explain no slowness. */
 const MIN_COMMIT_MS = 1;
@@ -76,6 +79,7 @@ export function watchRenders(report: (commit: PerfCommit) => void, onReact: (inf
 
 function walk(root: ProfiledFiber, duration: number): PerfCommit {
   const started = now();
+  const budget = Math.max(BUDGET_MS, duration * BUDGET_SHARE);
   const found: Array<PerfComponentTime & { fiberSelf: number }> = [];
   // Each fiber with the nearest rendered component above it, which its own work counts toward.
   const stack: Array<[ProfiledFiber, (PerfComponentTime & { fiberSelf: number }) | undefined]> = [];
@@ -83,7 +87,7 @@ function walk(root: ProfiledFiber, duration: number): PerfCommit {
   let visited = 0;
   let truncated = false;
   while (stack.length > 0) {
-    if (visited >= MAX_FIBERS || (visited % 256 === 255 && now() - started > BUDGET_MS)) {
+    if (visited >= MAX_FIBERS || (visited % 256 === 255 && now() - started > budget)) {
       truncated = true;
       break;
     }

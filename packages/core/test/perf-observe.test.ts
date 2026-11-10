@@ -120,6 +120,43 @@ describe('observePerformance', () => {
     expect(key.target).toEqual({ selector: 'input' });
   });
 
+  it('leaves the time a key or button was held down out of the interaction', () => {
+    const run = start();
+    const save = button('save', 'Save');
+    // A key held for 300 ms: its release is handled frames later. The key press itself was quick.
+    FakeObserver.push('event', event('keydown', 5, 100, 24, 100.5, 110, save));
+    FakeObserver.push('event', event('keyup', 5, 400, 16, 400.2, 401, save));
+    // A button held for 300 ms, whose click handler is the slow part.
+    FakeObserver.push('event', event('pointerdown', 6, 1000, 16, 1001, 1002, save));
+    FakeObserver.push('event', event('pointerup', 6, 1300, 320, 1300.5, 1300.6, save), event('click', 6, 1300, 320, 1301, 1600, save));
+    run.flush();
+    expect(run.of('perf.interaction')).toMatchObject([
+      { id: 5, type: 'keydown', start: 100, duration: 24, inputDelay: 0.5, processing: 9.5, presentation: 14 },
+      { id: 6, type: 'click', start: 1300, duration: 320, inputDelay: 0.5, processing: 299.5, presentation: 20 },
+    ]);
+  });
+
+  it('keeps the phases within the duration when a release is handled after the paint', () => {
+    const run = start();
+    const save = button('save', 'Save');
+    // The keydown's work took 968 ms; its keyup, sent meanwhile, was handled only after the frame was painted.
+    FakeObserver.push('event', event('keydown', 7, 16_465, 968, 16_465.1, 17_400, save), event('keyup', 7, 16_466, 1_104, 17_568, 17_569.3, save));
+    run.flush();
+    const [interaction] = run.of('perf.interaction');
+    expect(interaction).toMatchObject({ id: 7, start: 16_466, duration: 1_104 });
+    expect(interaction.inputDelay + interaction.processing + interaction.presentation).toBeCloseTo(interaction.duration, 1);
+  });
+
+  it('finds the click handler of a button pressed with the keyboard', () => {
+    const run = start();
+    const save = button('save', 'Save');
+    Object.assign(save, { __reactFiber$x1: { tag: 5, memoizedProps: { onClick: function onSave() {} }, return: null } });
+    // Enter on a focused button: the key press comes first, and the click it causes is part of the same interaction.
+    FakeObserver.push('event', event('keydown', 9, 10, 48, 11, 40, save), event('click', 9, 12, 40, 13, 39, save), event('keyup', 9, 60, 16, 61, 62, save));
+    run.flush();
+    expect(run.of('perf.interaction')).toMatchObject([{ id: 9, type: 'click', target: { selector: 'button#save', text: 'Save', handler: 'onSave' } }]);
+  });
+
   it('names a field by its label, leaving out what is in the field', () => {
     const run = start();
     document.body.innerHTML = '<label><input type="checkbox" id="fast"> Fast version</label><label>Notes <textarea id="notes">secret text</textarea></label>';
