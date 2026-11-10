@@ -89,17 +89,18 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 }
 
 /**
- * Tea bushes in rows, detailed enough to weigh about 100 KB: Chrome leaves images under 0.05 bits per pixel out of
- * LCP, taking them for placeholders, and a few shapes over 960 by 360 pixels would be one.
+ * Tea bushes in rows, detailed enough to weigh about 45 KB: Chrome leaves images under 0.05 bits per pixel out of
+ * LCP, taking them for placeholders, and a few shapes over 960 by 360 pixels would be one. Not more detailed than
+ * that: thousands of shapes take long to draw without a GPU, as in headless Chrome.
  */
 function heroSvg(): string {
   let seed = 7;
   const random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const leaves: string[] = [];
-  for (let i = 0; i < 2_400; i++) {
+  for (let i = 0; i < 600; i++) {
     const x = (random() * 960).toFixed(1);
     const y = (120 + random() * 240).toFixed(1);
-    leaves.push(`<ellipse cx="${x}" cy="${y}" rx="${(3 + random() * 6).toFixed(1)}" ry="${(2 + random() * 3).toFixed(1)}" fill="hsl(${Math.round(90 + random() * 50)} ${Math.round(35 + random() * 30)}% ${Math.round(28 + random() * 30)}%)"/>`);
+    leaves.push(`<ellipse cx="${x}" cy="${y}" rx="${(6 + random() * 12).toFixed(1)}" ry="${(4 + random() * 6).toFixed(1)}" fill="hsl(${Math.round(90 + random() * 50)} ${Math.round(35 + random() * 30)}% ${Math.round(28 + random() * 30)}%)"/>`);
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360"><rect width="960" height="360" fill="#f6d9a8"/><circle cx="760" cy="80" r="50" fill="#f4a259"/>${leaves.join('')}</svg>`;
 }

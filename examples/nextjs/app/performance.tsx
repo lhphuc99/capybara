@@ -2,8 +2,8 @@
 
 import { memo, useEffect, useState, useSyncExternalStore } from 'react';
 
-// Each button makes one kind of slowness the Performance tab explains. "Fast version" does the same work the cheap
-// way, to compare before and after a fix.
+// Each button makes one kind of slowness the Performance tab explains, and typing in the filter renders the list again
+// on every key. "Fast version" does the same work the cheap way, to compare before and after a fix.
 
 function busy(ms: number) {
   const end = performance.now() + ms;
@@ -12,21 +12,30 @@ function busy(ms: number) {
   }
 }
 
+// Formats a price the slow way, about 0.1 ms each. It repeats the work instead of watching the clock: browsers round
+// performance.now() (Safari and Firefox to a millisecond), and a row waiting for the clock to move takes that long.
+function slowFormat(price: number): string {
+  let text = price.toFixed(2);
+  for (let round = 0; round < 2_000; round++) text = Number(text).toFixed(2);
+  return text;
+}
+
 const products = Array.from({ length: 3_000 }, (_, i) => ({ id: i, name: `Tea ${i}`, price: ((i * 7.3) % 40) + 2 }));
 
 function ProductRow({ name, price, slow }: { name: string; price: number; slow: boolean }) {
-  if (slow) busy(0.05);
   return (
     <li>
-      {name} · ${price.toFixed(2)}
+      {name} · ${slow ? slowFormat(price) : price.toFixed(2)}
     </li>
   );
 }
 
-const ProductList = memo(function ProductList({ version, fast }: { version: number; fast: boolean }) {
+const ProductList = memo(function ProductList({ version, fast, filter }: { version: number; fast: boolean; filter: string }) {
+  const all = fast ? products.slice(0, 50) : products;
+  const shown = filter ? all.filter((product) => product.name.toLowerCase().includes(filter.toLowerCase())) : all;
   return (
     <ul data-version={version} style={{ maxHeight: 260, overflow: 'auto', fontSize: 12 }}>
-      {(fast ? products.slice(0, 50) : products).map((product) => (
+      {shown.map((product) => (
         <ProductRow key={product.id} name={product.name} price={product.price} slow={!fast} />
       ))}
     </ul>
@@ -61,6 +70,7 @@ export function Performance() {
   const [version, setVersion] = useState(0);
   const [list, setList] = useState(false);
   const [fast, setFast] = useState(false);
+  const [filter, setFilter] = useState('');
   const banner = useBanner();
 
   useEffect(() => {
@@ -114,7 +124,13 @@ export function Performance() {
           <input type="checkbox" checked={fast} onChange={(event) => setFast(event.target.checked)} /> Fast version
         </label>
       </div>
-      {list && <ProductList version={version} fast={fast} />}
+      {list && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '12px 0 4px', fontSize: 13 }}>
+          Filter products
+          <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Each key renders the list again" />
+        </label>
+      )}
+      {list && <ProductList version={version} fast={fast} filter={filter} />}
     </section>
   );
 }
