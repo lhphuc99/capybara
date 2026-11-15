@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   applySessionEvents,
+  baselineInteraction,
+  baselineMetric,
+  baselineOf,
   clearPerfRecords,
   describeScript,
   emptySessionModel,
@@ -8,8 +11,10 @@ import {
   looksMinified,
   navigationAt,
   overlapping,
+  perfAppKey,
   rateMetric,
   topComponents,
+  wholePage,
   type CapybaraEvent,
   type EventPayloads,
 } from '../src/index.js';
@@ -190,6 +195,210 @@ describe('perf model', () => {
     expect(describeScript({ url: 'http://localhost:3005/_next/static/chunks/node_modules_next_dist_compiled_react-dom_1f56dc06._.js', fn: 'dispatchDiscreteEvent', invokerType: 'event-listener' }).kind).toBe('react-dispatch');
     expect(describeScript({ url: 'http://localhost:5173/x.js', fn: 'run', invokerType: 'user-callback' }, { file: 'node_modules/.pnpm/zustand@5.0.0/node_modules/zustand/esm/vanilla.mjs', line: 3, column: 2 }).package).toBe('zustand');
     expect([looksMinified('d'), looksMinified('Ba'), looksMinified('App'), looksMinified('')]).toEqual([true, true, false, false]);
+  });
+
+  it('shows a page load and its routes as one page: the load\'s own paint, the worst CLS and INP of any route', () => {
+    const { perf } = apply([
+      pageLoad(),
+      lcp(),
+      event('perf.metric', { name: 'INP', value: 720, rating: 'poor', id: 'v5-2', navigation: 578 }),
+      event('perf.metric', { name: 'CLS', value: 0.01, rating: 'good', id: 'v5-3', navigation: 578 }),
+      routeOne(),
+      event('perf.metric', { name: 'LCP', value: 140, rating: 'good', id: 'v5-4', navigation: 585 }),
+      event('perf.metric', { name: 'INP', value: 56, rating: 'good', id: 'v5-5', navigation: 585 }),
+      event('perf.metric', { name: 'CLS', value: 0.2, rating: 'needs-improvement', id: 'v5-6', navigation: 585 }),
+    ]);
+    const page = wholePage(perf)!;
+    expect([page.id, page.type, page.metrics.LCP?.value, page.metrics.INP?.value, page.metrics.CLS?.value]).toEqual([578, 'navigate', 280, 720, 0.2]);
+    // A page that changed no route is its one navigation.
+    const single = apply([pageLoad(), lcp()]).perf;
+    expect(wholePage(single)).toBe(single.navigations[0]);
+    expect(wholePage(emptySessionModel().perf)).toBeUndefined();
+  });
+
+  it('takes a baseline of the Web Vitals and of the slowest interaction with each element, and finds it again', () => {
+    const press = (id: number, type: string, duration: number, target: EventPayloads['perf.interaction']['target']) =>
+      event('perf.interaction', { id, type, target, start: id * 100, duration, inputDelay: 2, processing: duration - 30, presentation: 28 });
+    const save = { selector: 'button#save', text: 'Save', component: 'Cart' };
+    const { perf } = apply([
+      event('perf.env', { source: 'sdk', build: 'development' }),
+      pageLoad(),
+      lcp(),
+      event('perf.metric', { name: 'INP', value: 968, rating: 'poor', id: 'v5-2', navigation: 578 }),
+      press(1, 'click', 640, save),
+      press(2, 'pointerdown', 968, save),
+      press(3, 'keydown', 232, { selector: 'input#search', text: 'Search' }),
+      press(4, 'click', 40, { selector: 'ul > li:nth-of-type(1) > button', text: 'Remove', component: 'Row' }),
+      press(5, 'click', 48, { selector: 'ul > li:nth-of-type(2) > button', text: 'Remove', component: 'Row' }),
+      press(6, 'click', 24, undefined),
+    ]);
+    const last = perf.interactions.at(-1)!.seq;
+    const baseline = baselineOf(perf, { at: 1_700_000_000_000, session: 'load-1', seq: last, url: 'http://localhost:5173/' });
+    expect(baseline).toMatchObject({ at: 1_700_000_000_000, session: 'load-1', seq: last, url: 'http://localhost:5173/', build: 'development', metrics: { LCP: 280, INP: 968 } });
+    expect(baseline.interactions.map((entry) => [entry.key, entry.duration])).toEqual([
+      ['pointer button#save', 968],
+      ['key input#search', 232],
+      ['pointer ul > li:nth-of-type(2) > button', 48],
+      ['pointer ul > li:nth-of-type(1) > button', 40],
+    ]);
+    // The same element again, whatever event of the press was the slow one; typing into it is another interaction.
+    expect(baselineInteraction(baseline, { type: 'click', target: save })?.duration).toBe(968);
+    expect(baselineInteraction(baseline, { type: 'keydown', target: save })).toBeUndefined();
+    // A change that moved the button: what it says and its component still tell it.
+    expect(baselineInteraction(baseline, { type: 'click', target: { selector: 'footer > button.primary', text: 'Save', component: 'Cart' } })?.duration).toBe(968);
+    // Two buttons say "Remove": a third cannot be told to be either.
+    expect(baselineInteraction(baseline, { type: 'click', target: { selector: 'ul > li:nth-of-type(3) > button', text: 'Remove', component: 'Row' } })).toBeUndefined();
+    expect(baselineInteraction(baseline, { type: 'click' })).toBeUndefined();
+    expect(baselineInteraction(undefined, { type: 'click', target: save })).toBeUndefined();
+    // What the baseline was taken of is not compared with it: the 640 ms click is not "faster than before".
+    expect(baselineInteraction(baseline, { type: 'click', target: save, seq: last - 3 }, 'load-1')).toBeUndefined();
+    expect(baselineInteraction(baseline, { type: 'click', target: save, seq: last + 1 }, 'load-1')?.duration).toBe(968);
+    expect(baselineInteraction(baseline, { type: 'click', target: save, seq: 1 }, 'load-2')?.duration).toBe(968);
+  });
+
+  it('compares a Web Vital with the baseline only once the page has done what the baseline had', () => {
+    const press = (id: number, start: number, duration: number, selector: string, text?: string) =>
+      event('perf.interaction', { id, type: 'click', target: { selector, ...(text && { text }) }, start, duration, inputDelay: 2, processing: duration - 30, presentation: 28 });
+    const metric = (name: 'LCP' | 'INP' | 'CLS' | 'FCP', value: number, attribution?: object) => event('perf.metric', { name, value, rating: 'good', id: name, navigation: 578, ...(attribution && { attribution }) } as EventPayloads['perf.metric']);
+    // The page then: a slow save at 3 s is its INP. A click at 9 s brought a banner in, and its leaving 4 s later is
+    // the largest shift; something else was clicked meanwhile.
+    const thenEvents = [
+      event('perf.env', { source: 'sdk', build: 'development', timeOrigin: 1_000_000 }),
+      pageLoad(),
+      metric('LCP', 2_800),
+      metric('FCP', 400),
+      press(1, 3_000, 968, 'button#save', 'Save'),
+      metric('INP', 968, { time: 3_000, inputDelay: 2, processing: 938, presentation: 28 }),
+      press(2, 9_000, 40, 'button#banner', 'Show banner'),
+      press(3, 11_000, 40, 'nav > button.other'),
+      event('perf.shift', { start: 13_600, value: 0.12, hadRecentInput: false, sources: [] }),
+      metric('CLS', 0.12, { time: 13_600, value: 0.12 }),
+    ];
+    const then = apply(thenEvents).perf;
+    const baseline = baselineOf(then, { at: 1, session: 'load-1', seq: then.interactions.at(-1)!.seq + 2, url: 'http://localhost:5173/cart?step=2' });
+    expect(baseline.inp).toEqual({ key: 'pointer button#save', label: 'pointer button Save ', name: '“Save”' });
+    // The save was more than 10 s before the shift; either of the two after it may be its cause.
+    expect(baseline.shift).toEqual({
+      at: 13_600,
+      after: [
+        { key: 'pointer button#banner', label: 'pointer button Show banner ', name: '“Show banner”', start: 9_000 },
+        { key: 'pointer nav > button.other', name: 'button.other', start: 11_000 },
+      ],
+    });
+
+    const here = { id: 'load-1', url: 'http://localhost:5173/cart?step=2' };
+    const reload = { id: 'load-2', url: 'http://localhost:5173/cart?step=2#top' };
+    const of = (slice: typeof then, session: typeof here) => Object.fromEntries((['LCP', 'FCP', 'TTFB', 'INP', 'CLS'] as const).map((name) => [name, baselineMetric(slice, baseline, session, name)]));
+    const reloadFirst = { wait: 'reload the page to measure it again', hint: 'reload to compare' };
+    const saveFirst = { wait: 'do the interaction that was the slowest again (“Save”)', hint: 'press “Save” again to compare' };
+    // Without a reload nothing compares: the load is the baseline's own, and INP and CLS still count what it did, so
+    // doing the save again faster would not lower them.
+    const faster = apply([...thenEvents, press(4, 20_000, 96, 'button#save', 'Save')]).perf;
+    for (const slice of [then, faster]) {
+      expect(of(slice, here)).toEqual({
+        LCP: reloadFirst,
+        FCP: reloadFirst,
+        TTFB: undefined,
+        INP: { wait: 'reload the page, then do the interaction that was the slowest again (“Save”)', hint: 'reload to compare' },
+        CLS: reloadFirst,
+      });
+    }
+    // What got worse since does show at once.
+    const worse = apply([
+      ...thenEvents,
+      press(4, 20_000, 1_400, 'button#save', 'Save'),
+      metric('INP', 1_400, { time: 20_000, inputDelay: 2, processing: 1_370, presentation: 28 }),
+      metric('CLS', 0.3, { time: 21_000, value: 0.3 }),
+    ]).perf;
+    expect(of(worse, here)).toMatchObject({ INP: { value: 968 }, CLS: { value: 0.12 } });
+    // Just reloaded: the load compares, the rest was not done yet. One of the two clicks is not enough, and the
+    // other is named.
+    const loaded = apply([event('perf.env', { source: 'sdk', timeOrigin: 2_000_000 }), pageLoad(), metric('LCP', 1_400), press(1, 3_000, 24, 'nav > button.other')]).perf;
+    expect(of(loaded, reload)).toEqual({
+      LCP: { value: 2_800 },
+      FCP: { value: 400 },
+      TTFB: undefined,
+      INP: saveFirst,
+      CLS: { wait: 'do again what was done just before the page shifted (“Show banner”)', hint: 'press “Show banner” again to compare' },
+    });
+    expect(baselineMetric(apply([pageLoad()]).perf, baseline, reload, 'CLS')).toEqual({
+      wait: 'do again what was done just before the page shifted (“Show banner”, button.other)',
+      hint: 'press “Show banner” again (+1) to compare',
+    });
+    // The save and both clicks done again: INP compares at once, CLS once the banner has had its 4.6 s and a second.
+    const redone = [event('perf.env', { source: 'sdk', timeOrigin: 2_000_000 }), pageLoad(), press(1, 3_000, 96, 'button#save', 'Save'), press(2, 5_000, 40, 'button#banner', 'Show banner'), press(3, 5_500, 40, 'nav > button.other')];
+    const runFirst = { wait: 'let the page run 11 s, as long as it had to shift then', hint: 'compares at 11 s' };
+    expect(of(apply(redone).perf, reload)).toMatchObject({ INP: { value: 968 }, CLS: runFirst });
+    const sampled = (at: number) => apply([...redone, event('perf.samples', { source: 'page', samples: [{ t: 2_000_000 + at, values: { domNodes: 1 } }] })]).perf;
+    expect(of(sampled(10_500), reload)).toMatchObject({ CLS: runFirst });
+    const later = sampled(10_700);
+    expect(of(later, reload)).toMatchObject({ INP: { value: 968 }, CLS: { value: 0.12 } });
+    // Another page of the app: its load and its shifts are its own; the interaction is the same wherever it is done.
+    expect(of(later, { id: 'load-2', url: 'http://localhost:5173/orders' })).toEqual({ LCP: undefined, FCP: undefined, TTFB: undefined, INP: { value: 968 }, CLS: undefined });
+  });
+
+  it('knows the interaction behind INP from INP itself when the list no longer has it', () => {
+    const { perf } = apply([
+      pageLoad(),
+      event('perf.metric', { name: 'INP', value: 420, rating: 'needs-improvement', id: 'i', navigation: 578, attribution: { target: 'input#search', type: 'keyboard', time: 8_410, inputDelay: 12, processing: 360, presentation: 48 } }),
+    ]);
+    const baseline = baselineOf(perf, { at: 1, session: 'load-1', seq: 9, url: 'http://localhost:5173/' });
+    expect(baseline.inp).toEqual({ key: 'key input#search', name: 'input#search' });
+    expect(baselineMetric(apply([pageLoad()]).perf, baseline, { id: 'load-2' }, 'INP')).toEqual({ wait: 'do the interaction that was the slowest again (input#search)', hint: 'type in input#search again to compare' });
+    // A baseline that names nothing still says which element.
+    expect(baselineMetric(apply([pageLoad()]).perf, { ...baseline, inp: { key: 'pointer main > ul > li:nth-of-type(2) > button.buy' } }, { id: 'load-2' }, 'INP')).toMatchObject({ hint: 'press button.buy again to compare' });
+    const typed = apply([pageLoad(), event('perf.interaction', { id: 1, type: 'keydown', target: { selector: 'input#search' }, start: 900, duration: 40, inputDelay: 1, processing: 30, presentation: 9 })]).perf;
+    expect(baselineMetric(typed, baseline, { id: 'load-2' }, 'INP')).toEqual({ value: 420 });
+  });
+
+  it('compares CLS that no interaction brought once the page has run as long', () => {
+    const shifted = (at: number) => [
+      event('perf.env', { source: 'sdk', timeOrigin: 1_000_000 }),
+      pageLoad(),
+      event('perf.shift', { start: at, value: 0.2, hadRecentInput: false, sources: [] }),
+      event('perf.metric', { name: 'CLS', value: 0.2, rating: 'needs-improvement', id: 'c', navigation: 578, attribution: { time: at, value: 0.2 } }),
+    ];
+    const baseline = baselineOf(apply(shifted(1_200)).perf, { at: 1, session: 'load-1', seq: 99, url: 'http://localhost:5173/' });
+    expect(baseline.shift).toEqual({ at: 1_200 });
+    const reload = { id: 'load-2', url: 'http://localhost:5173/' };
+    const early = apply([event('perf.env', { source: 'sdk', timeOrigin: 2_000_000 }), pageLoad(), event('perf.resources', { entries: [{ url: 'http://localhost:5173/a.png', type: 'img', start: 300, duration: 200 }] })]).perf;
+    expect(baselineMetric(early, baseline, reload, 'CLS')).toEqual({ wait: 'let the page run 3 s, as long as it had to shift then', hint: 'compares at 3 s' });
+    const settled = apply([event('perf.env', { source: 'sdk', timeOrigin: 2_000_000 }), pageLoad(), event('perf.resources', { entries: [{ url: 'http://localhost:5173/a.png', type: 'img', start: 300, duration: 2_000 }] })]).perf;
+    expect(baselineMetric(settled, baseline, reload, 'CLS')).toEqual({ value: 0.2 });
+    // A baseline with no shift at all: whatever moves now is new, reload or not.
+    const still = baselineOf(apply([pageLoad(), event('perf.metric', { name: 'CLS', value: 0, rating: 'good', id: 'c', navigation: 578 })]).perf, { at: 1, session: 'load-1', seq: 9, url: 'http://localhost:5173/' });
+    expect(baselineMetric(early, still, reload, 'CLS')).toEqual({ value: 0 });
+    expect(baselineMetric(early, still, { id: 'load-1', url: 'http://localhost:5173/' }, 'CLS')).toEqual({ value: 0 });
+  });
+
+  it('keeps the last five things pressed before the largest shift, in the order they were last pressed', () => {
+    const press = (id: number, start: number, name: string) =>
+      event('perf.interaction', { id, type: 'click', target: { selector: `button#${name}` }, start, duration: 24, inputDelay: 1, processing: 16, presentation: 7 });
+    const { perf } = apply([
+      pageLoad(),
+      // Too early to be the cause, then seven within the 10 s before the shift, the first of them pressed again last.
+      press(1, 1_000, 'early'),
+      ...['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name, index) => press(index + 2, 5_000 + index * 500, name)),
+      press(9, 9_000, 'a'),
+      event('perf.shift', { start: 12_000, value: 0.3, hadRecentInput: false, sources: [] }),
+      event('perf.metric', { name: 'CLS', value: 0.3, rating: 'poor', id: 'c', navigation: 578, attribution: { time: 12_000, value: 0.3 } }),
+    ]);
+    const baseline = baselineOf(perf, { at: 1, session: 'load-1', seq: 99, url: 'http://localhost:5173/' });
+    expect(baseline.shift?.after?.map((cause) => [cause.name, cause.start])).toEqual([
+      ['button#d', 6_500],
+      ['button#e', 7_000],
+      ['button#f', 7_500],
+      ['button#g', 8_000],
+      ['button#a', 9_000],
+    ]);
+  });
+
+  it('keeps one baseline for the sessions of an app at one origin', () => {
+    const key = perfAppKey({ appName: 'Shop', platform: 'web', url: 'http://localhost:5173/cart?step=2' });
+    expect(key).toBe('Shop http://localhost:5173');
+    expect(perfAppKey({ appName: 'Shop', platform: 'web', url: 'http://localhost:5173/' })).toBe(key);
+    expect(perfAppKey({ appName: 'Shop', platform: 'web', url: 'http://localhost:4173/' })).not.toBe(key);
+    expect(perfAppKey({ appName: 'Shop', platform: 'ios' })).toBe('Shop ios');
   });
 
   it('rates values on Google thresholds, the boundary still in the better band', () => {

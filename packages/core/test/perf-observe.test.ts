@@ -179,6 +179,325 @@ describe('observePerformance', () => {
     expect(document.querySelector(run.of('perf.interaction')[0].target.selector)).toBe(second);
   });
 
+  it('names the control around what the pointer hit, by its text, an icon’s alt or its label', () => {
+    const run = start();
+    document.body.innerHTML =
+      '<div class="cards"><button class="card"><div><p class="title">Analyze</p><p>Compare scans</p></div></button></div>' +
+      '<div role="menu"><div role="menuitemradio" class="item"><span>Tiếng Việt</span></div></div>' +
+      '<button class="icon"><img alt="Close" src="data:,"></button>' +
+      '<input class="search" placeholder="Search products">';
+    const hits = [document.querySelector('.title')!, document.querySelector('.item span')!, document.querySelector('.icon img')!, document.querySelector('.search')!];
+    FakeObserver.push('event', ...hits.map((hit, index) => event(index === 3 ? 'keydown' : 'click', index + 1, 10 + index * 100, 48, 12 + index * 100, 40 + index * 100, hit)));
+    run.flush();
+    expect(run.of('perf.interaction').map((entry) => entry.target)).toEqual([
+      { selector: 'div.cards:nth-of-type(1) > button.card', text: 'Analyze Compare scans' },
+      { selector: 'div:nth-of-type(2) > div.item', text: 'Tiếng Việt' },
+      { selector: 'button.icon', text: 'Close' },
+      { selector: 'input.search', text: 'Search products' },
+    ]);
+  });
+
+  it('leaves ids a library made up out of selectors', () => {
+    const run = start();
+    document.body.innerHTML = '<section id="menu"><button id="radix-_r_0_" class="trigger" aria-label="Change language"><span>English</span></button><button id=":r1:">Other</button></section>';
+    FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('span')), event('click', 2, 110, 48, 112, 140, document.querySelectorAll('button')[1]!));
+    run.flush();
+    expect(run.of('perf.interaction').map((entry) => entry.target)).toEqual([
+      { selector: 'section#menu > button.trigger:nth-of-type(1)', text: 'Change language' },
+      { selector: 'section#menu > button:nth-of-type(2)', text: 'Other' },
+    ]);
+  });
+
+  describe('with a development build of React', () => {
+    const at = (path: string) => `${location.origin}${path}`;
+    /** The stack React 19 keeps of where an element was created, as Chrome formats it. */
+    const written = (...frames: string[]) => ({
+      stack: [
+        'Error: react-stack-top-frame',
+        `    at exports.jsxDEV (${at('/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=1:247:22')})`,
+        ...frames.map((frame) => `    at ${frame}`),
+        `    at Object.react_stack_bottom_frame (${at('/node_modules/.vite/deps/react-dom_client.js?v=1:18509:20')})`,
+      ].join('\n'),
+    });
+
+    it('names the app’s component that uses a package’s control, where it is written, and not the package’s handler', () => {
+      const run = start();
+      document.body.innerHTML = '<footer><a href="/faq">FAQ</a></footer>';
+      // <a onClick={handleClick}> is written by the router's Link, which Footer uses.
+      const footer = { tag: 0, type: function Footer() {}, memoizedProps: {}, return: null, _debugOwner: null, _debugStack: written(`Component (${at('/src/pages/home.tsx:72:20')})`) };
+      const link = {
+        tag: 11,
+        type: { displayName: 'Link', render: function LinkWithRef() {} },
+        memoizedProps: { to: '/faq' },
+        return: footer,
+        _debugOwner: footer,
+        _debugStack: written(at('/src/components/footer.tsx:52:27'), 'Array.map (<anonymous>)', `Footer (${at('/src/components/footer.tsx:38:21')})`),
+      };
+      const anchor = { tag: 5, type: 'a', memoizedProps: { onClick: function handleClick() {} }, return: link, _debugOwner: link, _debugStack: written(`LinkWithRef (${at('/node_modules/.vite/deps/react-router.js?v=1:9000:30')})`) };
+      Object.assign(document.querySelector('a')!, { __reactFiber$x1: anchor });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('a')));
+      run.flush();
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'footer > a',
+        text: 'FAQ',
+        component: 'Footer',
+        source: { url: at('/src/components/footer.tsx'), line: 52, column: 27 },
+      });
+    });
+
+    it('tells where a handler was given to the component that passes it on', () => {
+      const run = start();
+      document.body.innerHTML = '<button class="card"><p>Analyze</p></button>';
+      const onPick = function onClick() {};
+      const section = { tag: 0, type: function TutorialsSection() {}, memoizedProps: {}, return: null, _debugOwner: null, _debugStack: written(`Component (${at('/src/pages/home.tsx:42:20')})`) };
+      const card = {
+        tag: 0,
+        type: function TutorialCard() {},
+        memoizedProps: { title: 'Analyze', onClick: onPick },
+        return: section,
+        _debugOwner: section,
+        _debugStack: written(at('/src/components/tutorials.tsx:200:53'), 'Array.map (<anonymous>)', `TutorialsSection (${at('/src/components/tutorials.tsx:200:23')})`),
+      };
+      const host = { tag: 5, type: 'button', memoizedProps: { onClick: onPick }, return: card, _debugOwner: card, _debugStack: written(`TutorialCard (${at('/src/components/tutorials.tsx:143:24')})`) };
+      const text = { tag: 5, type: 'p', memoizedProps: {}, return: host, _debugOwner: card, _debugStack: written(`TutorialCard (${at('/src/components/tutorials.tsx:150:12')})`) };
+      Object.assign(document.querySelector('p')!, { __reactFiber$x1: text });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('p')));
+      run.flush();
+      // The handler is in TutorialsSection's code, at the line where it uses the card.
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'button.card',
+        text: 'Analyze',
+        component: 'TutorialsSection',
+        handler: 'onClick',
+        source: { url: at('/src/components/tutorials.tsx'), line: 200, column: 53 },
+      });
+    });
+
+    it('names the component a handler is written in, and not the one that uses it', () => {
+      const run = start();
+      document.body.innerHTML = '<div class="row"><span>Tea</span><button class="remove">Remove</button></div>';
+      const list = { tag: 0, type: function Cart() {}, memoizedProps: {}, return: null, _debugOwner: null, _debugStack: written(`Component (${at('/src/router.tsx:9:3')})`) };
+      // The row was given an onClick of its own, for the row; its button has another, written in the row.
+      const openRow = function openRow() {};
+      const row: Record<string, unknown> = { tag: 0, type: function CartRow() {}, memoizedProps: { onClick: openRow }, return: list, _debugOwner: list, _debugStack: written(`Cart (${at('/src/cart/Cart.tsx:20:9')})`) };
+      const root = { tag: 5, type: 'div', memoizedProps: { onClick: openRow }, return: row, sibling: null, _debugOwner: row, _debugStack: written(`CartRow (${at('/src/cart/CartRow.tsx:8:5')})`) };
+      row.child = root;
+      const remove = { tag: 5, type: 'button', memoizedProps: { onClick: function onRemove() {} }, return: root, _debugOwner: row, _debugStack: written(`CartRow (${at('/src/cart/CartRow.tsx:12:9')})`) };
+      Object.assign(document.querySelector('.remove')!, { __reactFiber$x1: remove });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('.remove')));
+      run.flush();
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'div.row > button.remove',
+        text: 'Remove',
+        component: 'CartRow',
+        handler: 'onRemove',
+        source: { url: at('/src/cart/CartRow.tsx'), line: 12, column: 9 },
+      });
+    });
+
+    it('takes the handler a wrapper was given when the wrapper puts its own around it', () => {
+      const run = start();
+      document.body.innerHTML = '<button class="btn">Save</button>';
+      const page = { tag: 0, type: function CartPage() {}, memoizedProps: {}, return: null, _debugOwner: null, _debugStack: written(`Component (${at('/src/router.tsx:9:3')})`) };
+      const kit: Record<string, unknown> = { tag: 0, type: function Button() {}, memoizedProps: { onClick: function onSave() {} }, return: page, _debugOwner: page, _debugStack: written(`CartPage (${at('/src/pages/cart.tsx:42:11')})`) };
+      // The kit's button adds a ripple, then calls the onClick it was given.
+      const host = { tag: 5, type: 'button', memoizedProps: { onClick: function handleClick() {} }, return: kit, sibling: null, _debugOwner: kit, _debugStack: written(`Button (${at('/src/components/ui/button.tsx:30:10')})`) };
+      kit.child = host;
+      Object.assign(document.querySelector('button')!, { __reactFiber$x1: host });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('button')));
+      run.flush();
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'button.btn',
+        text: 'Save',
+        component: 'CartPage',
+        handler: 'onSave',
+        source: { url: at('/src/pages/cart.tsx'), line: 42, column: 11 },
+      });
+    });
+
+    it('passes over the app’s own thin wrapper around a package’s control, to the component that uses it', () => {
+      const run = start();
+      document.body.innerHTML = '<header><button class="trigger" aria-label="Change language"><span>English</span></button></header>';
+      const switcher = { tag: 0, type: function LanguageSwitcher() {}, memoizedProps: {}, return: null, _debugOwner: null, _debugStack: written(`Header (${at('/src/components/header.tsx:131:24')})`) };
+      // src/components/ui/dropdown-menu.tsx, as shadcn/ui generates it: nothing but the package's trigger.
+      const wrapper: Record<string, unknown> = { tag: 0, type: function DropdownMenuTrigger() {}, memoizedProps: {}, return: switcher, _debugOwner: switcher, _debugStack: written(`LanguageSwitcher (${at('/src/components/language-switcher.tsx:92:24')})`) };
+      const trigger: Record<string, unknown> = { tag: 11, type: { displayName: 'DropdownMenuTrigger' }, memoizedProps: {}, return: wrapper, sibling: null, _debugOwner: wrapper, _debugStack: written(`DropdownMenuTrigger (${at('/src/components/ui/dropdown-menu.tsx:22:10')})`) };
+      wrapper.child = trigger;
+      const handleEvent = function handleEvent() {};
+      const primitive: Record<string, unknown> = { tag: 11, type: { displayName: 'Primitive.button' }, memoizedProps: { onPointerDown: handleEvent }, return: trigger, sibling: null, _debugOwner: trigger, _debugStack: written(`DropdownMenuTrigger (${at('/node_modules/.vite/deps/@radix-ui_react-dropdown-menu.js?v=1:820:30')})`) };
+      trigger.child = primitive;
+      const host = { tag: 5, type: 'button', memoizedProps: { onPointerDown: handleEvent }, return: primitive, sibling: null, _debugOwner: primitive, _debugStack: written(`Primitive.button (${at('/node_modules/.vite/deps/chunk-ABC.js?v=1:40:13')})`) };
+      primitive.child = host;
+      const label = { tag: 5, type: 'span', memoizedProps: {}, return: host, _debugOwner: switcher, _debugStack: written(`LanguageSwitcher (${at('/src/components/language-switcher.tsx:95:11')})`) };
+      Object.assign(document.querySelector('span')!, { __reactFiber$x1: label });
+      FakeObserver.push('event', event('pointerdown', 1, 10, 48, 12, 40, document.querySelector('span')));
+      run.flush();
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'header > button.trigger',
+        text: 'Change language',
+        component: 'LanguageSwitcher',
+        source: { url: at('/src/components/language-switcher.tsx'), line: 92, column: 24 },
+      });
+    });
+
+    it('names the component that wrote an element a package cloned, not the package’s that React takes for its owner', () => {
+      const run = start();
+      document.body.innerHTML = '<div class="overlay"></div>';
+      // <DialogPrimitive.Overlay asChild><div className="overlay" /></DialogPrimitive.Overlay>: Radix clones the div,
+      // and React then says Radix's SlotClone owns it. The stack is still that of where the app wrote it.
+      // The handler is Radix's too, merged into the clone from the props SlotClone was given.
+      const handleEvent = function handleEvent() {};
+      const clone = { tag: 11, type: { displayName: 'Primitive.div.SlotClone', render: function SlotClone() {} }, memoizedProps: { onClick: handleEvent }, return: null, _debugOwner: null, _debugStack: written(`Slot (${at('/node_modules/.vite/deps/chunk-ABC.js?v=1:60:12')})`) };
+      const overlay = { tag: 5, type: 'div', memoizedProps: { onClick: handleEvent }, return: clone, _debugOwner: clone, _debugStack: written(`DialogOverlay (${at('/src/components/ui/dialog.tsx:224:24')})`) };
+      Object.assign(document.querySelector('.overlay')!, { __reactFiber$x1: overlay });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('.overlay')));
+      run.flush();
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'div.overlay',
+        component: 'DialogOverlay',
+        source: { url: at('/src/components/ui/dialog.tsx'), line: 224, column: 24 },
+      });
+    });
+
+    it('keeps what React knew of an element that the press took off the page', () => {
+      const run = start();
+      document.body.innerHTML = '<div role="menu"><div role="menuitem" class="item">Delete</div></div>';
+      const item = document.querySelector('.item')!;
+      const orders = { tag: 0, type: function OrdersTable() {}, memoizedProps: {}, return: null, _debugOwner: null };
+      const fiber: Record<string, unknown> = { tag: 5, type: 'div', memoizedProps: { onClick: function onDelete() {} }, return: orders, _debugOwner: orders, _debugStack: written(`OrdersTable (${at('/src/orders/OrdersTable.tsx:88:15')})`) };
+      Object.assign(item, { __reactFiber$x1: fiber });
+      let time = 0;
+      window.addEventListener('click', (pressed) => (time = pressed.timeStamp), { once: true });
+      item.dispatchEvent(new Event('click', { bubbles: true }));
+      // The handler closed the menu: React takes the item off the page and empties its fiber, and only then does
+      // the browser report the click, without its element.
+      item.remove();
+      delete (item as unknown as Record<string, unknown>).__reactFiber$x1;
+      Object.assign(fiber, { memoizedProps: null, return: null, _debugOwner: null });
+      FakeObserver.push('event', event('click', 1, time, 320, time + 1, time + 300, null));
+      run.flush();
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'div.item',
+        text: 'Delete',
+        component: 'OrdersTable',
+        handler: 'onDelete',
+        source: { url: at('/src/orders/OrdersTable.tsx'), line: 88, column: 15 },
+      });
+    });
+
+    it('tells the app’s code from a package’s where scripts cannot be mapped, and gives no place then', () => {
+      const run = start();
+      const pay = button('pay', 'Pay');
+      document.body.insertAdjacentHTML('beforeend', '<a class="nav" href="/cart">Cart</a>');
+      // Next.js with webpack runs modules through eval: their positions are not in a script the server can read.
+      const module = (path: string) => `webpack-internal:///(app-pages-browser)/${path}`;
+      const checkout = { tag: 0, type: function Checkout() {}, memoizedProps: {}, return: null, _debugOwner: null };
+      Object.assign(pay, { __reactFiber$x1: { tag: 5, type: 'button', memoizedProps: { onClick: function onPay() {} }, return: checkout, _debugOwner: checkout, _debugStack: written(`Checkout (${module('./app/checkout.tsx:31:12')})`) } });
+      const link = { tag: 11, type: { displayName: 'LinkComponent' }, memoizedProps: {}, return: checkout, _debugOwner: checkout, _debugStack: written(`Checkout (${module('./app/checkout.tsx:40:9')})`) };
+      Object.assign(document.querySelector('a')!, {
+        __reactFiber$x1: { tag: 5, type: 'a', memoizedProps: { onClick: function onClick() {} }, return: link, _debugOwner: link, _debugStack: written(`LinkComponent (${module('./node_modules/next/dist/client/app-dir/link.js:300:20')})`) },
+      });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, pay), event('click', 2, 110, 48, 112, 140, document.querySelector('a')));
+      run.flush();
+      expect(run.of('perf.interaction').map((entry) => entry.target)).toEqual([
+        { selector: 'button#pay', text: 'Pay', component: 'Checkout', handler: 'onPay' },
+        { selector: 'a.nav', text: 'Cart', component: 'Checkout' },
+      ]);
+    });
+
+    it('passes over a component that only wraps the element, as a UI kit’s button does', () => {
+      const run = start();
+      document.body.innerHTML = '<button class="btn">Save</button>';
+      const onSave = function onSave() {};
+      const page = { tag: 0, type: function CartPage() {}, memoizedProps: {}, return: null, _debugOwner: null, _debugStack: written(`Component (${at('/src/router.tsx:9:3')})`) };
+      const kit: Record<string, unknown> = { tag: 0, type: function Button() {}, memoizedProps: { variant: 'primary', onClick: onSave }, return: page, _debugOwner: page, _debugStack: written(`CartPage (${at('/src/pages/cart.tsx:42:11')})`) };
+      const host = { tag: 5, type: 'button', memoizedProps: { className: 'btn', onClick: onSave }, return: kit, sibling: null, _debugOwner: kit, _debugStack: written(`Button (${at('/src/components/ui/button.tsx:30:10')})`) };
+      kit.child = host;
+      Object.assign(document.querySelector('button')!, { __reactFiber$x1: host });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('button')));
+      run.flush();
+      // Where CartPage uses the button is also where it gave it the handler.
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'button.btn',
+        text: 'Save',
+        component: 'CartPage',
+        handler: 'onSave',
+        source: { url: at('/src/pages/cart.tsx'), line: 42, column: 11 },
+      });
+    });
+
+    it('tells a package’s chunk from the app’s own by the name Turbopack gives it', () => {
+      const run = start();
+      document.body.innerHTML = '<a class="nav" href="/cart">Cart</a>';
+      const page = { tag: 0, type: function Page() {}, memoizedProps: {}, return: null, _debugOwner: null };
+      const link = {
+        tag: 11,
+        type: { displayName: 'LinkComponent' },
+        memoizedProps: { href: '/cart' },
+        return: page,
+        _debugOwner: page,
+        _debugStack: written(`Page (${at('/_next/static/chunks/examples_nextjs_app_page_tsx_0abc._.js:525:223')})`),
+      };
+      // Long chunk names are cut from the left, which can take the "node_" of node_modules with it.
+      const anchor = { tag: 5, type: 'a', memoizedProps: { onClick: function onClick() {} }, return: link, _debugOwner: link, _debugStack: written(`LinkComponent (${at('/_next/static/chunks/1q96_modules_next_dist_client_app-dir_link_js_0def._.js:300:20')})`) };
+      Object.assign(document.querySelector('a')!, { __reactFiber$x1: anchor });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, document.querySelector('a')));
+      run.flush();
+      expect(run.of('perf.interaction')[0].target).toEqual({
+        selector: 'a.nav',
+        text: 'Cart',
+        component: 'Page',
+        source: { url: at('/_next/static/chunks/examples_nextjs_app_page_tsx_0abc._.js'), line: 525, column: 223 },
+      });
+    });
+
+    it('reads Safari’s stacks, and the file and line React 18 keeps', () => {
+      const run = start();
+      const save = button('save', 'Save');
+      const cancel = button('cancel', 'Cancel');
+      const safari = { stack: [`jsxDEV@${at('/node_modules/.vite/deps/react_jsx-dev-runtime.js:247:22')}`, `Checkout@${at('/src/Checkout.tsx:110:9')}`, `react_stack_bottom_frame@${at('/node_modules/.vite/deps/react-dom_client.js:1:1')}`].join('\n') };
+      const checkout = { tag: 0, type: function Checkout() {}, memoizedProps: {}, return: null, _debugOwner: null };
+      Object.assign(save, { __reactFiber$x1: { tag: 5, type: 'button', memoizedProps: { onClick: function onSave() {} }, return: checkout, _debugOwner: checkout, _debugStack: safari } });
+      Object.assign(cancel, {
+        __reactFiber$x1: { tag: 5, type: 'button', memoizedProps: { onClick: function onCancel() {} }, return: checkout, _debugOwner: checkout, _debugSource: { fileName: '/Users/me/app/src/Checkout.tsx', lineNumber: 118, columnNumber: 7 } },
+      });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, save), event('click', 2, 110, 48, 112, 140, cancel));
+      run.flush();
+      expect(run.of('perf.interaction').map((entry) => entry.target)).toEqual([
+        { selector: 'button#save', text: 'Save', component: 'Checkout', handler: 'onSave', source: { url: at('/src/Checkout.tsx'), line: 110, column: 9 } },
+        { selector: 'button#cancel', text: 'Cancel', component: 'Checkout', handler: 'onCancel', source: { file: '/Users/me/app/src/Checkout.tsx', line: 118, column: 7 } },
+      ]);
+    });
+  });
+
+  it('remembers what a press hit when the element is gone before its timing is reported', () => {
+    const run = start();
+    document.body.innerHTML = '<nav id="menu"><a class="item" href="/cart">Cart</a></nav>';
+    const link = document.querySelector('a')!;
+    let time = 0;
+    window.addEventListener('pointerdown', (pressed) => (time = pressed.timeStamp), { once: true });
+    link.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    // The route changed: the link left the page, and the entry comes without its element.
+    link.remove();
+    // A press beside an open menu lands on the page itself.
+    FakeObserver.push('event', event('pointerdown', 1, time, 320, time + 1, time + 300, null), event('pointerdown', 2, time + 500, 24, time + 501, time + 502, document.body));
+    run.flush();
+    expect(run.of('perf.interaction').map((entry) => entry.target)).toEqual([{ selector: 'a.item', text: 'Cart' }, { selector: 'body' }]);
+  });
+
+  it('lets go of what was pressed once its timing has had the time to come', () => {
+    const run = start();
+    const save = button('save', 'Save');
+    let time = 0;
+    window.addEventListener('pointerdown', (pressed) => (time = pressed.timeStamp), { once: true });
+    save.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    save.remove();
+    vi.advanceTimersByTime(21_000);
+    FakeObserver.push('event', event('pointerdown', 1, time, 320, time + 1, time + 300, null));
+    run.flush();
+    expect(run.of('perf.interaction')[0].target).toBeUndefined();
+  });
+
   it('drops quick interactions and events outside one, and limits a batch', () => {
     const run = start({ threshold: 40 });
     // A mouseup of the same click comes without an interaction id, as do hovers: INP leaves them out too.
@@ -319,6 +638,49 @@ describe('observePerformance', () => {
     run.flush();
     expect(run.of('perf.navigation').at(-1)).toMatchObject({ id: -1, type: 'back-forward-cache' });
     expect(run.of('perf.metric').at(-1)).toMatchObject({ name: 'TTFB', navigation: -1 });
+  });
+
+  it('says which component of the app renders the element that painted last, taken while it is on the page', () => {
+    const reports: Record<string, (metric: any) => void> = {};
+    const options: Record<string, any> = {};
+    const vitals = Object.fromEntries(
+      ['onLCP', 'onINP', 'onCLS', 'onFCP', 'onTTFB'].map((name) => [
+        name,
+        (report: (metric: any) => void, opts: object) => {
+          reports[name] = report;
+          options[name] = opts;
+        },
+      ]),
+    ) as unknown as WebVitalsLike;
+    const run = start({ vitals });
+    document.body.innerHTML = '<main><img class="h-auto w-full" src="data:,"></main>';
+    const image = document.querySelector('img')!;
+    const frames = (...lines: string[]) => ({ stack: ['Error: react-stack-top-frame', `    at exports.jsxDEV (${location.origin}/node_modules/.vite/deps/react_jsx-dev-runtime.js:247:22)`, ...lines.map((line) => `    at ${line}`), '    at Object.react_stack_bottom_frame (x.js:1:1)'].join('\n') });
+    const home = { tag: 0, type: function Home() {}, memoizedProps: {}, return: null, _debugOwner: null };
+    // The image is all that HeroSection renders: it is still the place to change how the image loads.
+    const hero: Record<string, unknown> = { tag: 0, type: function HeroSection() {}, memoizedProps: {}, return: home, _debugOwner: home, _debugStack: frames(`Home (${location.origin}/src/pages/home.tsx:30:9)`) };
+    const fiber = { tag: 5, type: 'img', memoizedProps: {}, return: hero, sibling: null, _debugOwner: hero, _debugStack: frames(`HeroSection (${location.origin}/src/components/hero-section.tsx:177:25)`) };
+    hero.child = fiber;
+    Object.assign(image, { __reactFiber$x1: fiber });
+    // web-vitals asks for the element's name as the browser reports the paint, and reports the metric later.
+    const target = options.onLCP.generateTarget(image);
+    expect(target).toBe('main > img.h-auto.w-full');
+    image.remove();
+    reports.onLCP!({ name: 'LCP', value: 448, rating: 'good', id: 'v6-1', navigationId: 7, navigationType: 'navigate', attribution: { target, url: 'http://localhost:5173/hero.png', timeToFirstByte: 6, resourceLoadDelay: 376, resourceLoadDuration: 2, elementRenderDelay: 64 } });
+    run.flush();
+    expect(run.of('perf.metric')[0].attribution).toEqual({
+      target: 'main > img.h-auto.w-full',
+      component: 'HeroSection',
+      source: { url: `${location.origin}/src/components/hero-section.tsx`, line: 177, column: 25 },
+      url: 'http://localhost:5173/hero.png',
+      ttfb: 6,
+      loadDelay: 376,
+      loadDuration: 2,
+      renderDelay: 64,
+    });
+    // INP names the control around what was pressed, as its interaction does.
+    document.body.innerHTML = '<button class="save"><span>Save</span></button>';
+    expect(options.onINP.generateTarget(document.querySelector('span'))).toBe('button.save');
   });
 
   it('records layout shifts with the elements that moved, leaving out tiny ones', () => {

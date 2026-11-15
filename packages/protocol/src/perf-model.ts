@@ -260,6 +260,25 @@ export function navigationAt(slice: PerfSlice, start: number): PerfNavigationVie
   return found ?? slice.navigations.find((navigation) => navigation.start !== undefined) ?? slice.navigations[0];
 }
 
+/**
+ * A page load and the routes visited since as one, as a browser without soft navigations measures a page: the
+ * load's own LCP, FCP and TTFB, and the worst CLS and INP of any of them. Undefined before the first navigation.
+ */
+export function wholePage(slice: Pick<PerfSlice, 'navigations'>): PerfNavigationView | undefined {
+  const [first, ...rest] = slice.navigations;
+  if (!first || rest.length === 0) return first;
+  const metrics = { ...first.metrics };
+  for (const { metrics: later } of rest) {
+    if (later.CLS && !(metrics.CLS && metrics.CLS.value >= later.CLS.value)) metrics.CLS = later.CLS;
+    if (later.INP && !(metrics.INP && metrics.INP.value >= later.INP.value)) metrics.INP = later.INP;
+    // Only where the load's own never came, e.g. a page restored from the back/forward cache.
+    metrics.LCP ??= later.LCP;
+    metrics.FCP ??= later.FCP;
+    metrics.TTFB ??= later.TTFB;
+  }
+  return { ...first, metrics };
+}
+
 /** Entries of one navigation: from its start up to the next one's. */
 export function inNavigation<T extends { start: number }>(slice: Pick<PerfSlice, 'navigations'>, list: readonly T[], navigation: PerfNavigationView): T[] {
   const started = slice.navigations.filter((known) => known.start !== undefined);
@@ -355,6 +374,250 @@ function packageOf(path: string | undefined): { name?: string } | undefined {
 /** A name a minifier made, as production builds have them: one or two characters. Real names that short are rare. */
 export function looksMinified(name: string): boolean {
   return name.length > 0 && name.length <= 2;
+}
+
+// ---------------------------------------------------------------------------
+// A baseline: what a page measured before a change, to compare what it measures after
+// ---------------------------------------------------------------------------
+
+/** Interactions a baseline keeps: the slowest with each element, of the slowest elements. */
+export const PERF_MAX_BASELINE_INTERACTIONS = 200;
+/** How long before a layout shift a press may have caused it, and how many presses are kept as its possible causes. */
+const SHIFT_CAUSE_MS = 10_000;
+const MAX_SHIFT_CAUSES = 5;
+/** How long past the time of the baseline's largest shift a page runs before its CLS is compared: a shift is reported as its frame ends. */
+const SETTLE_MS = 1_000;
+
+export interface PerfBaselineInteraction {
+  /** `interactionKey` of the interaction. */
+  key: string;
+  /** `interactionLabelKey` of it, which still tells it after the change moved the element. */
+  label?: string;
+  duration: number;
+  inputDelay: number;
+  processing: number;
+  presentation: number;
+}
+
+export interface PerfBaseline {
+  /** When it was taken, in ms since the epoch. */
+  at: number;
+  /** The session it was taken of, and the last of its events that it counts: what came later can be compared with it. */
+  session: string;
+  seq: number;
+  /** The page it was taken on. */
+  url: string;
+  build?: PerfEnvPayload['build'];
+  /** The page's Web Vitals then (`wholePage`). */
+  metrics: Partial<Record<PerfMetricName, number>>;
+  /** The slowest interaction with each element then. */
+  interactions: PerfBaselineInteraction[];
+  /** The interaction INP pointed at then. INP is compared once it was done again. */
+  inp?: PerfBaselineKey;
+  /**
+   * When the largest layout shift came, in page time, and what was pressed in the 10 s before it, if anything: any
+   * of it may be what made the page shift. CLS is compared once the page has had as long to shift: since it
+   * loaded, or since those were pressed again.
+   */
+  shift?: { at: number; after?: Array<PerfBaselineKey & { start: number }> };
+}
+
+/** What tells an interaction of the baseline: `interactionKey`, and `interactionLabelKey` when it has one. */
+export interface PerfBaselineKey {
+  key: string;
+  label?: string;
+  /** What to call it when asking for it to be done again: what the element says, else the end of its selector. */
+  name?: string;
+}
+
+const KEY_EVENT = /^(?:key|input|beforeinput)/;
+const kindOf = (type: string) => (KEY_EVENT.test(type) ? 'key' : 'pointer');
+
+/** What makes two interactions the same one, done again: the element, and whether it was pressed or typed into. */
+export function interactionKey(entry: Pick<PerfInteractionPayload, 'type' | 'target'>): string | undefined {
+  return entry.target ? `${kindOf(entry.type)} ${entry.target.selector}` : undefined;
+}
+
+/** The same by what the element says and which component renders it, for when a change gave it another selector. */
+export function interactionLabelKey(entry: Pick<PerfInteractionPayload, 'type' | 'target'>): string | undefined {
+  const target = entry.target;
+  if (!target?.text) return undefined;
+  const tag = (target.selector.split(' > ').at(-1) ?? '').replace(/[.:#[].*$/, '');
+  return `${kindOf(entry.type)} ${tag} ${target.text} ${target.component ?? ''}`;
+}
+
+/**
+ * The interaction INP points at, when it is still listed. web-vitals names the first event of the frame and the
+ * list the longest: a tap's pointerup and click start within a millisecond or two of each other.
+ */
+export function inpInteraction<T extends Pick<PerfInteractionPayload, 'start' | 'duration'>>(interactions: readonly T[], inp: Extract<PerfMetricPayload, { name: 'INP' }> | undefined): T | undefined {
+  const time = inp?.attribution?.time;
+  if (inp === undefined || time === undefined) return undefined;
+  const near = interactions.filter((entry) => Math.abs(entry.start - time) <= 16);
+  return near.find((entry) => entry.duration === inp.value) ?? near[0];
+}
+
+const nameOf = (selector: string, text?: string) => (text ? `“${text}”` : (selector.split(' > ').at(-1) ?? selector));
+
+const keysOf = (entry: Pick<PerfInteractionPayload, 'type' | 'target'>): PerfBaselineKey | undefined => {
+  const key = interactionKey(entry);
+  const label = interactionLabelKey(entry);
+  return key ? { key, ...(label && { label }), name: nameOf(entry.target!.selector, entry.target!.text) } : undefined;
+};
+
+/** What a session measures now, to compare with after a change. `seq` is the last event the slice was made of. */
+export function baselineOf(slice: PerfSlice, taken: Pick<PerfBaseline, 'at' | 'session' | 'seq' | 'url'>): PerfBaseline {
+  const page = wholePage(slice);
+  const metrics: PerfBaseline['metrics'] = {};
+  for (const metric of Object.values(page?.metrics ?? {})) metrics[metric.name] = metric.value;
+  const pressed = inpInteraction(slice.interactions, page?.metrics.INP);
+  // Past what the list keeps, or cleared: INP itself still names the element, as the list would have.
+  const named = page?.metrics.INP?.attribution;
+  const inp = (pressed && keysOf(pressed)) ?? (named?.target ? { key: `${named.type === 'keyboard' ? 'key' : 'pointer'} ${named.target}`, name: nameOf(named.target) } : undefined);
+  const cls = page?.metrics.CLS;
+  const at = cls?.attribution?.time;
+  let shift: PerfBaseline['shift'];
+  if (cls && cls.value > 0 && at !== undefined) {
+    // A shift that counts comes 500 ms or more after input: a banner a click brings in, and its leaving seconds later.
+    const after = new Map<string, PerfBaselineKey & { start: number }>();
+    for (const entry of [...slice.interactions].sort((a, b) => a.start - b.start)) {
+      const keys = entry.start <= at && at - entry.start <= SHIFT_CAUSE_MS ? keysOf(entry) : undefined;
+      if (!keys) continue;
+      // Deleted first, so that the map stays in the order of the last press of each.
+      after.delete(keys.key);
+      after.set(keys.key, { ...keys, start: entry.start });
+    }
+    shift = { at, ...(after.size > 0 && { after: [...after.values()].slice(-MAX_SHIFT_CAUSES) }) };
+  }
+  const slowest = new Map<string, PerfBaselineInteraction>();
+  for (const entry of slice.interactions) {
+    const key = interactionKey(entry);
+    if (!key || (slowest.get(key)?.duration ?? -1) >= entry.duration) continue;
+    const label = interactionLabelKey(entry);
+    slowest.set(key, { key, ...(label && { label }), duration: entry.duration, inputDelay: entry.inputDelay, processing: entry.processing, presentation: entry.presentation });
+  }
+  const interactions = [...slowest.values()].sort((a, b) => b.duration - a.duration).slice(0, PERF_MAX_BASELINE_INTERACTIONS);
+  const build = (slice.env.sdk ?? slice.env.chrome)?.build;
+  return { ...taken, ...(build && { build }), metrics, interactions, ...(inp && { inp }), ...(shift && { shift }) };
+}
+
+/** The latest page time a session is known to have reached, from what it recorded. */
+function pageTime(slice: PerfSlice): number {
+  const origin = (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  const sample = slice.samples.at(-1);
+  const ends = [slice.interactions, slice.frames, slice.commits, slice.resources].map((list) => {
+    const last = list.at(-1);
+    return last ? last.start + last.duration : 0;
+  });
+  return Math.max(0, ...ends, slice.shifts.at(-1)?.start ?? 0, slice.timings.at(-1)?.start ?? 0, origin !== undefined && sample ? sample.t - origin : 0);
+}
+
+const pagePath = (url: string) => url.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]+/i, '').replace(/#.*$/, '');
+
+/** What has to happen before a Web Vital says something next to the baseline's: as the end of "to compare, …", and in a few words. */
+export interface PerfBaselineWait {
+  wait: string;
+  hint: string;
+}
+
+const RELOAD: PerfBaselineWait = { wait: 'reload the page to measure it again', hint: 'reload to compare' };
+
+/** Asks for interactions of the baseline to be done again, by what they are called. */
+function redo(wait: string, wanted: PerfBaselineKey[]): PerfBaselineWait {
+  const names = wanted.map((one) => one.name ?? one.key.slice(one.key.indexOf(' ') + 1).split(' > ').at(-1)!);
+  const verb = wanted[0]!.key.startsWith('key ') ? 'type in' : 'press';
+  return { wait: `${wait} (${names.join(', ')})`, hint: `${verb} ${names[0]} again${names.length > 1 ? ` (+${names.length - 1})` : ''} to compare` };
+}
+
+/** Asks for the page to run until a page time, in ms: what shifted it then took that long. */
+function runUntil(time: number): PerfBaselineWait {
+  const seconds = Math.ceil(time / 1_000);
+  return { wait: `let the page run ${seconds} s, as long as it had to shift then`, hint: `compares at ${seconds} s` };
+}
+
+/**
+ * The baseline's value of a Web Vital when comparing the page's with it says something, else what has to happen
+ * first; undefined when the baseline has none, or was taken on another page.
+ *
+ * LCP, FCP and TTFB are measured once as a page loads, so they compare after a reload. INP and CLS add up what was
+ * done on the page since it loaded. On the page the baseline was taken of they can only grow, so a fix shows after
+ * a reload; and a page just reloaded has a low INP because the slow interaction was not done yet, not because it
+ * got faster.
+ */
+export function baselineMetric(
+  slice: PerfSlice,
+  baseline: PerfBaseline,
+  session: { id: string; url?: string },
+  name: PerfMetricName,
+): { value: number } | PerfBaselineWait | undefined {
+  const value = baseline.metrics[name];
+  if (value === undefined) return undefined;
+  const reloaded = session.id !== baseline.session;
+  const samePage = pagePath(baseline.url) === pagePath(session.url ?? '');
+  /** Interactions since the baseline that are the one given, done again. */
+  const again = (wanted: PerfBaselineKey) =>
+    slice.interactions.filter((entry) => (reloaded || entry.seq > baseline.seq) && (interactionKey(entry) === wanted.key || (wanted.label !== undefined && interactionLabelKey(entry) === wanted.label)));
+  /** Without a reload the page still counts what the baseline did: only a number that grew since says something. */
+  const grew = () => (wholePage(slice)?.metrics[name]?.value ?? 0) > value;
+  switch (name) {
+    case 'LCP':
+    case 'FCP':
+    case 'TTFB':
+      if (!samePage) return undefined;
+      return reloaded ? { value } : RELOAD;
+    case 'INP': {
+      if (!baseline.inp) return undefined;
+      const slowest = redo('do the interaction that was the slowest again', [baseline.inp]);
+      if (!reloaded) return grew() ? { value } : { wait: `reload the page, then ${slowest.wait}`, hint: RELOAD.hint };
+      return again(baseline.inp).length > 0 ? { value } : slowest;
+    }
+    case 'CLS': {
+      if (!samePage) return undefined;
+      if (!reloaded) return grew() || value === 0 ? { value } : RELOAD;
+      // Nothing had moved then, so whatever moves now is new.
+      if (!baseline.shift) return { value };
+      const { at, after } = baseline.shift;
+      const now = pageTime(slice);
+      if (!after) return now >= at + SETTLE_MS ? { value } : runUntil(at + SETTLE_MS);
+      // Which of them made the page shift cannot be told, so all of them, each given the time it had then.
+      const left = after.filter((cause) => again(cause).length === 0);
+      if (left.length > 0) return redo('do again what was done just before the page shifted', left);
+      const settled = Math.max(...after.map((cause) => again(cause).at(-1)!.start + (at - cause.start))) + SETTLE_MS;
+      return now >= settled ? { value } : runUntil(settled);
+    }
+  }
+}
+
+/**
+ * The baseline's measurement of the same interaction, if it has one. Not for an interaction the baseline was itself
+ * taken of (one of `session` up to the baseline's `seq`): that would compare it with itself, or with a slower one
+ * of the same moment.
+ */
+export function baselineInteraction(
+  baseline: PerfBaseline | undefined,
+  entry: Pick<PerfInteractionPayload, 'type' | 'target'> & { seq?: number },
+  session?: string,
+): PerfBaselineInteraction | undefined {
+  if (!baseline || (session === baseline.session && (entry.seq ?? Number.POSITIVE_INFINITY) <= baseline.seq)) return undefined;
+  const key = interactionKey(entry);
+  if (!key) return undefined;
+  const same = baseline.interactions.find((known) => known.key === key);
+  if (same) return same;
+  const label = interactionLabelKey(entry);
+  if (!label) return undefined;
+  // Only when it can be one element: two buttons may say the same.
+  const alike = baseline.interactions.filter((known) => known.label === label);
+  return alike.length === 1 ? alike[0] : undefined;
+}
+
+/**
+ * Which sessions share a baseline: those of one app at one origin. A page gets a new session with every reload, and
+ * a baseline is for comparing across them.
+ */
+export function perfAppKey(info: { appName: string; platform: string; url?: string }): string {
+  // Scheme and host; an app without a URL is told apart by its platform.
+  const origin = /^[a-z][a-z\d+.-]*:\/\/[^/?#]+/i.exec(info.url ?? '')?.[0];
+  return `${info.appName} ${origin ?? info.platform}`;
 }
 
 function editable(slice: PerfSlice, owned: WeakSet<object>): PerfSlice {

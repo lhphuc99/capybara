@@ -1,3 +1,4 @@
+import type { PerfBaseline } from './perf-model.js';
 import { isPubPackage, type LatestVersions } from './versions.js';
 
 /** Bump on breaking changes to any message shape below; the server rejects mismatched clients. */
@@ -374,16 +375,27 @@ export type PerfNavigationType =
   | 'restore'
   | 'soft-navigation';
 
-/** An element someone interacted with, or one that moved. */
+/**
+ * A place in the page's code: in a script as the dev server served it, which the server maps to its source file
+ * (`locate`), or in a source file already, as React 18 records its elements. `line` and `column` are 1-based.
+ */
+export type CodePlace = { url: string; line: number; column: number } | { file: string; line: number; column: number };
+
+/** An element someone interacted with, or one that moved. For an interaction, the control around what was hit. */
 export interface PerfTarget {
   /** Precise enough to find it again, e.g. `section.lab > button:nth-of-type(2)`. */
   selector: string;
   /** Its text, shortened. */
   text?: string;
-  /** The React component that rendered it; from development builds of React. */
+  /** The component of the app's own code that `source` is in; from development builds of React. */
   component?: string;
-  /** The React event handler the interaction ran, e.g. `onSave`. */
+  /** The React event handler the interaction ran, e.g. `onSave`; left out when it is a package's own. */
   handler?: string;
+  /**
+   * Where to look in the app's own code: where it gave the element its handler, or, when the handler is a package's
+   * or there is none, where it renders the element. From development builds of React.
+   */
+  source?: CodePlace;
 }
 
 /** What a session can measure, and under which conditions. The latest of each source is kept through `clear`. */
@@ -459,7 +471,17 @@ export interface PerfInpAttribution {
 export type PerfMetricPayload =
   | (PerfMetricBase & {
       name: 'LCP';
-      attribution?: { target?: string; url?: string; ttfb: number; loadDelay: number; loadDuration: number; renderDelay: number };
+      attribution?: {
+        target?: string;
+        /** The component of the app's own code that renders the element, and where; from development builds of React. */
+        component?: string;
+        source?: CodePlace;
+        url?: string;
+        ttfb: number;
+        loadDelay: number;
+        loadDuration: number;
+        renderDelay: number;
+      };
     })
   | (PerfMetricBase & { name: 'INP'; attribution?: PerfInpAttribution })
   | (PerfMetricBase & { name: 'CLS'; attribution?: { target?: string; time?: number; value?: number; loadState?: string } })
@@ -790,6 +812,8 @@ export interface ServerInfo {
    * computer are told, e.g. a second `npx capybara-devtools`, so it can say where the first one runs.
    */
   log?: string;
+  /** This viewer may have source files opened in the editor (`edit`): only viewers on this computer may. Missing from older servers. */
+  edit?: boolean;
 }
 
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
@@ -824,6 +848,17 @@ export type ViewerToServer =
    * this computer. Answered with a CommandResult whose `result` is `Array<SourcePosition | null>`, in order.
    */
   | { t: 'locate'; id: string; sessionId: string; positions: ScriptPosition[] }
+  /**
+   * Open a source file of a web session in the editor, at a 1-based line and column, through the page's dev server
+   * on this computer, which knows the project and the editor (Vite, Next.js). The server takes it only from a viewer
+   * on this computer and answers with a CommandResult.
+   */
+  | { t: 'edit'; id: string; sessionId: string; file: string; line: number; column: number }
+  /**
+   * Keep what the session measures now as the baseline of its app (`perfAppKey`), to compare with after a change, or
+   * forget it (`clear`). Answered with a CommandResult, and every viewer is told with a `baseline` message.
+   */
+  | { t: 'baseline'; id: string; sessionId: string; clear?: true }
   | { t: 'remove'; sessionId: string }
   /**
    * Read the Flutter app at this Dart VM service address, e.g. `http://127.0.0.1:50300/abc=/`. The address grants
@@ -835,7 +870,10 @@ export type ViewerToServer =
   | { t: 'stop'; id: string };
 
 export type ServerToViewer =
-  | { t: 'init'; server: ServerInfo; sessions: SessionMeta[] }
+  /** `baselines` are the performance baselines kept, by `perfAppKey`; missing from older servers. */
+  | { t: 'init'; server: ServerInfo; sessions: SessionMeta[]; baselines?: Record<string, PerfBaseline> }
+  /** The baseline of an app was set, or cleared (null). */
+  | { t: 'baseline'; app: string; baseline: PerfBaseline | null }
   /** Sent when the server info changes after `init`, e.g. once the npm lookup is done. */
   | { t: 'server'; server: ServerInfo }
   | { t: 'session'; session: SessionMeta }

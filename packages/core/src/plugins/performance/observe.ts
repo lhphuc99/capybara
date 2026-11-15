@@ -1,4 +1,4 @@
-import type { EventPayloads, PerfTarget } from '@capybara-devtools/protocol';
+import type { CodePlace, EventPayloads, PerfTarget } from '@capybara-devtools/protocol';
 
 export type PerfCollectorKind =
   | 'perf.navigation'
@@ -82,14 +82,22 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   const escapeIdent = (value: string) =>
     typeof scope.CSS?.escape === 'function' ? (scope.CSS.escape(value) as string) : value.replace(/[^\w-]/g, (c) => `\\${c}`);
 
+  /** Ids a library made up (React's useId, Radix, Headless UI, MUI): they change between runs and name nothing. */
+  const GENERATED_ID = /^(?:radix-|headlessui-|mui-|react-aria|rc[-_])|[:«»]|_r_\w*_?$|\d{4,}/i;
+
   /** Up to four levels, up to an id, with `:nth-of-type` where siblings share the tag, so it finds the element again. */
   const selectorOf = (node: any): string | undefined => {
     let element = node && node.nodeType === 1 ? node : (node?.parentElement ?? null);
     const parts: string[] = [];
     while (element && element.nodeType === 1 && parts.length < 4) {
       const tag = String(element.localName || element.nodeName || '').toLowerCase();
-      if (!tag || tag === 'html' || tag === 'body') break;
-      if (element.id) {
+      if (!tag) break;
+      if (tag === 'html' || tag === 'body') {
+        // A press on the page itself, outside every element (beside an open menu), still has a target.
+        if (parts.length === 0) parts.push(tag);
+        break;
+      }
+      if (element.id && !GENERATED_ID.test(element.id)) {
         parts.unshift(`${tag}#${escapeIdent(element.id)}`);
         break;
       }
@@ -120,31 +128,39 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
       .trim();
     return trimmed ? (trimmed.length > 40 ? `${trimmed.slice(0, 39)}…` : trimmed) : undefined;
   };
-  // Labels of controls only: other elements' text, and what is typed into fields, can be personal.
-  const CONTROL = 'button, a, summary, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"]';
-  const textOf = (element: any): string | undefined => {
-    if (!element?.closest) return undefined;
-    if (element.localName === 'input' || element.localName === 'textarea' || element.localName === 'select') {
-      if (/^(?:submit|button|reset)$/i.test(element.type ?? '')) return clip(element.value);
-      // The field's label, never what is in it.
-      const label = element.labels?.[0];
-      return clip(element.getAttribute('aria-label') || (label && labelText(label)));
-    }
-    const control = element.closest(CONTROL);
-    if (!control) return undefined;
-    return clip(control.getAttribute('aria-label') || (control.localName === 'label' ? labelText(control) : control.textContent));
-  };
-  /** A label's own text: a field inside it can hold what someone typed, e.g. a textarea's text. */
-  const labelText = (label: any): string => {
+  const FIELD = /^(?:input|textarea|select)$/;
+  /**
+   * What a person presses: a click lands on the text or icon inside it. Also the only elements whose text is read:
+   * other elements' text, and what is typed into fields, can be personal.
+   */
+  const CONTROL =
+    'button, a, summary, label, input, select, textarea, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="switch"], [role="checkbox"], [role="radio"], [role="treeitem"]';
+  /** An element's text, its parts a space apart, without what a field inside it holds (a textarea's text). */
+  const ownText = (root: any): string => {
     let text = '';
     const walk = (node: any) => {
       for (const child of node.childNodes ?? []) {
-        if (child.nodeType === 3) text += child.nodeValue;
-        else if (child.nodeType === 1 && !/^(?:input|textarea|select)$/.test(child.localName)) walk(child);
+        // A label's worth is all that is kept.
+        if (text.length > 120) return;
+        if (child.nodeType === 3) text += ` ${child.nodeValue}`;
+        else if (child.nodeType === 1 && !FIELD.test(child.localName)) walk(child);
       }
     };
-    walk(label);
+    walk(root);
     return text;
+  };
+  const textOf = (element: any): string | undefined => {
+    if (!element?.closest) return undefined;
+    if (FIELD.test(element.localName)) {
+      if (/^(?:submit|button|reset)$/i.test(element.type ?? '')) return clip(element.value);
+      // The field's label, never what is in it.
+      const label = element.labels?.[0];
+      return clip(element.getAttribute('aria-label')) ?? (label ? clip(ownText(label)) : undefined) ?? clip(element.getAttribute('placeholder'));
+    }
+    const control = element.closest(CONTROL);
+    if (!control) return undefined;
+    // An icon button has no text of its own.
+    return clip(control.getAttribute('aria-label')) ?? clip(ownText(control)) ?? clip(control.querySelector?.('img[alt]')?.getAttribute('alt')) ?? clip(control.getAttribute('title'));
   };
 
   // One gesture fires several events, the first often pointerdown: look for the handler of the whole gesture,
@@ -168,46 +184,217 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   /** Function, class, forwardRef and memo components. */
   const COMPONENTS = [0, 1, 11, 14, 15];
   const HOST = 5;
-  const reactOf = (element: any, type: string): { component?: string; handler?: string } => {
-    if (!options.react || !element || typeof element !== 'object') return {};
-    let fiber: any;
-    for (const key in element) {
-      // React 17 and later; 16 used `__reactInternalInstance$`.
-      if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) {
-        fiber = element[key];
-        break;
-      }
+  const fiberOf = (element: any): any => {
+    // Own keys only: `for in` would go through the hundreds of properties an element inherits when React put
+    // none on it. React 17 and later; 16 used `__reactInternalInstance$`.
+    for (const key of Object.keys(element)) {
+      if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) return element[key];
     }
+    return undefined;
+  };
+  const componentName = (fiber: any): string | undefined => {
+    const kind = fiber?.type;
+    if (!kind || typeof kind === 'string') return undefined;
+    return kind.displayName || kind.name || kind.render?.displayName || kind.render?.name || kind.type?.displayName || kind.type?.name || undefined;
+  };
+  /** The component whose render wrote this fiber's element; a development build's. Server components' are not fibers. */
+  const ownerOf = (fiber: any): any => (typeof fiber?._debugOwner?.tag === 'number' ? fiber._debugOwner : undefined);
+  /** Whether `fiber` is all that `owner` renders. Either may be the other copy React keeps of the same fiber. */
+  const rendersOnly = (owner: any, fiber: any): boolean => {
+    const child = owner.child ?? owner.alternate?.child;
+    return Boolean(child) && (child === fiber || child === fiber.alternate) && !child.sibling;
+  };
+
+  /**
+   * What React knows of an element, taken when it is pressed: React empties the fibers of what a press takes off
+   * the page (a menu's item, a dialog's button, a link that changes the route) before the browser reports the
+   * press. Only references are taken, as this runs inside the interaction; names and places are worked out after.
+   */
+  interface Rendered {
+    /** What handles the press, and the prop it was found under. */
+    handler?: (...args: unknown[]) => unknown;
+    prop?: string;
+    /**
+     * The element with the handler, else the one hit; then the component that wrote it, the one that wrote that, and
+     * so on. Each with the props it had, and whether it is all that the next one renders.
+     */
+    chain: Array<{ fiber: any; props: any; only: boolean }>;
+    /** The nearest component above the element, for builds that do not say who wrote what. */
+    nearest?: any;
+  }
+  const renderedOf = (element: any, type: string): Rendered | undefined => {
+    if (!options.react || !element || typeof element !== 'object') return undefined;
+    const first = fiberOf(element);
+    if (!first) return undefined;
     // Shifted elements ran no handler; only their component is looked for.
     const names = HANDLERS[type] ?? [];
-    let handler: string | undefined;
-    let component: string | undefined;
-    for (let depth = 0; fiber && depth < 60 && !(handler && component); depth++, fiber = fiber.return) {
+    let handler: Rendered['handler'];
+    let prop: string | undefined;
+    let host: any;
+    let nearest: any;
+    for (let fiber = first, depth = 0; fiber && depth < 60 && !((handler || names.length === 0) && nearest); depth++, fiber = fiber.return) {
       if (!handler && fiber.tag === HOST) {
         const props = fiber.memoizedProps;
         for (const name of names) {
           if (typeof props?.[name] !== 'function') continue;
-          handler = props[name].name || 'anonymous';
+          handler = props[name];
+          prop = name;
+          host = fiber;
           break;
         }
-      } else if (!component && COMPONENTS.includes(fiber.tag)) {
-        const kind = fiber.type;
-        component = kind?.displayName || kind?.name || kind?.render?.displayName || kind?.render?.name || kind?.type?.name || undefined;
+      } else if (!nearest && COMPONENTS.includes(fiber.tag)) {
+        nearest = fiber;
       }
     }
-    return { component, handler };
+    const chain: Rendered['chain'] = [];
+    for (let fiber = host ?? first; fiber && chain.length < 30; ) {
+      const owner = ownerOf(fiber);
+      chain.push({ fiber, props: fiber.memoizedProps, only: owner !== undefined && rendersOnly(owner, fiber) });
+      fiber = owner;
+    }
+    return { handler, prop, chain, nearest };
   };
 
-  const targetOf = (node: any, type: string): PerfTarget | undefined => {
-    const selector = selectorOf(node);
+  /** The frames between where React records an element and the code that wrote it. */
+  const JSX_RUNTIME = /(?:^|[.\s])(?:jsxDEV|jsxs?|jsxDEVImpl|createElement|cloneElement)$/;
+  /** A function's name in a stack frame, without what engines put around it; a class component's is its `render`. */
+  const frameName = (name: string): string | undefined => {
+    const plain = name.replace(/^(?:async |new )/, '').replace(/^(?:Object|Module)\./, '').replace(/\.render$/, '');
+    return /^[A-Za-z_$][\w$]*$/.test(plain) ? plain : undefined;
+  };
+  /**
+   * Where a fiber's element was written, and by which component. React's development builds keep it: 19 as the
+   * stack of the element's creation, with positions in the scripts as served; 18 as the source file and line.
+   */
+  const writtenAt = (fiber: any): { place: CodePlace; by?: string } | undefined => {
+    const source = fiber?._debugSource;
+    if (source && typeof source.fileName === 'string' && source.lineNumber > 0) {
+      return { place: { file: source.fileName, line: source.lineNumber, column: source.columnNumber > 0 ? source.columnNumber : 1 } };
+    }
+    const stack = fiber?._debugStack?.stack;
+    if (typeof stack !== 'string') return undefined;
+    let place: CodePlace | undefined;
+    let last: string | undefined;
+    for (const line of stack.split('\n').slice(0, 14)) {
+      // Chrome: `at name (url:1:2)` or `at url:1:2`. Safari and Firefox: `name@url:1:2`.
+      const frame = /^\s*at (?:(.*?) \()?(\S+?):(\d+):(\d+)\)?$/.exec(line) ?? /^(.*?)@(\S+?):(\d+):(\d+)$/.exec(line);
+      if (!frame) continue;
+      const name = frame[1] ?? '';
+      // React calls a component's render from this frame: the one before it is the component, and with no frame
+      // before it React made the element itself.
+      if (/react[_-]stack[_-]bottom[_-]frame/.test(name)) return place && { place, by: last };
+      if (!place && JSX_RUNTIME.test(name)) continue;
+      place ??= { url: cutUrl(frame[2]!), line: Number(frame[3]), column: Number(frame[4]) };
+      last = frameName(name);
+    }
+    // Written outside a render, or deeper in calls than the stack React keeps.
+    return place && { place };
+  };
+  /** The name of the function a component is, which stacks have; `componentName` prefers the name it was given to show. */
+  const functionName = (fiber: any): string | undefined => {
+    const kind = fiber?.type;
+    return (typeof kind === 'function' ? kind.name : kind?.render?.name || kind?.type?.name) || undefined;
+  };
+  /**
+   * Packages as dev servers serve them: under node_modules (Vite, webpack), in chunks named after it (Turbopack,
+   * which cuts long names down to `…next_dist_…`), and the dev server's own modules.
+   */
+  const PACKAGE_URL = /node_modules|next_dist_|turbopack|\/@(?:vite|react-refresh|id)\//i;
+  /**
+   * Whether a place is in a package rather than in the app's own code. A chunk named by a hash alone can hold
+   * either, so whoever shows the place checks again where it maps to.
+   */
+  const inPackage = (place: CodePlace): boolean => ('file' in place ? /[\\/]node_modules[\\/]/.test(place.file) : PACKAGE_URL.test(place.url));
+  /** A place whose source file the server can find: a file already, or a script of the page's own dev server. */
+  const findable = (place: CodePlace): boolean => 'file' in place || place.url.startsWith(`${pageOrigin}/`);
+  const hands = (props: any, handler: unknown): boolean => props !== null && typeof props === 'object' && Object.values(props).includes(handler);
+
+  /**
+   * The names and the place of what was taken from React. Development builds of React know who wrote each element,
+   * which tells the app's code from a package's: a UI library's button is written by the library's component and
+   * runs the library's handler, and neither says where in the app to look.
+   */
+  const describe = (rendered: Rendered | undefined, pressed = true): Pick<PerfTarget, 'component' | 'handler' | 'source'> => {
+    const found: Pick<PerfTarget, 'component' | 'handler' | 'source'> = {};
+    if (!rendered) return found;
+    const { chain } = rendered;
+    const nearest = componentName(rendered.nearest);
+    if (nearest) found.component = nearest;
+    /**
+     * The component whose code a place is in: the one that wrote `chain[index]`, which is the next of the chain,
+     * unless the stack names another. It does for an element a package cloned (Radix's `asChild`): React then
+     * takes the package's component for its owner, though the app wrote it.
+     */
+    const authorOf = (index: number, by: string | undefined): { name?: string; owner: boolean } => {
+      const owner = chain[index + 1]?.fiber;
+      if (by && by !== functionName(owner)) return { name: by, owner: false };
+      return { name: componentName(owner) ?? by, owner: owner !== undefined };
+    };
+    const settle = (name: string | undefined, place: CodePlace) => {
+      if (name) found.component = name;
+      if (findable(place)) found.source = place;
+    };
+
+    let { handler } = rendered;
+    if (handler && chain.length > 0) {
+      // The handler was written where the highest component that was handed it is used. A component hands the
+      // same function on, or, when the element is all it renders, wraps the one it was given under the same prop.
+      let at = 0;
+      for (; at + 1 < chain.length && at < 12; at++) {
+        const props = chain[at + 1]!.props;
+        if (hands(props, handler)) continue;
+        const given = chain[at]!.only && rendered.prop ? props?.[rendered.prop] : undefined;
+        if (typeof given !== 'function') break;
+        handler = given;
+      }
+      found.handler = handler!.name || 'anonymous';
+      const written = writtenAt(chain[at]!.fiber);
+      // Nothing tells whose code it is: a production build, or a React that keeps no such record.
+      if (!written) return found;
+      if (!inPackage(written.place)) {
+        settle(authorOf(at, written.by).name, written.place);
+        return found;
+      }
+      // A package's own handler (a menu's trigger, a router's link) says nothing about the app.
+      delete found.handler;
+    }
+    // Else the first place in the app's own code, going up through who wrote what.
+    for (let index = 0; index < chain.length; index++) {
+      let written = writtenAt(chain[index]!.fiber);
+      if (!written || inPackage(written.place)) continue;
+      let author = authorOf(index, written.by);
+      // A component that renders nothing but this, as the app's own wrapper around a UI kit's control, names less
+      // than the component that uses it. Not for an element that painted or moved: that one is changed where it
+      // is written.
+      for (let hops = 0; pressed && hops < 4 && author.owner && chain[index]!.only; hops++) {
+        const above = writtenAt(chain[index + 1]!.fiber);
+        if (!above || inPackage(above.place)) break;
+        index++;
+        written = above;
+        author = authorOf(index, written.by);
+      }
+      settle(author.name, written.place);
+      break;
+    }
+    return found;
+  };
+
+  const elementOf = (node: any): any => (node?.nodeType === 1 ? node : node?.parentElement);
+  /** An interaction is named by the control, not by the text or icon inside it that the pointer hit. */
+  const controlOf = (node: any): any => {
+    const element = elementOf(node);
+    return element?.closest?.(CONTROL) ?? element;
+  };
+  /** `rendered` is what was taken from React when the element was pressed; without it, React is read now. */
+  const targetOf = (node: any, type: string, rendered?: Rendered): PerfTarget | undefined => {
+    const hit = elementOf(node);
+    const element = type === 'shift' ? hit : controlOf(hit);
+    const selector = selectorOf(element);
     if (!selector) return undefined;
-    const element = node?.nodeType === 1 ? node : node?.parentElement;
-    const { component, handler } = reactOf(element, type);
-    const target: PerfTarget = { selector };
+    // A handler can sit on an element inside the control, so React is read from what was hit.
+    const target: PerfTarget = { selector, ...describe(rendered ?? renderedOf(hit, type), type !== 'shift') };
     const text = textOf(element);
     if (text) target.text = text;
-    if (component) target.component = component;
-    if (handler) target.handler = handler;
     return target;
   };
 
@@ -274,6 +461,54 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     }
   };
 
+  /**
+   * What the latest presses hit. By the time the browser reports an event's timing, its element can be gone from
+   * the page (a menu item that closed its menu, a link that changed the route): the entry then names none, and
+   * React has emptied its fibers.
+   */
+  interface Press {
+    type: string;
+    time: number;
+    target: any;
+    rendered?: Rendered;
+  }
+  const pressed: Press[] = [];
+  const PRESSES = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup'];
+  const MAX_PRESSES = 24;
+  /** Longer than an interaction takes to be reported, which is once its frame is painted. */
+  const KEEP_PRESS_MS = 10_000;
+  let sweep: ReturnType<typeof setTimeout> | undefined;
+  /** Lets go of the elements, so that what a press took off the page can be collected. */
+  const forget = () => {
+    sweep = undefined;
+    const stale = perf.now() - KEEP_PRESS_MS;
+    while (pressed.length > 0 && pressed[0]!.time < stale) pressed.shift();
+    if (pressed.length > 0 && !stopped) sweep = setTimeout(forget, KEEP_PRESS_MS);
+  };
+  const remember = (event: any) => {
+    if (stopped) return;
+    try {
+      const target = event.target;
+      const last = pressed[pressed.length - 1];
+      // The events of one press hit the same element and look for the same handlers.
+      const same = last !== undefined && last.target === target && HANDLERS[last.type] === HANDLERS[event.type];
+      pressed.push({ type: event.type, time: event.timeStamp, target, rendered: same ? last.rendered : renderedOf(elementOf(target), event.type) });
+      if (pressed.length > MAX_PRESSES) pressed.shift();
+      if (sweep === undefined) sweep = setTimeout(forget, KEEP_PRESS_MS);
+    } catch {
+      // never surface SDK failures to the app
+    }
+  };
+  for (const name of PRESSES) scope.addEventListener?.(name, remember, { capture: true, passive: true });
+  /** An entry starts at its event's time stamp. */
+  const pressedAt = (type: string, time: number): Press | undefined => {
+    for (let index = pressed.length - 1; index >= 0; index--) {
+      const press = pressed[index]!;
+      if (press.type === type && Math.abs(press.time - time) < 2) return press;
+    }
+    return undefined;
+  };
+
   observe(
     'event',
     (entries) => {
@@ -302,12 +537,14 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
             item.changed = true;
           }
         }
+        const press = pressedAt(entry.name, entry.startTime);
+        const node = entry.target ?? press?.target;
         // The element may leave the page before the batch, so it is described now.
-        if (!item.target && entry.target) item.target = targetOf(entry.target, entry.name);
+        if (!item.target && node) item.target = targetOf(node, entry.name, press?.rendered);
         // Enter or Space on a button runs its click handler, which the names looked for at the key press miss.
-        else if (entry.name === 'click' && item.target && !item.target.handler && entry.target) {
-          const { handler } = reactOf(entry.target.nodeType === 1 ? entry.target : entry.target.parentElement, 'click');
-          if (handler) item.target.handler = handler;
+        else if (entry.name === 'click' && item.target && !item.target.handler && node) {
+          const react = describe(press?.rendered ?? renderedOf(elementOf(node), 'click'));
+          if (react.handler) Object.assign(item.target, react);
         }
       }
     },
@@ -486,6 +723,23 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   // Web Vitals
   // ---------------------------------------------------------------------------
 
+  /**
+   * What React knows of the elements LCP named, by their selector. Taken when the browser names one, which is while
+   * it is on the page; the metric can be reported after a route change took it away.
+   */
+  const painted = new Map<string, Pick<PerfTarget, 'component' | 'source'>>();
+  const paintedTarget = (node: unknown): string | undefined => {
+    const selector = selectorOf(node);
+    if (selector) {
+      const { component, source } = describe(renderedOf(elementOf(node), 'shift'), false);
+      painted.delete(selector);
+      painted.set(selector, { ...(component && { component }), ...(source && { source }) });
+      // A page names a few as it loads, and a few more with each route.
+      if (painted.size > 20) painted.delete(painted.keys().next().value!);
+    }
+    return selector;
+  };
+
   const metricOf = (metric: any): EventPayloads['perf.metric'] | undefined => {
     const a = metric.attribution ?? {};
     const navigation = metric.navigationType === 'back-forward-cache' && restored ? restored : metric.navigationId || 0;
@@ -497,7 +751,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
           ...base,
           name: 'LCP',
           attribution: {
-            ...(a.target && { target: a.target }),
+            ...(a.target && { target: a.target, ...painted.get(a.target) }),
             ...(a.url && { url: cutUrl(a.url) }),
             ttfb: round(a.timeToFirstByte ?? 0),
             loadDelay: round(a.resourceLoadDelay ?? 0),
@@ -582,9 +836,10 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     try {
       vitals.onTTFB(report, shared);
       vitals.onFCP(report, shared);
-      vitals.onLCP(report, shared);
+      vitals.onLCP(report, { ...shared, generateTarget: paintedTarget });
       vitals.onCLS(report, shared);
-      vitals.onINP(report, { ...shared, durationThreshold: Math.max(16, options.threshold) });
+      // INP names the control, as the interaction it points at does.
+      vitals.onINP(report, { ...shared, generateTarget: (node: unknown) => selectorOf(controlOf(node)), durationThreshold: Math.max(16, options.threshold) });
     } catch {
       // a web-vitals that does not run in this browser
     }
@@ -696,5 +951,8 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     }
     scope.removeEventListener?.('pageshow', onPageShow, true);
     scope.document?.removeEventListener?.('visibilitychange', onHidden, true);
+    for (const name of PRESSES) scope.removeEventListener?.(name, remember, { capture: true });
+    if (sweep !== undefined) clearTimeout(sweep);
+    pressed.length = 0;
   };
 }
