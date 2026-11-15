@@ -139,6 +139,16 @@ export function locate(sessionId: string, positions: ScriptPosition[]): Promise<
   return request((id) => ({ t: 'locate', id, sessionId, positions }), 10_000);
 }
 
+/** Has the page's dev server open a source file in the editor; rejects with why it could not. */
+export function editSource(sessionId: string, position: SourcePosition): Promise<void> {
+  return request((id) => ({ t: 'edit', id, sessionId, file: position.file, line: position.line, column: position.column }), 8_000);
+}
+
+/** Keeps what the session measures now as its app's baseline, or forgets the one kept; rejects with why it could not. */
+export function takeBaseline(sessionId: string, clear = false): Promise<void> {
+  return request((id) => ({ t: 'baseline', id, sessionId, ...(clear && { clear: true as const }) }), 5_000);
+}
+
 function settle(result: CommandResult): void {
   const entry = pending.get(result.id);
   if (!entry) return;

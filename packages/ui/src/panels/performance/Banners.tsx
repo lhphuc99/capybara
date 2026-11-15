@@ -84,18 +84,13 @@ export function PerfEmpty({ availability, session }: { availability: Exclude<Per
     case 'react-native':
       return (
         <EmptyPanel title="Capybara does not read performance from React Native apps yet">
-          <p>
-            Logs, network and storage work as usual. Until then, React Native DevTools has a Performance panel: press <code>j</code> in Metro.
-          </p>
+          <p>Logs, network and storage work as usual.</p>
         </EmptyPanel>
       );
     case 'flutter':
       return (
         <EmptyPanel title="Capybara does not read performance from Flutter apps yet">
-          <p>
-            Logs, errors and requests work as usual. Until then, Flutter DevTools shows frame times; measure in profile mode with{' '}
-            <code>flutter run --profile</code>.
-          </p>
+          <p>Logs, errors and requests work as usual.</p>
         </EmptyPanel>
       );
     default:

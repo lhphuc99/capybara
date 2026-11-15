@@ -8,6 +8,7 @@ import {
   emptyStateSlice,
   type CommandResult,
   type NetworkEntry,
+  type PerfBaseline,
   type ServerInfo,
   type ServerToViewer,
   type SessionMeta,
@@ -33,9 +34,11 @@ export interface State {
   server?: ServerInfo;
   sessions: Record<string, SessionState>;
   selectedId?: string;
+  /** What each app measured when its performance baseline was taken, by `perfAppKey`. */
+  baselines: Record<string, PerfBaseline>;
 }
 
-let state: State = { status: 'connecting', sessions: {} };
+let state: State = { status: 'connecting', sessions: {}, baselines: {} };
 const listeners = new Set<() => void>();
 let notifyTimer: number | undefined;
 
@@ -76,13 +79,18 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       const keep = state.selectedId && sessions[state.selectedId] ? state.selectedId : undefined;
       const selectedId = keep ?? pickDefault(sessions);
       historyParts.clear();
-      setState({ ...state, server: message.server, sessions, selectedId });
+      setState({ ...state, server: message.server, sessions, selectedId, baselines: message.baselines ?? {} });
       if (selectedId) requestHistory(selectedId);
       break;
     }
     case 'server':
       setState({ ...state, server: message.server });
       break;
+    case 'baseline': {
+      const { [message.app]: _previous, ...others } = state.baselines;
+      setState({ ...state, baselines: message.baseline ? { ...others, [message.app]: message.baseline } : others });
+      break;
+    }
     case 'session': {
       const id = message.session.info.id;
       const existing = state.sessions[id];

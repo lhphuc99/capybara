@@ -1,4 +1,4 @@
-import { PERF_MAX_LOCATE, type PerfScript, type SourcePosition } from '@capybara-devtools/protocol';
+import { PERF_MAX_LOCATE, type CodePlace, type PerfScript, type ScriptPosition, type SourcePosition } from '@capybara-devtools/protocol';
 import { useEffect, useSyncExternalStore } from 'react';
 import { locate } from '../../connection';
 
@@ -16,6 +16,10 @@ let version = 0;
 
 function keyOf(sessionId: string, script: Pick<PerfScript, 'url' | 'char'>): string {
   return `${sessionId}\n${script.url}\n${script.char}`;
+}
+
+function placeKey(sessionId: string, place: { url: string; line: number; column: number }): string {
+  return `${sessionId}\n${place.url}\n${place.line}:${place.column}`;
 }
 
 function subscribe(listener: () => void) {
@@ -37,36 +41,69 @@ function settle(keys: string[], results: Array<SourcePosition | null> | undefine
   for (const listener of listeners) listener();
 }
 
+/** Asks the server for the positions not known yet, nor being asked for, nor failed a moment ago. */
+function ask(sessionId: string, wanted: Map<string, ScriptPosition>) {
+  const keys = [...wanted.keys()].filter((key) => !found.has(key) && !asking.has(key) && !((retryAt.get(key) ?? 0) > Date.now())).slice(0, PERF_MAX_LOCATE);
+  if (keys.length === 0) return;
+  for (const key of keys) asking.add(key);
+  locate(
+    sessionId,
+    keys.map((key) => wanted.get(key)!),
+  ).then(
+    (results) => settle(keys, results),
+    () => settle(keys, undefined),
+  );
+}
+
+const answer = (key: string): SourcePosition | null | undefined => {
+  if (found.has(key)) return found.get(key)!;
+  return retryAt.has(key) ? null : undefined;
+};
+
 /** Each script's source file and line once the server has mapped it; undefined while it is being asked for. */
 export function useLocations(sessionId: string, scripts: readonly PerfScript[]): (script: PerfScript) => SourcePosition | null | undefined {
   useSyncExternalStore(subscribe, () => version);
 
   useEffect(() => {
-    const wanted = new Map<string, PerfScript>();
+    const wanted = new Map<string, ScriptPosition>();
     for (const script of scripts) {
       if (!script.url || typeof script.char !== 'number' || script.char < 0) continue;
-      const key = keyOf(sessionId, script);
-      if (!found.has(key) && !asking.has(key) && !((retryAt.get(key) ?? 0) > Date.now())) wanted.set(key, script);
+      wanted.set(keyOf(sessionId, script), { url: script.url, offset: script.char });
     }
-    const keys = [...wanted.keys()].slice(0, PERF_MAX_LOCATE);
-    if (keys.length === 0) return;
-    for (const key of keys) asking.add(key);
-    const positions = keys.map((key) => ({ url: wanted.get(key)!.url!, offset: wanted.get(key)!.char! }));
-    locate(sessionId, positions).then(
-      (results) => settle(keys, results),
-      () => settle(keys, undefined),
-    );
+    ask(sessionId, wanted);
   }, [sessionId, scripts]);
 
-  return (script) => {
-    if (!script.url || typeof script.char !== 'number') return null;
-    const key = keyOf(sessionId, script);
-    if (found.has(key)) return found.get(key)!;
-    return retryAt.has(key) ? null : undefined;
+  return (script) => (!script.url || typeof script.char !== 'number' ? null : answer(keyOf(sessionId, script)));
+}
+
+/**
+ * Where places of the page's code are in its source files: at once for one that is a source file already, else once
+ * the server has mapped it (undefined meanwhile, null when it cannot).
+ */
+export function usePlaces(sessionId: string, places: ReadonlyArray<CodePlace | undefined>): (place: CodePlace | undefined) => SourcePosition | null | undefined {
+  useSyncExternalStore(subscribe, () => version);
+
+  useEffect(() => {
+    const wanted = new Map<string, ScriptPosition>();
+    for (const place of places) if (place && 'url' in place) wanted.set(placeKey(sessionId, place), place);
+    ask(sessionId, wanted);
+  }, [sessionId, places]);
+
+  return (place) => {
+    const position = !place ? null : 'file' in place ? place : answer(placeKey(sessionId, place));
+    // A chunk the page took for the app's own can turn out to hold a package: that is no place in the app's code.
+    return position && /(?:^|[\\/])node_modules[\\/]/.test(position.file) ? null : position;
   };
 }
 
 /** `src/App.tsx:42:7`; the server already gives the path as people read it. */
 export function sourceText(position: SourcePosition): string {
   return `${position.file}:${position.line}:${position.column}`;
+}
+
+/** A path as short as still tells the file: one inside the project as it is, one elsewhere on the computer by its end. */
+export function shortFile(file: string): string {
+  if (!/^(?:\/|[A-Za-z]:[\\/])/.test(file)) return file;
+  const parts = file.split(/[\\/]/).filter(Boolean);
+  return parts.length > 3 ? `…/${parts.slice(-3).join('/')}` : file;
 }

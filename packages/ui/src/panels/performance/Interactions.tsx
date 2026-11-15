@@ -1,8 +1,10 @@
-import { describeScript, overlapping, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { baselineInteraction, describeScript, overlapping, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
+import { formatClock } from '../../format';
 import {
   RATING_TONE,
+  compare,
   formatAt,
   formatMs,
   interactionParts,
@@ -13,11 +15,14 @@ import {
   readableName,
   scriptLabel,
   targetLabel,
+  type Delta,
 } from '../../perf';
 import { Axis, Duration, Legend, PhaseBar, RatingPill } from './charts';
+import { usePlaces } from './locate';
 import { PerfList } from './PerfList';
 import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
 import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
+import { OpenSourceButton, PlaceLink } from './Source';
 
 export type InteractionFilter = 'all' | 'click' | 'key' | 'slow';
 export type InteractionOrder = 'slowest' | 'time';
@@ -72,7 +77,12 @@ export function InteractionsView({
           <strong>INP {formatMs(inp.value)}</strong>
           <RatingPill rating={inp.rating} />
           <span className="pf-ellipsis">
-            {inp.value >= slowest ? `the slowest of ${all.length}` : `from ${all.length} interactions`}
+            {ctx.inpId === undefined
+              ? // After Clear, or past what the list keeps: INP is the page's since it loaded.
+                'of an interaction no longer in this list; INP counts the page since it loaded'
+              : inp.value >= slowest
+                ? `the slowest of ${all.length}`
+                : `from ${all.length} interactions`}
             {skipped ? ` · ${skipped} skipped by the rate limit` : ''}
           </span>
         </>
@@ -102,7 +112,7 @@ export function InteractionsView({
           <span className="num">Duration</span>
         </>
       }
-      row={(entry) => <InteractionCells entry={entry} max={max} inp={entry.id === ctx.inpId} />}
+      row={(entry) => <InteractionCells entry={entry} max={max} inp={entry.id === ctx.inpId} delta={interactionDelta(ctx, entry)} />}
       empty={
         <EmptyMessage title={all.length === 0 ? 'No interactions yet' : 'No interactions match'}>
           <p>
@@ -120,7 +130,22 @@ export function InteractionsView({
   return <Split list={list} detail={selected && <InteractionDetail ctx={ctx} entry={selected} onClose={() => onSelect(null)} />} />;
 }
 
-export function InteractionCells({ entry, max, inp }: { entry: PerfInteractionEntry; max: number; inp: boolean }) {
+/** How an interaction compares with the baseline's measurement of the same one, when there is one and it differs. */
+export function interactionDelta(ctx: PerfContext, entry: PerfInteractionEntry): Delta | undefined {
+  const before = baselineInteraction(ctx.baseline, entry, ctx.sessionId);
+  return before ? compare(entry.duration, before.duration) : undefined;
+}
+
+export function DeltaTag({ delta }: { delta: Delta | undefined }) {
+  if (!delta) return null;
+  return (
+    <span className={`pf-tag pf-delta ${delta.better ? 'better' : 'worse'}`} title={delta.better ? 'Faster than the baseline' : 'Slower than the baseline'}>
+      {delta.text}
+    </span>
+  );
+}
+
+export function InteractionCells({ entry, max, inp, delta }: { entry: PerfInteractionEntry; max: number; inp: boolean; delta?: Delta }) {
   return (
     <>
       <span className="pf-t">{formatAt(entry.start)}</span>
@@ -129,6 +154,7 @@ export function InteractionCells({ entry, max, inp }: { entry: PerfInteractionEn
           <span className="pf-ev">{entry.type}</span> {targetLabel(entry.target)}
         </span>
         {inp && <span className="pf-tag accent">INP</span>}
+        <DeltaTag delta={delta} />
       </span>
       <PhaseBar parts={interactionParts(entry)} max={max} ticks={TICKS} />
       <Duration value={entry.duration} rating={rateInteraction(entry.duration)} />
@@ -147,6 +173,10 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
   const scripts = useScripts(ctx, frames);
   const production = ctx.env?.build === 'production';
   const handler = readableName(target?.handler, production);
+  const component = readableName(target?.component, production);
+  const places = useMemo(() => [target?.source], [target]);
+  const placed = usePlaces(ctx.sessionId, places);
+  const position = placed(target?.source);
 
   // Times on the lanes are from the interaction's start; a frame that held up its input begins before it.
   const from = Math.min(0, ...frames.map((frame) => frame.start - entry.start));
@@ -187,11 +217,38 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
       <DetailHead
         title={`${entry.type} · ${targetLabel(target)}`}
         note={clock ? `${formatAt(entry.start)} · ${clock}` : formatAt(entry.start)}
-        actions={target && <HighlightButton ctx={ctx} selector={target.selector} />}
+        actions={
+          target && (
+            <>
+              <OpenSourceButton ctx={ctx} position={placed(target.source)} />
+              <HighlightButton ctx={ctx} selector={target.selector} />
+            </>
+          )
+        }
         onClose={onClose}
       />
       <div className="detail-body">
-        <InteractionWhy ctx={ctx} entry={entry} scripts={scripts} />
+        <InteractionWhy ctx={ctx} entry={entry} scripts={scripts}>
+          {/* Where to look in the code, beside what took the time. Not a place that maps to no file of the app. */}
+          {target?.source && position !== null && (
+            <p className="pf-why-where">
+              {handler !== undefined ? <b>{handler}</b> : 'Rendered'}
+              {component !== undefined ? (
+                <>
+                  {' '}
+                  in <b>{component}</b>
+                  {' · '}
+                </>
+              ) : handler !== undefined ? (
+                ' · '
+              ) : (
+                ' at '
+              )}
+              <PlaceLink ctx={ctx} place={target.source} position={position} />
+            </p>
+          )}
+        </InteractionWhy>
+        <BaselineCompare ctx={ctx} entry={entry} />
         <section className="section">
           <h3>
             Phases and what ran <span className="pf-h3note">0 = the {entry.type}</span>
@@ -210,8 +267,10 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
             rows={[
               ['Target', target?.selector ?? 'an element no longer on the page'],
               target?.text !== undefined && ['Text', target.text],
-              readableName(target?.component, production) !== undefined && ['Component', target!.component],
+              component !== undefined && ['Component', component],
               handler !== undefined && ['Handler', handler],
+              // Where the app's code gave it the handler, or renders it when the handler is not the app's.
+              target?.source && [handler === undefined ? 'Rendered at' : 'Source', <PlaceLink key="source" ctx={ctx} place={target.source} position={placed(target.source)} />],
               ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
               ['Phases', parts.map((part) => `${part.label.toLowerCase()} ${formatMs(part.value)}`).join(' · ')],
             ]}
@@ -219,6 +278,46 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
         </section>
       </div>
     </>
+  );
+}
+
+/** The same interaction before and now, on one scale, with which phase made the difference. */
+function BaselineCompare({ ctx, entry }: { ctx: PerfContext; entry: PerfInteractionEntry }) {
+  const before = baselineInteraction(ctx.baseline, entry, ctx.sessionId);
+  if (!before || !ctx.baseline) return null;
+  const change = entry.duration - before.duration;
+  const delta = compare(entry.duration, before.duration);
+  const max = Math.max(before.duration, entry.duration);
+  const now = interactionParts(entry);
+  const then = interactionParts(before);
+  // The phase that changed most says where the difference comes from.
+  const moved = now.map((part, index) => ({ part, was: then[index]!.value })).sort((a, b) => Math.abs(b.part.value - b.was) - Math.abs(a.part.value - a.was))[0]!;
+  return (
+    <section className="section">
+      <h3>
+        Against the baseline <span className="pf-h3note">taken at {formatClock(ctx.baseline.at)}</span>
+      </h3>
+      <div className="pf-cmp">
+        <span className="pf-muted">Baseline</span>
+        <PhaseBar parts={then} max={max} />
+        <span className="num">{formatMs(before.duration)}</span>
+        <span>Now</span>
+        <PhaseBar parts={now} max={max} />
+        <span className="num">{formatMs(entry.duration)}</span>
+      </div>
+      <p className="pf-cmp-text">
+        {delta ? (
+          <>
+            <b className={delta.better ? 'pf-better' : 'pf-worse'}>
+              {formatMs(Math.abs(change))} {delta.better ? 'faster' : 'slower'}
+            </b>{' '}
+            ({delta.text}): {moved.part.label.toLowerCase()} went from {formatMs(moved.was)} to {formatMs(moved.part.value)}.
+          </>
+        ) : (
+          'About the same as the baseline: within what one measurement differs from the next.'
+        )}
+      </p>
+    </section>
   );
 }
 
@@ -253,7 +352,7 @@ function frameBoxes(frame: PerfContext['lists']['frames'][number], origin: numbe
 }
 
 /** What took the time, in a sentence, from the interaction's phases and what overlapped it. */
-function InteractionWhy({ ctx, entry, scripts }: { ctx: PerfContext; entry: PerfInteractionEntry; scripts: ScriptInfo[] }) {
+function InteractionWhy({ ctx, entry, scripts, children }: { ctx: PerfContext; entry: PerfInteractionEntry; scripts: ScriptInfo[]; children?: ReactNode }) {
   const rating = rateInteraction(entry.duration);
   return (
     <div className={`diagnosis pf-why ${RATING_TONE[rating]}`}>
@@ -265,6 +364,7 @@ function InteractionWhy({ ctx, entry, scripts }: { ctx: PerfContext; entry: Perf
         <span className="note">good is 200 ms or less</span>
       </div>
       <p>{interactionStory(ctx, entry, scripts)}</p>
+      {children}
     </div>
   );
 }

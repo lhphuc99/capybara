@@ -2567,6 +2567,74 @@ body.resizing {
   color: var(--accent);
 }
 
+/* A change since the baseline: the arrow says which way, the colour whether that is better. */
+.pf-delta {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pf-delta.better,
+.pf-better {
+  color: var(--ok);
+}
+
+.pf-delta.worse,
+.pf-worse {
+  color: var(--error);
+}
+
+.pf-tag.pf-delta.better {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+}
+
+.pf-tag.pf-delta.worse {
+  border-color: color-mix(in srgb, var(--error) 45%, transparent);
+}
+
+.pf-card-value .pf-delta {
+  margin-left: 8px;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+.pf-delta-from,
+.pf-delta-wait {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+/* What to do so the baseline can be compared: cut short on a narrow card, whole in the tooltip. */
+.pf-delta-wait {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 210px) {
+  .pf-delta-from {
+    display: none;
+  }
+}
+
+.pf-baseline[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+/* The baseline's measurement above the one shown, on one scale. */
+.pf-cmp {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 12px;
+}
+
+.pf-cmp-text {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+}
+
 .pf-shape {
   flex: none;
   width: 8px;
@@ -2818,7 +2886,9 @@ button.pf-card:hover {
 }
 
 .pf-card-value {
-  display: block;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
   margin: 3px 0 2px;
   font-size: 22px;
   font-weight: 600;
@@ -2936,6 +3006,11 @@ button.pf-card:hover {
 
 .pf-explain-head .pane-actions {
   margin-left: auto;
+}
+
+.pf-explain-where,
+.pf-why-where {
+  color: var(--text-muted);
 }
 
 .pf-explain p {
@@ -3612,6 +3687,19 @@ button.pf-prow:hover {
 .pf-loc {
   color: var(--accent);
   font-family: var(--font-mono);
+}
+
+button.pf-loc-open {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.pf-loc-open:hover {
+  text-decoration: underline;
 }
 
 /* One interaction and what ran during it, on one time axis. */

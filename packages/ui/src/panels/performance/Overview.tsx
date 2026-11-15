@@ -18,7 +18,7 @@ import {
 } from '../../perf';
 import { Duration, HBar, PhaseBar, Sparkline } from './charts';
 import { frameDuring, frameKey } from './Frames';
-import { interactionKey, phaseMax } from './Interactions';
+import { DeltaTag, interactionDelta, interactionKey, phaseMax } from './Interactions';
 import { componentKey, renderNote } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey, shiftTarget } from './Shifts';
@@ -88,6 +88,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
               <span className="pf-target" title={entry.target?.selector}>
                 <span>{targetLabel(entry.target)}</span>
                 {entry.id === ctx.inpId && <span className="pf-tag accent">INP</span>}
+                <DeltaTag delta={interactionDelta(ctx, entry)} />
               </span>
               <PhaseBar parts={interactionParts(entry)} max={ixMax} ticks={[200]} />
               <Duration value={entry.duration} rating={rateInteraction(entry.duration)} />

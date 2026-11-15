@@ -1,5 +1,6 @@
 import type {
   Matcher,
+  PerfBaseline,
   PerfCommitEntry,
   PerfEnvEntry,
   PerfFrameEntry,
@@ -40,6 +41,12 @@ export interface PerfContext {
   matcher: Matcher | null;
   /** The interaction INP points at, by id. */
   inpId?: number;
+  /** What the app measured before a change, when someone took a baseline. */
+  baseline?: PerfBaseline;
+  /** The Web Vitals shown are the whole page's, as the baseline's are, rather than one route's. */
+  wholePage?: boolean;
+  /** The page's address, which tells whether the baseline was taken on the same page. */
+  pageUrl?: string;
   open(view: View, key?: string): void;
 }
 

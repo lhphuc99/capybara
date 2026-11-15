@@ -2,7 +2,8 @@ import { describeScript, topComponents, type PerfCommit, type PerfFrameEntry, ty
 import { useMemo, type ReactNode } from 'react';
 import { axisTicks, fileOf, formatAt, formatMs, isInlineHandler, labelShift, scriptLabel, type ChartColor } from '../../perf';
 import { HBar, fill } from './charts';
-import { sourceText, useLocations } from './locate';
+import { useLocations } from './locate';
+import { SourceLink } from './Source';
 import type { PerfContext } from './shared';
 
 /** What React rendered in some commits, the most time of its own first. */
@@ -77,7 +78,7 @@ export function ScriptsSection({ ctx, scripts, handler, title = 'Scripts in the 
       </h3>
       <div className="pf-scripts">
         {scripts.slice(0, 8).map((info, index) => (
-          <ScriptRow key={`${info.script.start}-${index}`} info={info} handler={handler} bundle={production} />
+          <ScriptRow key={`${info.script.start}-${index}`} ctx={ctx} info={info} handler={handler} bundle={production} />
         ))}
       </div>
       {scripts.length > 8 && <p className="note">{scripts.length - 8} shorter ones left out.</p>}
@@ -91,7 +92,7 @@ export function ScriptsSection({ ctx, scripts, handler, title = 'Scripts in the 
   );
 }
 
-function ScriptRow({ info, handler, bundle }: { info: ScriptInfo; handler?: string; bundle: boolean }) {
+function ScriptRow({ ctx, info, handler, bundle }: { ctx: PerfContext; info: ScriptInfo; handler?: string; bundle: boolean }) {
   const { script, located, view, label } = info;
   const own = view.kind === 'app';
   // An unmapped script of a production bundle may be the app's or a package's: the file holds both.
@@ -99,7 +100,7 @@ function ScriptRow({ info, handler, bundle }: { info: ScriptInfo; handler?: stri
   const where: ReactNode = !own ? (
     fileOf(located?.file ?? script.url) || script.invokerType
   ) : located ? (
-    <span className="pf-loc">{sourceText(located)}</span>
+    <SourceLink ctx={ctx} position={located} />
   ) : located === undefined && script.url ? (
     <span className="pf-faint">{fileOf(script.url)} · finding the source…</span>
   ) : (

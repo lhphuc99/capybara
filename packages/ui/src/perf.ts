@@ -4,6 +4,7 @@ import {
   isNewerVersion,
   looksMinified,
   rateMetric,
+  wholePage,
   type PerfCommitEntry,
   type PerfFrameEntry,
   type PerfInteractionEntry,
@@ -87,6 +88,29 @@ export function formatMetric(name: PerfMetricName, value: number): string {
 /** A page time, in seconds since the page began to load. */
 export function formatAt(start: number): string {
   return `${(start / 1_000).toFixed(2)} s`;
+}
+
+export interface Delta {
+  /** e.g. `↓ 82%`. */
+  text: string;
+  better: boolean;
+}
+
+/** Changes smaller than this, or than a tenth of the baseline, are noise: an event's duration is rounded to 8 ms. */
+const TIME_FLOOR = 16;
+const SCORE_FLOOR = 0.005;
+
+/**
+ * How a measurement compares with its baseline: the change in percent, or in its own unit from a baseline of next
+ * to nothing. Undefined for a change too small to tell from noise. Lower is better for every metric.
+ */
+export function compare(now: number, before: number, score = false): Delta | undefined {
+  const change = now - before;
+  const floor = score ? SCORE_FLOOR : TIME_FLOOR;
+  if (Math.abs(change) < floor || Math.abs(change) < before * 0.1) return undefined;
+  const arrow = change < 0 ? '↓' : '↑';
+  const amount = before > floor ? `${Math.round(Math.abs(change / before) * 100)}%` : score ? formatScore(Math.abs(change)) : formatMs(Math.abs(change));
+  return { text: `${arrow} ${amount}`, better: change < 0 };
 }
 
 export function rateInteraction(duration: number): PerfRating {
@@ -192,8 +216,8 @@ export function pathOf(url: string): string {
 
 /** The tab's badge: poor metrics of the latest navigation in red, else interactions of 200 ms or more. */
 export function perfBadge(slice: PerfSlice): { total: number; alerts: number } {
-  const latest = slice.navigations.at(-1);
-  const alerts = latest ? METRICS.filter((name) => latest.metrics[name]?.rating === 'poor').length : 0;
+  const page = wholePage(slice);
+  const alerts = page ? METRICS.filter((name) => page.metrics[name]?.rating === 'poor').length : 0;
   let total = 0;
   for (const entry of slice.interactions) if (entry.duration >= 200) total++;
   return { total, alerts };
@@ -244,6 +268,8 @@ export function selectorLabel(selector: string): string {
 /** An element as people tell it apart: its id, else its label, else its class, else the end of its selector. */
 export function targetLabel(target: PerfTarget | undefined): string {
   if (!target) return 'an element no longer on the page';
+  // A press beside an open menu or dialog lands on no element.
+  if (target.selector === 'html' || target.selector === 'body') return 'the page itself';
   const last = target.selector.split(' > ').at(-1) ?? target.selector;
   if (last.includes('#')) return last.replace(NTH, '');
   if (target.text) {
@@ -326,7 +352,8 @@ export function commitSearchText(entry: PerfCommitEntry): string {
 }
 
 /** The phrase under a metric's value: what it points at, in a few words. */
-export function metricCause(metric: PerfMetricEntry): string | undefined {
+/** `interaction` is the target of the interaction INP points at, when it is still listed: it reads better than a selector. */
+export function metricCause(metric: PerfMetricEntry, interaction?: PerfTarget): string | undefined {
   switch (metric.name) {
     case 'LCP': {
       const a = metric.attribution;
@@ -338,7 +365,7 @@ export function metricCause(metric: PerfMetricEntry): string | undefined {
       const a = metric.attribution;
       if (!a) return undefined;
       const part = largestPart(interactionParts(a));
-      return `${a.target ? selectorLabel(a.target) : 'an element now gone'} · ${part.label.toLowerCase()} ${formatMs(part.value)}`;
+      return `${interaction ? targetLabel(interaction) : a.target ? selectorLabel(a.target) : 'an element now gone'} · ${part.label.toLowerCase()} ${formatMs(part.value)}`;
     }
     case 'CLS': {
       const a = metric.attribution;

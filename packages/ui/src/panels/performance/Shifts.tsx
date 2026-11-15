@@ -3,8 +3,10 @@ import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { formatAt, formatScore, shiftSearchText, targetLabel, targetText } from '../../perf';
 import { HBar } from './charts';
+import { usePlaces } from './locate';
 import { PerfList } from './PerfList';
 import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
+import { PlaceLink } from './Source';
 
 export type ShiftFilter = 'all' | 'counted';
 
@@ -113,6 +115,8 @@ export function ShiftsView({
 
 function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShiftEntry; onClose: () => void }) {
   const clock = clockOf(ctx, entry.start);
+  const places = useMemo(() => entry.sources.map((source) => source.target?.source), [entry]);
+  const placed = usePlaces(ctx.sessionId, places);
   return (
     <>
       <DetailHead title={`Layout shift · ${formatScore(entry.value)}`} note={clock ? `${formatAt(entry.start)} · ${clock}` : formatAt(entry.start)} onClose={onClose} />
@@ -140,6 +144,12 @@ function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShi
                 </div>
                 <span className="note">
                   {[movement(source.from, source.to), source.target?.component, source.target?.text && `“${source.target.text}”`].filter(Boolean).join(' · ')}
+                  {source.target?.source && (
+                    <>
+                      {' · '}
+                      <PlaceLink ctx={ctx} place={source.target.source} position={placed(source.target.source)} />
+                    </>
+                  )}
                 </span>
               </div>
             ))}

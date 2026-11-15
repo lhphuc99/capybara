@@ -1,10 +1,12 @@
-import { inNavigation, type PerfMetricName, type PerfNavigationView, type PerfSlice } from '@capybara-devtools/protocol';
+import { inNavigation, inpInteraction, perfAppKey, wholePage, type PerfBaseline, type PerfMetricName, type PerfNavigationView, type PerfSlice } from '@capybara-devtools/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { SearchInput } from '../components/SearchInput';
-import { formatClock, makeMatcher, splitUrl } from '../format';
-import { navigationLabel, navigationsNewestFirst, perfAvailability } from '../perf';
+import { takeBaseline } from '../connection';
+import { formatClock, formatTime, makeMatcher, splitUrl } from '../format';
+import { navigationLabel, navigationsNewestFirst, pathOf, perfAvailability } from '../perf';
 import { readPref, writePref } from '../prefs';
 import { clearPerformance, useStore, type SessionState } from '../store';
+import { showToast } from '../toast';
 import { PerfBanners, PerfEmpty } from './performance/Banners';
 import { FramesView, type FrameOrder } from './performance/Frames';
 import { InteractionsView, interactionMatches, type InteractionFilter, type InteractionOrder } from './performance/Interactions';
@@ -91,25 +93,23 @@ function PerformanceTab({ session }: { session: SessionState }) {
 
   useEffect(() => writePref(VIEW_KEY, view), [view]);
 
-  // The latest navigation unless one was picked: a route change shows itself.
+  // Everything since the page loaded unless a route was picked: a slow click that changes the route stays in view.
   const chosenId = navigationChoice?.sessionId === sessionId ? navigationChoice.value : undefined;
-  const navigation = slice.navigations.find((known) => known.id === chosenId) ?? slice.navigations.at(-1);
+  const picked = slice.navigations.find((navigation) => navigation.id === chosenId);
+  const { navigations: known } = slice;
+  const whole = useMemo(() => wholePage({ navigations: known }), [known]);
+  const navigation = picked ?? whole;
   const selectedKey = selection?.sessionId === sessionId && selection.value.view === view ? selection.value.key : null;
   const metric = metricChoice?.sessionId === sessionId ? metricChoice.value : null;
   const matcher = useMemo(() => makeMatcher(query), [query]);
-  const lists = useNavigationLists(slice, navigation);
+  const lists = useNavigationLists(slice, picked);
   const env = slice.env.sdk ?? slice.env.chrome;
   const pageHost = splitUrl(session.meta.info.url ?? navigation?.url ?? '').host || undefined;
 
   const inp = navigation?.metrics.INP;
-  const inpId = useMemo(() => {
-    const time = inp?.attribution?.time;
-    if (time === undefined) return undefined;
-    // web-vitals names the first event of the frame, the SDK the longest: a tap's pointerup and click start within a millisecond or two.
-    const near = lists.interactions.filter((entry) => Math.abs(entry.start - time) <= 16);
-    return (near.find((entry) => entry.duration === inp!.value) ?? near[0])?.id;
-  }, [lists.interactions, inp]);
+  const inpId = useMemo(() => inpInteraction(lists.interactions, inp)?.id, [lists.interactions, inp]);
 
+  const baseline = useStore((state) => state.baselines[perfAppKey(session.meta.info)]);
   const ctx: PerfContext = {
     sessionId,
     connected: session.meta.connected,
@@ -120,6 +120,9 @@ function PerformanceTab({ session }: { session: SessionState }) {
     lists,
     matcher,
     inpId,
+    baseline,
+    wholePage: !picked,
+    pageUrl: session.meta.info.url,
     open(next, key) {
       setView(next);
       setSelection(key === undefined ? null : { sessionId, value: { view: next, key } });
@@ -232,7 +235,8 @@ function PerformanceTab({ session }: { session: SessionState }) {
         {view === 'resources' && (
           <Order value={filters.resourceOrder} onChange={(value) => set('resourceOrder', value)} options={[['time', 'In order'], ['slowest', 'Slowest first']]} />
         )}
-        {view === 'overview' && navigation && <span className="note">{navigationNote(navigation, env?.timeOrigin, session)}</span>}
+        {view === 'overview' && navigation && <span className="note">{navigationNote(navigation, env?.timeOrigin, session, picked ? 0 : slice.navigations.length - 1)}</span>}
+        <BaselineButton sessionId={sessionId} baseline={baseline} />
         <button type="button" className="btn" onClick={() => clearPerformance(sessionId)} disabled={recorded === 0} title="Clear what was recorded, to measure again after a change. Web Vitals stay until the page reloads.">
           Clear
         </button>
@@ -250,13 +254,13 @@ function PerformanceTab({ session }: { session: SessionState }) {
           <select
             className="pf-select"
             aria-label="Navigation"
-            value={navigation.id}
+            value={picked ? picked.id : 'all'}
             onChange={(event) => {
-              const id = Number(event.target.value);
-              setNavigationChoice(id === navigations[0]!.id ? null : { sessionId, value: id });
+              setNavigationChoice(event.target.value === 'all' ? null : { sessionId, value: Number(event.target.value) });
               setSelection(null);
             }}
           >
+            <option value="all">All routes ({navigations.length})</option>
             {navigations.map((known, index) => (
               <option key={known.id} value={known.id}>
                 {navigationLabel(known)}
@@ -293,6 +297,43 @@ function PerformanceTab({ session }: { session: SessionState }) {
   );
 }
 
+/**
+ * Takes what the page measures now as the baseline, which every later measurement is then compared with: the fix
+ * loop of changing the code and doing the same again. Pressed while one is kept; pressing it again forgets it.
+ */
+function BaselineButton({ sessionId, baseline }: { sessionId: string; baseline: PerfBaseline | undefined }) {
+  const act = async () => {
+    try {
+      await takeBaseline(sessionId, baseline !== undefined);
+      if (!baseline) showToast('Baseline taken. Change the code, do the same again, and see the difference.');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error), 'error');
+    }
+  };
+  const vitals = baseline ? Object.keys(baseline.metrics).length : 0;
+  return (
+    <button
+      type="button"
+      className="btn pf-baseline"
+      aria-pressed={baseline !== undefined}
+      title={
+        baseline
+          ? `Comparing with what ${pathOf(baseline.url) || 'the page'} measured at ${formatTime(baseline.at)}: ${vitals} Web Vitals and ${baseline.interactions.length} interactions. Click to stop comparing.`
+          : 'Keep what is measured now, to compare with after you change the code'
+      }
+      onClick={() => void act()}
+    >
+      {baseline ? (
+        <>
+          Baseline {formatClock(baseline.at)} <span aria-hidden>✕</span>
+        </>
+      ) : (
+        'Set baseline'
+      )}
+    </button>
+  );
+}
+
 /** Entries of the navigation shown, each list worked out again only when it or the navigations change. */
 function useNavigationLists(slice: PerfSlice, navigation: PerfNavigationView | undefined): PerfContext['lists'] {
   // Where a navigation ends is where the next one starts, so every list depends on all of them.
@@ -310,11 +351,13 @@ function within<T extends { start: number }>(navigations: PerfNavigationView[], 
   return navigation ? inNavigation({ navigations }, list, navigation) : list;
 }
 
-function navigationNote(navigation: PerfNavigationView, timeOrigin: number | undefined, session: SessionState): string {
+/** `routes` is how many route changes are shown along with the page load. */
+function navigationNote(navigation: PerfNavigationView, timeOrigin: number | undefined, session: SessionState, routes: number): string {
   const { host, path } = splitUrl(navigation.url || session.meta.info.url || '');
   const at = timeOrigin !== undefined && navigation.start !== undefined ? timeOrigin + navigation.start : session.meta.info.startedAt;
   const type = navigation.type === 'unknown' ? undefined : navigation.type.replace(/-/g, ' ');
-  return [`${host}${path}`, `loaded ${formatClock(at)}`, type].filter(Boolean).join(' · ');
+  const since = routes > 0 ? (routes === 1 ? 'and 1 route change since' : `and ${routes} route changes since`) : undefined;
+  return [`${host}${path}`, `loaded ${formatClock(at)}`, type, since].filter(Boolean).join(' · ');
 }
 
 function Chips<T extends string>({ value, onChange, options }: { value: T; onChange: (value: T) => void; options: Array<[T, string, number?]> }) {

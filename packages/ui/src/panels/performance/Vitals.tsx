@@ -1,9 +1,10 @@
-import { METRIC_THRESHOLDS, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
-import type { ReactNode } from 'react';
+import { METRIC_THRESHOLDS, baselineMetric, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
+import { useMemo, type ReactNode } from 'react';
 import {
   METRICS,
   METRIC_NAMES,
   RATING_TONE,
+  compare,
   fileOf,
   formatAt,
   formatMetric,
@@ -13,12 +14,19 @@ import {
   largestPart,
   metricCause,
   metricValue,
+  readableName,
   type Part,
 } from '../../perf';
 import { BigBar, Legend, RatingPill, Track } from './charts';
 import { interactionStory } from './Interactions';
+import { usePlaces } from './locate';
 import { shiftKey } from './Shifts';
 import { HighlightButton, supports, type PerfContext } from './shared';
+import { OpenSourceButton, PlaceLink } from './Source';
+
+/** The baseline's value of one of the page's Web Vitals, or what has to happen first. A route's are not the page's, which the baseline has. */
+const against = (ctx: PerfContext, name: PerfMetricName) =>
+  ctx.baseline && ctx.wholePage ? baselineMetric(ctx.slice, ctx.baseline, { id: ctx.sessionId, url: ctx.pageUrl }, name) : undefined;
 
 /** Why a metric has no value yet, short for the card's pill and longer for its line. */
 function missing(ctx: PerfContext, name: PerfMetricName): { pill: string; text: string } {
@@ -60,14 +68,20 @@ export function Vitals({ ctx, selected, onSelect }: { ctx: PerfContext; selected
           );
         }
         const [number, unit] = metricValue(name, metric.value);
-        const cause = metricCause(metric);
+        const pressed = name === 'INP' && ctx.inpId !== undefined ? ctx.lists.interactions.find((entry) => entry.id === ctx.inpId)?.target : undefined;
+        const cause = metricCause(metric, pressed);
+        const then = against(ctx, name);
+        const before = then && 'value' in then ? then.value : undefined;
+        const delta = before === undefined ? undefined : compare(metric.value, before, name === 'CLS');
+        const waits = then && 'wait' in then ? then : undefined;
+        const waiting = waits ? ` The baseline measured ${formatMetric(name, ctx.baseline!.metrics[name]!)}; to compare, ${waits.wait}.` : '';
         return (
           <button
             key={name}
             type="button"
             className="pf-card"
             aria-pressed={selected === name}
-            title={`${METRIC_NAMES[name]}: ${formatMetric(name, metric.value)}. Click for what it is made of.`}
+            title={`${METRIC_NAMES[name]}: ${formatMetric(name, metric.value)}. Click for what it is made of.${waiting}`}
             onClick={() => onSelect(selected === name ? null : name)}
           >
             <span className="pf-card-head">
@@ -77,6 +91,13 @@ export function Vitals({ ctx, selected, onSelect }: { ctx: PerfContext; selected
             <span className="pf-card-value">
               {number}
               {unit && <small>{unit}</small>}
+              {delta && (
+                <span className={`pf-delta ${delta.better ? 'better' : 'worse'}`} title={`The baseline measured ${formatMetric(name, before!)}`}>
+                  {delta.text} <span className="pf-delta-from">from {formatMetric(name, before!)}</span>
+                </span>
+              )}
+              {/* Not the baseline's number: beside a page that has not done the same yet, it would read as a gain. */}
+              {waits && <span className="pf-delta pf-delta-wait">{waits.hint}</span>}
             </span>
             <Track name={name} value={metric.value} />
             <span className="pf-card-sub">{cause ?? METRIC_NAMES[name]}</span>
@@ -98,6 +119,14 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
   let text: ReactNode = null;
   let actions: ReactNode = null;
   let subject: string | undefined;
+  const interaction = metric.name === 'INP' && ctx.inpId !== undefined ? ctx.lists.interactions.find((entry) => entry.id === ctx.inpId) : undefined;
+  // Where the app's code renders the element that painted last, or handles the press that was the slowest: class
+  // names alone seldom tell.
+  const rendered = metric.name === 'LCP' ? metric.attribution : interaction?.target;
+  const places = useMemo(() => [rendered?.source], [rendered?.source]);
+  const placed = usePlaces(ctx.sessionId, places);
+  const component = readableName(rendered?.component, ctx.env?.build === 'production');
+  const then = against(ctx, metric.name);
 
   switch (metric.name) {
     case 'LCP': {
@@ -144,7 +173,6 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
       subject = a.target;
       parts = interactionParts(a);
       const largest = largestPart(parts);
-      const interaction = ctx.inpId === undefined ? undefined : ctx.lists.interactions.find((entry) => entry.id === ctx.inpId);
       text = interaction ? (
         interactionStory(ctx, interaction)
       ) : largest.label === 'Input delay' ? (
@@ -230,6 +258,7 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
         <RatingPill rating={metric.rating} />
         <span className="note">{goodText(metric.name)}</span>
         <div className="pane-actions">
+          {rendered?.source && <OpenSourceButton ctx={ctx} position={placed(rendered.source)} />}
           {subject && <HighlightButton ctx={ctx} selector={subject} />}
           {actions}
           <button type="button" className="btn small icon" onClick={onClose} aria-label="Close">
@@ -240,6 +269,22 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
       {subject && metric.name !== 'CLS' && (
         <p>
           <span className="pf-sel">{subject}</span>
+          {(component || rendered?.source) && (
+            <span className="pf-explain-where">
+              {component && (
+                <>
+                  {' '}
+                  in <b>{component}</b>
+                </>
+              )}
+              {rendered?.source && (
+                <>
+                  {' · '}
+                  <PlaceLink ctx={ctx} place={rendered.source} position={placed(rendered.source)} />
+                </>
+              )}
+            </span>
+          )}
         </p>
       )}
       {parts && (
@@ -249,6 +294,11 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
         </>
       )}
       {text && <p>{text}</p>}
+      {then && (
+        <p className="note pf-explain-then">
+          The baseline measured {formatMetric(metric.name, ctx.baseline!.metrics[metric.name]!)}.{'wait' in then && ` To compare, ${then.wait}.`}
+        </p>
+      )}
     </div>
   );
 }

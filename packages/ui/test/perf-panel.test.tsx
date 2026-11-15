@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { CapybaraEvent, SessionMeta } from '@capybara-devtools/protocol';
+import type { CapybaraEvent, PerfBaseline, SessionMeta } from '@capybara-devtools/protocol';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,14 +7,16 @@ import { App } from '../src/App';
 import { PerformancePanel } from '../src/panels/PerformancePanel';
 import { RequestDetail } from '../src/panels/network/RequestDetail';
 import { receive, type NetworkEntry } from '../src/store';
-import { BUNDLE, event, pageEvents, perfSession, productionEvents, safariEvents } from './perf-fixture';
+import { BUNDLE, SAVE, event, pageEvents, perfSession, productionEvents, safariEvents } from './perf-fixture';
 
-const { send, perfCommand, locate } = vi.hoisted(() => ({
+const { send, perfCommand, locate, editSource, takeBaseline } = vi.hoisted(() => ({
   send: vi.fn(() => true),
   perfCommand: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ found: true })),
   locate: vi.fn(async (..._args: unknown[]): Promise<unknown> => []),
+  editSource: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
+  takeBaseline: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
 }));
-vi.mock('../src/connection', () => ({ send, perfCommand, locate, stateCommand: vi.fn(), storageCommand: vi.fn(), diagnose: vi.fn(), attachFlutter: vi.fn() }));
+vi.mock('../src/connection', () => ({ send, perfCommand, locate, editSource, takeBaseline, stateCommand: vi.fn(), storageCommand: vi.fn(), diagnose: vi.fn(), attachFlutter: vi.fn() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -41,6 +43,8 @@ beforeEach(() => {
   perfCommand.mockClear();
   locate.mockReset();
   locate.mockResolvedValue([]);
+  editSource.mockClear();
+  takeBaseline.mockClear();
   // happy-dom lays nothing out; the virtualized lists get 400px of height, so all their rows render.
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return this.classList.contains('pf-body') ? 400 : 28;
@@ -145,6 +149,15 @@ describe('the Performance lists', () => {
     expect(container.querySelector('.pf-detail')).toBeNull();
   });
 
+  it('says when the interaction INP points at is no longer listed, as after Clear', async () => {
+    // What is left after Clear: the page load's Web Vitals, and one quick click made since.
+    const kept = pageEvents().filter((entry) => ['perf.env', 'perf.navigation', 'perf.metric'].includes(entry.kind));
+    await render([...kept, event('perf.interaction', { id: 40, type: 'click', target: SAVE, start: 49_000, duration: 24, inputDelay: 0.1, processing: 23, presentation: 1 })]);
+    await view('Interactions');
+    expect(text('.pf-strip')).toContain('INP 968 mspoorof an interaction no longer in this list; INP counts the page since it loaded');
+    expect(container.querySelector('.pf-body .pf-tag.accent')).toBeNull();
+  });
+
   it("maps the app's own scripts to their source files, and names libraries by their file", async () => {
     locate.mockResolvedValue([{ file: 'src/Performance.tsx', line: 93, column: 25 }]);
     // Positions stay mapped for the rest of the visit, per session: a session of its own starts from none.
@@ -170,22 +183,29 @@ describe('the Performance lists', () => {
     expect(rows()).toHaveLength(4);
   });
 
-  it('shows the latest navigation, and what an earlier one did when it is picked', async () => {
+  it('shows everything since the page loaded, and one route when it is picked', async () => {
     await render([
       ...pageEvents(),
       event('perf.navigation', { id: 2, type: 'soft-navigation', url: 'http://localhost:5173/cart', start: 8_000 }),
       event('perf.metric', { name: 'INP', value: 56, rating: 'good', id: 'v9', navigation: 2 }),
     ]);
     const select = container.querySelector<HTMLSelectElement>('.pf-subbar select')!;
-    expect([...select.options].map((option) => option.textContent)).toEqual(['Route /cart (latest)', 'Page load /?perf=lcp']);
+    expect([...select.options].map((option) => option.textContent)).toEqual(['All routes (2)', 'Route /cart (latest)', 'Page load /?perf=lcp']);
     const count = (label: string) => find('.pf-subbar .tab', label)?.querySelector('.count')?.textContent ?? '0';
+    const pick = (value: string) =>
+      act(async () => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    // A slow click stays in view after the route changed: the page's INP is the worst of any route.
+    expect([count('Interactions'), count('Frames'), count('Timings')]).toEqual(['3', '2', '2']);
+    expect(all('.pf-vitals .pf-card')[1]!.textContent).toContain('968ms');
+    expect(text('.toolbar .note')).toContain('and 1 route change since');
+
+    await pick('2');
     expect([count('Interactions'), count('Frames'), count('Timings')]).toEqual(['0', '1', '2']);
     expect(all('.pf-vitals .pf-card')[1]!.textContent).toContain('56ms');
-
-    await act(async () => {
-      select.value = '0';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await pick('0');
     expect([count('Interactions'), count('Frames'), count('Timings')]).toEqual(['3', '1', '0']);
     expect(all('.pf-vitals .pf-card')[1]!.textContent).toContain('968ms');
   });
@@ -259,6 +279,197 @@ describe('the Performance tab for a page in Safari', () => {
   });
 });
 
+describe('where an element is in the code', () => {
+  const PLACE = { url: 'http://localhost:5173/src/Performance.tsx', line: 137, column: 15 };
+  const placed = () =>
+    pageEvents().map((entry) =>
+      entry.kind === 'perf.interaction' && entry.payload.id === 11 ? ({ ...entry, payload: { ...entry.payload, target: { ...SAVE, source: PLACE } } } as CapybaraEvent) : entry,
+    );
+  const openSlowClick = async (id: string) => {
+    locate.mockImplementation(async (_session, positions) => (positions as object[]).map((position) => ('line' in position ? { file: 'src/Performance.tsx', line: 110, column: 9 } : null)));
+    await render(placed(), { id });
+    await view('Interactions');
+    await click(all('.pf-body [role=option]')[0]);
+    // The answer to `locate` arrives a tick later.
+    await act(async () => {});
+  };
+
+  it('shows the source file and line of an interaction’s handler, once the server mapped it', async () => {
+    await openSlowClick('src1');
+    expect(locate).toHaveBeenCalledWith('src1', [PLACE]);
+    expect(all('.pf-detail .kv-row').map((row) => row.textContent)).toContain('Sourcesrc/Performance.tsx:110:9');
+    // And at the top, with what took the time.
+    expect(text('.pf-why-where')).toBe('onSlowSave in Performance · src/Performance.tsx:110:9');
+    // A viewer on another device sees where, and has no editor to open it in.
+    expect(find('.pf-dhead button', 'Open in editor')).toBeUndefined();
+    expect(container.querySelector('button.pf-loc')).toBeNull();
+  });
+
+  it('says which component renders the element behind LCP, and labels the INP card by the control pressed', async () => {
+    locate.mockImplementation(async (_session, positions) => (positions as object[]).map(() => ({ file: 'src/components/hero-section.tsx', line: 42, column: 11 })));
+    const events = pageEvents().map((entry) =>
+      entry.kind === 'perf.metric' && entry.payload.name === 'LCP'
+        ? ({ ...entry, payload: { ...entry.payload, attribution: { ...entry.payload.attribution, component: 'HeroSection', source: { url: 'http://localhost:5173/src/components/hero-section.tsx', line: 177, column: 25 } } } } as CapybaraEvent)
+        : entry.kind === 'perf.interaction' && entry.payload.id === 11
+          ? ({ ...entry, payload: { ...entry.payload, target: { selector: 'div.flex > button.group.flex', text: 'Add to cart' } } } as CapybaraEvent)
+          : entry,
+    );
+    await render(events, { id: 'src4' });
+    const cards = all('.pf-vitals .pf-card');
+    // The interaction says what the button is called; web-vitals has its selector alone.
+    expect(cards[1]!.querySelector('.pf-card-sub')?.textContent).toBe('button “Add to cart” · processing 924 ms');
+    await click(cards[0]);
+    await act(async () => {});
+    expect(text('.pf-explain-where')).toBe(' in HeroSection · src/components/hero-section.tsx:42:11');
+  });
+
+  it('says where the slowest interaction is handled when INP is explained', async () => {
+    locate.mockImplementation(async (_session, positions) => (positions as object[]).map((position) => ('line' in position ? { file: 'src/Performance.tsx', line: 110, column: 9 } : null)));
+    await render(placed(), { id: 'src5' });
+    await click(all('.pf-vitals .pf-card')[1]);
+    await act(async () => {});
+    expect(locate).toHaveBeenCalledWith('src5', [PLACE]);
+    expect(text('.pf-explain-where')).toBe(' in Performance · src/Performance.tsx:110:9');
+  });
+
+  it('does not take a place that maps into a package for the app’s own code', async () => {
+    await act(async () => receive({ t: 'init', server: { version: '0.9.0', port: 7357, addresses: [], edit: true }, sessions: [] }));
+    locate.mockImplementation(async (_session, positions) => (positions as object[]).map(() => ({ file: 'node_modules/@radix-ui/react-primitive/dist/index.mjs', line: 40, column: 9 })));
+    await render(placed(), { id: 'src3' });
+    await view('Interactions');
+    await click(all('.pf-body [role=option]')[0]);
+    await act(async () => {});
+    expect(find('.pf-dhead button', 'Open in editor')).toBeUndefined();
+    expect(container.querySelector('.kv .pf-loc')).toBeNull();
+    expect(container.querySelector('.pf-why-where')).toBeNull();
+    await act(async () => receive({ t: 'init', server: { version: '0.9.0', port: 7357, addresses: [] }, sessions: [] }));
+  });
+
+  it('opens it in the editor for a viewer on the computer Capybara runs on', async () => {
+    await act(async () => receive({ t: 'init', server: { version: '0.9.0', port: 7357, addresses: [], edit: true }, sessions: [] }));
+    await openSlowClick('src2');
+    await click(find('.pf-dhead button', 'Open in editor'));
+    expect(editSource).toHaveBeenCalledWith('src2', { file: 'src/Performance.tsx', line: 110, column: 9 });
+    await click(container.querySelector('.kv button.pf-loc'));
+    expect(editSource).toHaveBeenCalledTimes(2);
+    await act(async () => receive({ t: 'init', server: { version: '0.9.0', port: 7357, addresses: [] }, sessions: [] }));
+  });
+});
+
+describe('a baseline to compare with after a change', () => {
+  const APP = 'Example web app http://localhost:5173';
+  // What the page measured before the fix: the same click took 1.6 s.
+  const baseline: PerfBaseline = {
+    at: 1_700_000_000_000,
+    // Taken before the page reloaded, in the session it had then.
+    session: 'web0',
+    seq: 40,
+    url: 'http://localhost:5173/?perf=lcp',
+    build: 'development',
+    metrics: { LCP: 2_880, INP: 1_600, CLS: 0.12 },
+    interactions: [{ key: 'pointer button#slow-save', duration: 1_600, inputDelay: 1, processing: 1_560, presentation: 39 }],
+    inp: { key: 'pointer button#slow-save' },
+  };
+  const told = (value: PerfBaseline | null) => act(async () => receive({ t: 'baseline', app: APP, baseline: value }));
+  afterEach(() => told(null));
+
+  it('is taken with a button, which then says when it was taken and forgets it when pressed again', async () => {
+    await render();
+    const button = () => container.querySelector<HTMLButtonElement>('.pf-baseline')!;
+    expect([button().textContent, button().getAttribute('aria-pressed')]).toEqual(['Set baseline', 'false']);
+    await click(button());
+    expect(takeBaseline).toHaveBeenCalledWith('web1', false);
+
+    await told(baseline);
+    await render();
+    expect(button().textContent).toMatch(/^Baseline \d\d:\d\d:\d\d [AP]M ✕$|^Baseline \d\d:\d\d:\d\d ✕$/);
+    expect(button().getAttribute('aria-pressed')).toBe('true');
+    expect(button().title).toContain('3 Web Vitals and 1 interactions');
+    await click(button());
+    expect(takeBaseline).toHaveBeenLastCalledWith('web1', true);
+  });
+
+  it('shows what changed since: on the cards, in the list, and phase by phase in the details', async () => {
+    await told(baseline);
+    await render();
+    const cards = all('.pf-vitals .pf-card');
+    // INP went from 1.6 s to 968 ms; LCP and CLS are what they were, so they say nothing.
+    expect(cards[1]!.querySelector('.pf-delta')?.textContent).toBe('↓ 40% from 1.6 s');
+    expect(cards[1]!.querySelector('.pf-delta')?.className).toContain('better');
+    expect(cards[0]!.querySelector('.pf-delta')).toBeNull();
+    expect(cards[2]!.querySelector('.pf-delta')).toBeNull();
+    expect(all('.pf-panel')[0]!.querySelector('.pf-prow .pf-delta')?.textContent).toBe('↓ 40%');
+
+    await view('Interactions');
+    expect(all('.pf-body [role=option]').map((row) => row.querySelector('.pf-delta')?.textContent)).toEqual(['↓ 40%', undefined, undefined]);
+    await click(all('.pf-body [role=option]')[0]);
+    expect(text('.pf-cmp-text')).toBe('632 ms faster (↓ 40%): processing went from 1.56 s to 924 ms.');
+    expect(all('.pf-cmp .num').map((cell) => cell.textContent)).toEqual(['1.6 s', '968 ms']);
+    // An interaction the baseline has no measurement of is not compared.
+    await click(all('.pf-body [role=option]')[1]);
+    expect(container.querySelector('.pf-cmp')).toBeNull();
+  });
+
+  it('does not compare what the baseline was itself taken of', async () => {
+    const taken = pageEvents();
+    await told({ ...baseline, session: 'web1', seq: taken.at(-1)!.seq, interactions: [{ key: 'pointer button#slow-save', duration: 968, inputDelay: 0.5, processing: 924, presentation: 43 }] });
+    // The same click again after the fix, in the same session.
+    await render([...taken, event('perf.interaction', { id: 31, type: 'click', target: SAVE, start: 20_000, duration: 96, inputDelay: 1, processing: 60, presentation: 35 })]);
+    await view('Interactions');
+    expect(all('.pf-body [role=option]').map((row) => row.querySelector('.pf-delta')?.textContent)).toEqual([undefined, undefined, '↓ 90%', undefined]);
+  });
+
+  it('compares a page load only with the same page\'s, and INP only once its interaction was done again', async () => {
+    // Taken on another page: its load is not this page's. The interaction is the same element wherever it is pressed.
+    await told({ ...baseline, url: 'http://localhost:5173/cart', metrics: { LCP: 900, INP: 1_600, CLS: 0.3 } });
+    await render();
+    expect(all('.pf-vitals .pf-card').map((card) => card.querySelector('.pf-delta')?.textContent)).toEqual([undefined, '↓ 40% from 1.6 s', undefined, undefined, undefined]);
+    expect(all('.pf-panel')[0]!.querySelector('.pf-prow .pf-delta')?.textContent).toBe('↓ 40%');
+
+    // The slowest interaction then was another one, not done on this page yet: a low INP now would say nothing.
+    await told({ ...baseline, metrics: { LCP: 4_000, INP: 1_600 }, inp: { key: 'pointer button#checkout', name: '“Check out”' } });
+    await render();
+    const cards = all('.pf-vitals .pf-card');
+    // The card says what to do instead of a change, and not the baseline's number: beside 968 ms it would read as one.
+    expect(cards.map((card) => card.querySelector('.pf-delta')?.textContent)).toEqual(['↓ 28% from 4 s', 'press “Check out” again to compare', undefined, undefined, undefined]);
+    expect(cards[1]!.querySelector('.pf-delta')?.className).toBe('pf-delta pf-delta-wait');
+    expect(cards[1]!.title).toContain('The baseline measured 1.6 s; to compare, do the interaction that was the slowest again (“Check out”).');
+    await click(cards[1]);
+    expect(text('.pf-explain-then')).toBe('The baseline measured 1.6 s. To compare, do the interaction that was the slowest again (“Check out”).');
+    await click(all('.pf-vitals .pf-card')[0]);
+    expect(text('.pf-explain-then')).toBe('The baseline measured 4 s.');
+    // FCP has no baseline: nothing is said of one.
+    await click(all('.pf-vitals .pf-card')[3]);
+    expect(container.querySelector('.pf-explain-then')).toBeNull();
+  });
+
+  it('asks for a reload on the page the baseline was taken of, where INP and CLS can only grow', async () => {
+    const taken = pageEvents();
+    await told({ ...baseline, session: 'web1', seq: taken.at(-1)!.seq, metrics: { LCP: 2_880, INP: 968, CLS: 0.12 } });
+    // The same click again after the fix: the page's INP still counts the slow one.
+    await render([...taken, event('perf.interaction', { id: 31, type: 'click', target: SAVE, start: 20_000, duration: 96, inputDelay: 1, processing: 60, presentation: 35 })]);
+    const hints = () => all('.pf-vitals .pf-card').map((card) => card.querySelector('.pf-delta')?.textContent);
+    expect(hints()).toEqual(['reload to compare', 'reload to compare', 'reload to compare', undefined, undefined]);
+    expect(all('.pf-vitals .pf-card')[1]!.title).toContain('to compare, reload the page, then do the interaction that was the slowest again (button#slow-save).');
+    // What got worse since the baseline shows without a reload.
+    await told({ ...baseline, session: 'web1', seq: taken.at(-1)!.seq, metrics: { LCP: 2_880, INP: 484, CLS: 0.06 } });
+    await render(taken);
+    expect(hints()).toEqual(['reload to compare', '↑ 100% from 484 ms', '↑ 100% from 0.06', undefined, undefined]);
+  });
+
+  it('does not compare one route\'s Web Vitals with the page\'s', async () => {
+    await told({ ...baseline, metrics: { LCP: 4_000, INP: 1_600 } });
+    await render([...pageEvents(), event('perf.navigation', { id: 2, type: 'soft-navigation', url: 'http://localhost:5173/cart', start: 8_000 })]);
+    expect(all('.pf-vitals .pf-card')[0]!.querySelector('.pf-delta')?.textContent).toBe('↓ 28% from 4 s');
+    const select = container.querySelector<HTMLSelectElement>('.pf-subbar select')!;
+    await act(async () => {
+      select.value = '0';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.querySelector('.pf-vitals .pf-delta')).toBeNull();
+  });
+});
+
 describe('the Performance tab without measurements', () => {
   it('says what it needs: a newer SDK, the plugin turned back on, or a page to use', async () => {
     await render([], { sdk: { name: '@capybara-devtools/web', version: '0.8.0' }, plugins: ['console', 'network'] });
@@ -270,11 +481,11 @@ describe('the Performance tab without measurements', () => {
     expect(text('.empty strong')).toBe('No measurements yet');
   });
 
-  it('says React Native and Flutter apps are not measured yet, and where to look meanwhile', async () => {
+  it('says React Native and Flutter apps are not measured yet, and what still works', async () => {
     await render([], { platform: 'ios', sdk: { name: 'capybara-metro', version: '0.9.0' }, plugins: undefined });
-    expect(text('.empty')).toContain('press j in Metro');
+    expect(text('.empty')).toBe('Capybara does not read performance from React Native apps yetLogs, network and storage work as usual.');
     await render([], { platform: 'android', sdk: { name: 'dart-vm-service', version: '0.6.0' }, plugins: undefined });
-    expect(text('.empty')).toContain('flutter run --profile');
+    expect(text('.empty')).toBe('Capybara does not read performance from Flutter apps yetLogs, errors and requests work as usual.');
   });
 });
 
