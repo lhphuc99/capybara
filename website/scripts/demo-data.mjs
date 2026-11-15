@@ -391,7 +391,8 @@ function perfEvents() {
   at(6_140, 'perf.shift', { start: 6_140, value: 0.03, hadRecentInput: true, sources: [{ target: { selector: 'section.list', component: 'ProductList' }, from: [0, 160, 1_280, 900], to: [0, 220, 1_280, 900] }] });
   at(3_920, 'perf.metric', { name: 'CLS', value: 0.18, rating: 'needs-improvement', id: 'v5-cls', navigation: 0, attribution: { target: 'main.home > div.promo-banner', time: 2_951, value: 0.12, loadState: 'complete' } });
 
-  const save = { selector: 'button#save', text: 'Add to cart', component: 'ProductCard', handler: 'onAddToCart' };
+  // Where the handler was given to the button: a file and line, as React's development build knows them.
+  const save = { selector: 'button#save', text: 'Add to cart', component: 'ProductCard', handler: 'onAddToCart', source: { file: 'src/catalog/ProductCard.tsx', line: 48, column: 11 } };
   const search = { selector: 'input#search', text: 'Search teas', component: 'SearchBox', handler: 'onChange' };
   const cart = { selector: 'nav.top > a.nav-link:nth-of-type(3)', text: 'Cart', component: 'NavBar', handler: 'onClick' };
   const products = { selector: 'nav.top > a.nav-link:nth-of-type(2)', text: 'Products', component: 'NavBar', handler: 'onClick' };
