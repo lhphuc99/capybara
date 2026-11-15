@@ -822,3 +822,72 @@ describe('performance events', () => {
     ]);
   });
 });
+
+describe('a performance baseline', () => {
+  const page = (id: string, url: string) => ({ ...session(id), platform: 'web', url });
+  const press = (seq: number, duration: number, selector = 'button#save') =>
+    perfEvent(seq, 'perf.interaction', { id: seq, type: 'click', target: { selector, text: 'Save' }, start: seq * 100, duration, inputDelay: 1, processing: duration - 20, presentation: 19 });
+  async function connectPage(id: string, url: string) {
+    const app = connect('/client');
+    await app.opened;
+    app.send({ t: 'hello', protocol: 1, session: page(id, url) });
+    await app.next((m) => m.t === 'welcome');
+    return app;
+  }
+
+  it('keeps what an app measured, for every viewer and for the page after it reloads, until it is cleared', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    expect((await ui.next((m) => m.t === 'init')).baselines).toBeUndefined();
+    const before = await connectPage('load-1', 'http://localhost:5173/cart');
+    await deliver(before, ui, [
+      perfEvent(1, 'perf.env', { source: 'sdk', build: 'development' }),
+      perfEvent(2, 'perf.navigation', { id: 7, type: 'navigate', url: 'http://localhost:5173/cart', start: 0 }),
+      perfEvent(3, 'perf.metric', { name: 'INP', value: 968, rating: 'poor', id: 'a', navigation: 7 }),
+      press(4, 640),
+      press(5, 968),
+      press(6, 48, 'button#other'),
+    ]);
+
+    ui.send({ t: 'baseline', id: 'b1', sessionId: 'load-1' });
+    const told = await ui.next((m) => m.t === 'baseline');
+    expect(told.app).toBe('Shop http://localhost:5173');
+    expect(told.baseline).toMatchObject({
+      session: 'load-1',
+      seq: 6,
+      url: 'http://localhost:5173/cart',
+      build: 'development',
+      metrics: { INP: 968 },
+      interactions: [
+        { key: 'pointer button#save', duration: 968 },
+        { key: 'pointer button#other', duration: 48 },
+      ],
+    });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'b1')).toMatchObject({ ok: true, result: { metrics: { INP: 968 } } });
+
+    // Clearing the lists to measure again keeps it, and so does the reload that starts a new session.
+    ui.send({ t: 'clear', sessionId: 'load-1', scope: 'perf' });
+    await ui.next((m) => m.t === 'cleared');
+    await connectPage('load-2', 'http://localhost:5173/');
+    const late = viewer();
+    await late.opened;
+    expect(Object.keys((await late.next((m) => m.t === 'init')).baselines)).toEqual(['Shop http://localhost:5173']);
+
+    late.send({ t: 'baseline', id: 'b2', sessionId: 'load-2', clear: true });
+    expect(await ui.next((m) => m.t === 'baseline' && m.baseline === null)).toEqual({ t: 'baseline', app: 'Shop http://localhost:5173', baseline: null });
+    expect(await late.next((m) => m.t === 'result' && m.id === 'b2')).toEqual({ t: 'result', id: 'b2', ok: true });
+  });
+
+  it('is not taken of nothing, nor for a session that is gone', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectPage('load-1', 'http://localhost:5173/');
+    ui.send({ t: 'baseline', id: 'b1', sessionId: 'load-1' });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'b1')).toMatchObject({ ok: false, error: 'Nothing is measured yet to take a baseline of' });
+    ui.send({ t: 'baseline', id: 'b2', sessionId: 'nope' });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'b2')).toMatchObject({ ok: false, error: 'This session is gone' });
+    expect(ui.messages.some((m) => m.t === 'baseline')).toBe(false);
+  });
+});

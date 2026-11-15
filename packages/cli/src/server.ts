@@ -7,6 +7,10 @@ import {
   PERF_MAX_LOCATE,
   PROTOCOL_VERSION,
   VIEWER_PATH,
+  applySessionEvents,
+  baselineOf,
+  emptySessionModel,
+  perfAppKey,
   type ClientToServer,
   type CommandResult,
   type CapybaraEvent,
@@ -14,6 +18,7 @@ import {
   type EventOf,
   type EventPayloads,
   type LatestVersions,
+  type PerfBaseline,
   type ServerInfo,
   type ServerToClient,
   type ServerToViewer,
@@ -23,6 +28,7 @@ import {
 } from '@capybara-devtools/protocol';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { diagnoseRequest } from './diagnose.js';
+import { openInEditor } from './editor.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
 import { mapScriptPositions } from './source-maps.js';
@@ -176,6 +182,10 @@ const MAX_PERF_PINS = 300;
 const SINK_BATCH_MS = 20;
 /** Fetching scripts and their maps from the dev server; what is not in by then stays unmapped. */
 const LOCATE_TIMEOUT_MS = 5_000;
+/** For the dev server to answer a request to open a file. */
+const EDIT_TIMEOUT_MS = 5_000;
+/** Apps whose performance baseline is kept, the oldest forgotten first. */
+const MAX_BASELINES = 50;
 const MAX_HINTS = 10;
 /** Characters of events per part of a history sent in parts. */
 const HISTORY_PART_CHARS = 4 * 1024 * 1024;
@@ -214,6 +224,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const mayView = (req: http.IncomingMessage) => remoteUi || isLocalConnection(req.socket);
   /** Whether each viewer is on this machine, so others can be let go when remote UI is turned off. */
   const localViewers = new WeakMap<WebSocket, boolean>();
+  /** What each app measured when its baseline was taken, by `perfAppKey`; kept while the server runs. */
+  const baselines = new Map<string, PerfBaseline>();
   const hinted = new Set<string>();
   // Whoever tried probably sits at this computer too, and may not know about --remote-ui.
   const refused = (req: http.IncomingMessage) => {
@@ -313,6 +325,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     // Addresses are taken only from this computer, so other devices are told they can't give one.
     ...(flutterAttach && { flutter: { attach: viewer !== undefined && localViewers.get(viewer) === true } }),
     stop: options.onStop !== undefined && viewer !== undefined && localViewers.get(viewer) === true,
+    edit: viewer !== undefined && localViewers.get(viewer) === true,
     ...(options.log && viewer !== undefined && localViewers.get(viewer) === true && { log: options.log }),
   });
 
@@ -612,6 +625,50 @@ export function createServer(options: ServerOptions): CapybaraServer {
   };
 
   /**
+   * A baseline belongs to an app, not to a session: reloading the page starts a new session, and what it measures
+   * is compared with what the page measured before the change.
+   */
+  const setBaseline = (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'baseline' }>) => {
+    const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    const session = sessions.get(message.sessionId);
+    if (!session) return fail('This session is gone');
+    const app = perfAppKey(session.info);
+    if (message.clear === true) {
+      if (baselines.delete(app)) broadcast({ t: 'baseline', app, baseline: null });
+      return send(viewer, { t: 'result', id: message.id, ok: true });
+    }
+    const events = [...session.perf.pins.values(), ...session.perf.events].sort((a, b) => a.seq - b.seq);
+    const baseline = baselineOf(applySessionEvents(emptySessionModel(), events).perf, {
+      at: Date.now(),
+      session: session.info.id,
+      seq: events.at(-1)?.seq ?? 0,
+      url: session.info.url ?? '',
+    });
+    if (Object.keys(baseline.metrics).length === 0 && baseline.interactions.length === 0) return fail('Nothing is measured yet to take a baseline of');
+    baselines.delete(app);
+    baselines.set(app, baseline);
+    while (baselines.size > MAX_BASELINES) baselines.delete(baselines.keys().next().value!);
+    broadcast({ t: 'baseline', app, baseline });
+    send(viewer, { t: 'result', id: message.id, ok: true, result: baseline });
+  };
+
+  const edit = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'edit' }>) => {
+    const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    // It acts on this computer, as stopping the server does.
+    if (!localViewers.get(viewer)) return fail('Only the computer Capybara runs on can open files in its editor');
+    const session = sessions.get(message.sessionId);
+    if (!session) return fail('This session is gone');
+    const origin = localWebOrigin(session.info);
+    if (!origin) return fail('Only pages served from this computer can have their source files opened');
+    try {
+      await openInEditor(origin, message.file, message.line, message.column, AbortSignal.any([AbortSignal.timeout(EDIT_TIMEOUT_MS), closing.signal]));
+      send(viewer, { t: 'result', id: message.id, ok: true });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  /**
    * A busy session's history can pass what a client takes in one message (ws stops at 100 MiB) and even what one
    * string can hold, so viewers that ask get it in parts.
    */
@@ -646,7 +703,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const acceptViewer = (ws: WebSocket) => {
     watch(ws);
     viewers.add(ws);
-    send(ws, { t: 'init', server: serverInfo(ws), sessions: [...sessions.values()].map(meta) });
+    send(ws, { t: 'init', server: serverInfo(ws), sessions: [...sessions.values()].map(meta), ...(baselines.size > 0 && { baselines: Object.fromEntries(baselines) }) });
 
     ws.on('message', (raw) => {
       const message = parse<ViewerToServer>(raw);
@@ -669,6 +726,12 @@ export function createServer(options: ServerOptions): CapybaraServer {
           break;
         case 'locate':
           void locate(ws, message);
+          break;
+        case 'edit':
+          void edit(ws, message);
+          break;
+        case 'baseline':
+          setBaseline(ws, message);
           break;
         case 'clear': {
           const session = sessions.get(message.sessionId);

@@ -1,8 +1,13 @@
 import {
+  baselineInteraction,
+  baselineMetric,
   describeScript,
   looksMinified,
   overlapping,
   topComponents,
+  wholePage,
+  type CodePlace,
+  type PerfBaseline,
   type PerfFrameEntry,
   type PerfInteractionEntry,
   type PerfMetricEntry,
@@ -17,7 +22,7 @@ import {
   type SourcePosition,
 } from '@capybara-devtools/protocol';
 import type { Redactor } from './mcp-redact.js';
-import { count, duration, newest, searchMatcher, sessionHeader } from './mcp-text.js';
+import { clock, count, duration, newest, searchMatcher, sessionHeader } from './mcp-text.js';
 
 export const PERF_SECTIONS = ['summary', 'vitals', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples'] as const;
 export type PerfSection = (typeof PERF_SECTIONS)[number];
@@ -31,6 +36,8 @@ export interface PerfTextOptions {
   redact: Redactor;
   /** Maps script positions to source files; what it cannot map stays a URL. */
   locate?: (positions: ScriptPosition[]) => Promise<Array<SourcePosition | null>>;
+  /** What the app measured before a change, to say how each measurement changed since. */
+  baseline?: PerfBaseline;
 }
 
 const METRICS: PerfMetricName[] = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB'];
@@ -57,34 +64,50 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
 
   switch (section) {
     case 'summary': {
-      for (const navigation of slice.navigations.slice(-5)) lines.push('', ...navigationLines(navigation, redact));
+      const navigations = slice.navigations.slice(-5);
       const slowest = [...slice.interactions].sort((a, b) => b.duration - a.duration).slice(0, options.limit ?? 3);
-      const located = await locateScripts(slowest.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames), options);
+      const located = await locateAll(
+        slowest.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames),
+        [...slowest.map((entry) => entry.target), ...navigations.map((navigation) => navigation.metrics.LCP?.attribution)],
+        options,
+      );
+      for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
+      if (options.baseline) lines.push('', ...baselineLines(meta, slice, options.baseline, redact, production));
       if (slowest.length > 0) {
         lines.push('', `Slowest interactions (${count(slice.interactions.length, 'interaction')}, ${slice.interactions.filter((entry) => entry.duration >= 200).length} at 200 ms or more):`);
-        for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production));
+        for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
       }
       lines.push(...overviewLines(slice, redact, production));
       lines.push('', 'Pass section (vitals, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
       break;
     }
-    case 'vitals':
+    case 'vitals': {
       if (slice.navigations.length === 0) lines.push('No Web Vitals yet: they come as the page loads and is used.');
-      for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact));
+      const located = await locateAll(
+        [],
+        slice.navigations.map((navigation) => navigation.metrics.LCP?.attribution),
+        options,
+      );
+      for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
       break;
+    }
     case 'interactions': {
       const matched = slice.interactions.filter((entry) => !matcher || matcher.test(`${entry.type} ${targetText(entry.target, production)}`));
       const { shown, omitted } = page(matched, 20);
       const frames = shown.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames);
-      const located = await locateScripts(frames, options);
+      const located = await locateAll(
+        frames,
+        shown.map((entry) => entry.target),
+        options,
+      );
       lines.push(`${count(matched.length, 'interaction')} at 16 ms or more${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
-      for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact, production));
+      for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
       break;
     }
     case 'frames': {
       const matched = slice.frames.filter((frame) => !matcher || (frame.type === 'loaf' && frame.scripts.some((script) => matcher.test(`${script.invoker} ${script.url ?? ''} ${script.fn ?? ''}`))));
       const { shown, omitted } = page(matched, 20);
-      const located = await locateScripts(shown, options);
+      const located = await locateAll(shown, [], options);
       lines.push(`${count(matched.length, 'long frame')} (50 ms or more)${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
       for (const frame of shown) lines.push(...frameLines(frame, located, redact, '', production));
       break;
@@ -92,8 +115,13 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
     case 'shifts': {
       const { shown, omitted } = page(slice.shifts, 50);
       lines.push(`${count(slice.shifts.length, 'layout shift')}${omitted > 0 ? `; showing the newest ${shown.length}` : ''}. Shifts within 500 ms of input do not count toward CLS.`);
+      const located = await locateAll(
+        [],
+        shown.flatMap((shift) => shift.sources.map((source) => source.target)),
+        options,
+      );
       for (const shift of shown) {
-        const sources = shift.sources.map((source) => targetText(source.target, production)).filter(Boolean).join(', ');
+        const sources = shift.sources.map((source) => targetText(source.target, production, located)).filter(Boolean).join(', ');
         lines.push(`seq ${shift.seq}  ${at(shift.start)}  ${shift.value.toFixed(3)}${shift.hadRecentInput ? ' (after input, not counted)' : ''}  ${sources || 'unknown element'}`);
       }
       break;
@@ -195,25 +223,27 @@ function emptyText(meta: SessionMeta): string {
   return 'No performance data yet: it comes as the page loads and is used.';
 }
 
-function navigationLines(navigation: PerfNavigationView, redact: Redactor): string[] {
+function navigationLines(navigation: PerfNavigationView, redact: Redactor, located?: Located, production = false): string[] {
   const kind = navigation.type === 'soft-navigation' ? 'Route change' : navigation.type === 'back-forward-cache' ? 'Restored from the back/forward cache' : 'Page load';
   const head = [kind, navigation.url && redact.url(navigation.url), navigation.start !== undefined && navigation.start > 0 && `at ${at(navigation.start)}`];
   const lines = [`${head.filter(Boolean).join(' ')}:`];
   for (const name of METRICS) {
     const metric = navigation.metrics[name];
-    if (metric) lines.push(`  ${metricLine(metric)}`);
+    if (metric) lines.push(`  ${metricLine(metric, redact, located, production)}`);
   }
   if (lines.length === 1) lines.push('  No Web Vitals yet.');
   return lines;
 }
 
-export function metricLine(metric: PerfMetricEntry): string {
+function metricLine(metric: PerfMetricEntry, redact: Redactor, located?: Located, production = false): string {
   const value = metric.name === 'CLS' ? metric.value.toFixed(3) : duration(metric.value);
   const head = `${metric.name} ${value}  ${RATING[metric.rating] ?? metric.rating}`;
   switch (metric.name) {
     case 'LCP': {
       const a = metric.attribution;
-      return a ? `${head}  ${a.target ?? 'element not known'}${a.url ? ` (${a.url})` : ''} · first byte ${duration(a.ttfb)}, load delay ${duration(a.loadDelay)}, load ${duration(a.loadDuration)}, render delay ${duration(a.renderDelay)}` : head;
+      // A production build's component names are a minifier's.
+      const where = a ? [a.component && !(production && looksMinified(a.component)) && `in ${a.component}`, placeText(a.source, located)].filter(Boolean).join(', ') : '';
+      return a ? `${head}  ${a.target ?? 'element not known'}${where ? ` (${where})` : ''}${a.url ? ` (${redact.url(a.url)})` : ''} · first byte ${duration(a.ttfb)}, load delay ${duration(a.loadDelay)}, load ${duration(a.loadDuration)}, render delay ${duration(a.renderDelay)}` : head;
     }
     case 'INP': {
       const a = metric.attribution;
@@ -234,9 +264,18 @@ export function metricLine(metric: PerfMetricEntry): string {
   }
 }
 
-function interactionLines(slice: PerfSlice, interaction: PerfInteractionEntry, located: Located, redact: Redactor, production: boolean): string[] {
+function interactionLines(
+  slice: PerfSlice,
+  interaction: PerfInteractionEntry,
+  located: Located,
+  redact: Redactor,
+  production: boolean,
+  baseline?: PerfBaseline,
+  sessionId?: string,
+): string[] {
+  const before = baselineInteraction(baseline, interaction, sessionId);
   const lines = [
-    `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target, production) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}`,
+    `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target, production, located) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}${before ? `  (baseline ${duration(before.duration)}: ${changeText(interaction.duration, before.duration)})` : ''}`,
   ];
   const { frames, commits } = overlapping(slice, interaction.start, interaction.start + interaction.duration);
   const components = topComponents(commits, 5);
@@ -245,6 +284,45 @@ function interactionLines(slice: PerfSlice, interaction: PerfInteractionEntry, l
     lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
   }
   for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  ', production));
+  return lines;
+}
+
+/** How a time or score compares with the baseline's; changes within the noise of one measurement say so. */
+function changeText(now: number, before: number, score = false): string {
+  const change = now - before;
+  if (Math.abs(change) < (score ? 0.005 : 16) || Math.abs(change) < before * 0.1) return 'about the same';
+  const amount = before > (score ? 0.005 : 16) ? `${Math.round(Math.abs(change / before) * 100)}%` : score ? Math.abs(change).toFixed(3) : duration(Math.abs(change));
+  return score ? `${amount} ${change < 0 ? 'lower' : 'higher'}` : `${amount} ${change < 0 ? 'faster' : 'slower'}`;
+}
+
+/** What changed since the baseline: the page's Web Vitals, and each interaction done again since. */
+function baselineLines(meta: SessionMeta, slice: PerfSlice, baseline: PerfBaseline, redact: Redactor, production: boolean): string[] {
+  const lines = [`Against the baseline taken at ${clock(baseline.at)} on ${redact.url(baseline.url)}${baseline.build && baseline.build !== envOf(slice)?.build ? ` (a ${baseline.build} build then)` : ''}:`];
+  const page = wholePage(slice);
+  const waits = new Map<string, string[]>();
+  for (const name of METRICS) {
+    const now = page?.metrics[name]?.value;
+    const then = baselineMetric(slice, baseline, { id: meta.info.id, url: meta.info.url }, name);
+    const value = (n: number) => (name === 'CLS' ? n.toFixed(3) : duration(n));
+    if (!then) continue;
+    if ('wait' in then) waits.set(then.wait, [...(waits.get(then.wait) ?? []), `${name} (${value(baseline.metrics[name]!)} then)`]);
+    else if (now !== undefined) lines.push(`  ${name} ${value(then.value)} → ${value(now)} (${changeText(now, then.value, name === 'CLS')})`);
+  }
+  // What a comparison would not be fair for yet, with what has to happen first.
+  for (const [wait, names] of waits) lines.push(`  ${names.join(', ')}: to compare, ${wait}.`);
+  // The slowest of each interaction done again since.
+  const again = new Map<string, { entry: PerfInteractionEntry; before: number }>();
+  for (const entry of slice.interactions) {
+    const before = baselineInteraction(baseline, entry, meta.info.id);
+    if (!before) continue;
+    const known = again.get(before.key);
+    if (!known || entry.duration > known.entry.duration) again.set(before.key, { entry, before: before.duration });
+  }
+  const repeated = [...again.values()].sort((a, b) => Math.abs(b.entry.duration - b.before) - Math.abs(a.entry.duration - a.before)).slice(0, 10);
+  for (const { entry, before } of repeated) {
+    lines.push(`  ${entry.type} on ${targetText(entry.target, production)}: ${duration(before)} → ${duration(entry.duration)} (${changeText(entry.duration, before)})`);
+  }
+  if (repeated.length === 0 && baseline.interactions.length > 0) lines.push('  None of its interactions was done again since: have the same ones done to compare them.');
   return lines;
 }
 
@@ -303,10 +381,24 @@ function resourceLine(entry: PerfResourceEntry, redact: Redactor): string {
   return `${redact.url(entry.url)}  ${entry.type}  ${duration(entry.duration)}${size ? `  ${size}` : ''}${entry.renderBlocking ? '  render-blocking' : ''}${steps ? `  (${steps})` : ''}`;
 }
 
-function targetText(target: PerfTarget | undefined, production: boolean): string {
+/** `at src/App.tsx:12:3` for a place in the app's own files, once mapped; nothing for one that is not. */
+function placeText(place: CodePlace | undefined, located: Located | undefined): string | undefined {
+  const mapped = !place ? undefined : 'file' in place ? place : located?.get(placeKey(place));
+  // A chunk the page took for the app's own can turn out to hold a package.
+  return mapped && !/(?:^|[\\/])node_modules[\\/]/.test(mapped.file) ? `at ${mapped.file}:${mapped.line}:${mapped.column}` : undefined;
+}
+
+function targetText(target: PerfTarget | undefined, production: boolean, located?: Located): string {
   if (!target) return '';
   const named = (name: string | undefined) => (name && !(production && looksMinified(name)) ? name : undefined);
-  const extra = [target.text && `"${target.text}"`, named(target.component) && `in ${target.component}`, named(target.handler) && `handler ${target.handler}`].filter(Boolean).join(', ');
+  const extra = [
+    target.text && `"${target.text}"`,
+    named(target.component) && `in ${target.component}`,
+    named(target.handler) && `handler ${target.handler}`,
+    placeText(target.source, located),
+  ]
+    .filter(Boolean)
+    .join(', ');
   return `${target.selector}${extra ? ` (${extra})` : ''}`;
 }
 
@@ -329,8 +421,15 @@ function positionKey(script: { url?: string; char?: number }): string {
   return `${script.url} ${script.char}`;
 }
 
-/** Source files of the scripts in these frames, through the server's `locate`; none when it fails. */
-async function locateScripts(frames: PerfFrameEntry[], options: PerfTextOptions): Promise<Located> {
+function placeKey(place: { url: string; line: number; column: number }): string {
+  return `${place.url} ${place.line}:${place.column}`;
+}
+
+/**
+ * Source files of the scripts in these frames and of the places React knows for these elements, through the server's
+ * `locate`; none when it fails.
+ */
+async function locateAll(frames: PerfFrameEntry[], targets: Array<{ source?: CodePlace } | undefined>, options: PerfTextOptions): Promise<Located> {
   const located: Located = new Map();
   if (!options.locate) return located;
   const wanted = new Map<string, ScriptPosition>();
@@ -341,6 +440,11 @@ async function locateScripts(frames: PerfFrameEntry[], options: PerfTextOptions)
       if (!script.url || script.char === undefined || script.char < 0 || describeScript(script).kind !== 'app') continue;
       if (wanted.size < MAX_LOCATED) wanted.set(positionKey(script), { url: script.url, offset: script.char });
     }
+  }
+  const scripts = wanted.size;
+  for (const target of targets) {
+    const place = target?.source;
+    if (place && 'url' in place && wanted.size - scripts < MAX_LOCATED) wanted.set(placeKey(place), place);
   }
   if (wanted.size === 0) return located;
   try {

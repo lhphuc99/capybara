@@ -303,7 +303,9 @@ describe('capybara mcp', () => {
       'list_sessions',
     ];
     const writes = ['act_on_query', 'clear_session', 'clear_storage', 'remove_session', 'remove_storage', 'set_storage'];
-    expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes].sort());
+    // Keeps something in Capybara, and takes nothing away from the app or its records.
+    const keeps = ['set_performance_baseline'];
+    expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBe(reads.includes(tool.name));
       expect(tool.annotations?.destructiveHint ?? false).toBe(writes.includes(tool.name));
@@ -713,6 +715,44 @@ describe('capybara mcp', () => {
     expect(resources.text).toContain('http://localhost:1/src/main.tsx  script  30 ms');
     const timings = await call('get_performance', { session: 'perf-1', section: 'timings' });
     expect(timings.text).toContain('mark  app:boot');
+
+    // The fix loop: take a baseline, have the click done again after the change, read what changed.
+    const taken = await call('set_performance_baseline', { session: 'perf-1' });
+    expect(taken.text).toMatch(/^Took the performance baseline of Perf page \(session perf-1\): LCP 2\.90 s, INP 420 ms; 1 interaction, the slowest 420 ms\./);
+    const same = await call('get_performance', { session: 'perf-1' });
+    expect(same.text).toContain('Against the baseline taken at');
+    // Nothing to compare yet, and what has to happen for each.
+    expect(same.text).toContain('  LCP (2.90 s then): to compare, reload the page to measure it again.');
+    expect(same.text).toContain('  INP (420 ms then): to compare, reload the page, then do the interaction that was the slowest again (button#save).');
+    expect(same.text).toContain('None of its interactions was done again since');
+    socket.send(
+      JSON.stringify({
+        t: 'events',
+        events: [event(11, 'perf.interaction', { id: 12, type: 'click', target: { selector: 'button#save', text: 'Save', component: 'PerfLab', handler: 'onSave' }, start: 20_000, duration: 96, inputDelay: 2, processing: 60, presentation: 34 })],
+      }),
+    );
+    const after = await until(
+      () => call('get_performance', { session: 'perf-1', section: 'interactions' }),
+      (result) => result.text.includes('96 ms ='),
+    );
+    expect(after.text).toContain('96 ms = input delay 2 ms + processing 60 ms + presentation 34 ms  (baseline 420 ms: 77% faster)');
+    // The click the baseline was taken of is not compared with itself.
+    expect(after.text.match(/\(baseline /g)).toHaveLength(1);
+    expect((await call('get_performance', { session: 'perf-1' })).text).toContain('  click on button#save ("Save", in PerfLab, handler onSave): 420 ms → 96 ms (77% faster)');
+    // A reload is a new session of the same app: its Web Vitals compare with the baseline's.
+    const reloaded = await otherApp({ ...page, id: 'perf-3' }, [
+      event(1, 'perf.env', { source: 'sdk', build: 'development' }),
+      event(2, 'perf.navigation', { id: 1, type: 'reload', url: 'http://localhost:1/', start: 0 }),
+      event(3, 'perf.metric', { name: 'LCP', value: 1450, rating: 'good', id: 'r1', navigation: 1 }),
+    ]);
+    const fresh = await until(
+      () => call('get_performance', { session: 'perf-3' }),
+      (result) => result.text.includes('LCP 1.45 s'),
+    );
+    expect(fresh.text).toContain('  LCP 2.90 s → 1.45 s (50% faster)');
+    reloaded.terminate();
+    expect((await call('set_performance_baseline', { session: 'perf-1', clear: true })).text).toBe('Forgot the performance baseline of Perf page (session perf-1).');
+    expect((await call('get_performance', { session: 'perf-1' })).text).not.toContain('Against the baseline');
 
     const older = await otherApp({ ...page, id: 'perf-2', plugins: ['console', 'network'] }, [
       { seq: 1, ts: Date.now(), kind: 'log', payload: { level: 'log', source: 'console', args: ['hi'] } },

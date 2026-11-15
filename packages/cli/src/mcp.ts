@@ -631,6 +631,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           limit: args.limit,
           redact,
           locate: (positions) => connection.locate(meta.info.id, positions),
+          baseline: await connection.baselineOf(meta.info),
         });
       }),
   );

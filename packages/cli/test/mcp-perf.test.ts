@@ -51,6 +51,16 @@ describe('get_performance on a production build', () => {
     expect(text).toContain(`cp (minified name) 604 ms  DIV#root.onclick · ${BUNDLE}`);
   });
 
+  it('leaves a minifier\'s name out of what renders the LCP element', async () => {
+    const slice = readPerf([
+      event('perf.env', { source: 'sdk', build: 'production' }),
+      event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:4173/', start: 0 }),
+      event('perf.metric', { name: 'LCP', value: 448, rating: 'good', id: 'v1', navigation: 0, attribution: { target: 'main > img.hero', component: 'Ua', ttfb: 6, loadDelay: 376, loadDuration: 2, renderDelay: 64 } }),
+    ]);
+    const text = await performanceText(meta, slice, { section: 'vitals', redact: redactor(true) });
+    expect(text).toContain('LCP 448 ms  good  main > img.hero · first byte 6 ms');
+  });
+
   it('names the package and the original function where the build serves source maps', async () => {
     const text = await performanceText(meta, production(), { section: 'frames', redact: redactor(true), locate });
     expect(text).toContain(
@@ -58,5 +68,50 @@ describe('get_performance on a production build', () => {
     );
     expect(text).toContain('performWorkUntilDeadline 20 ms  MessagePort.onmessage · node_modules/scheduler/cjs/scheduler.production.js:121:10 (package scheduler: React rendering it had queued)');
     expect(text).toContain('(anonymous) 120 ms  TimerHandler:setTimeout · src/Performance.tsx:92:16');
+  });
+});
+
+describe('get_performance on a development build of React', () => {
+  const PLACE = { url: 'http://localhost:5173/src/components/language-switcher.tsx', line: 92, column: 24 };
+  const page: SessionMeta = { ...meta, info: { ...meta.info, id: 'dev', url: 'http://localhost:5173/' } };
+  const dev = () =>
+    readPerf([
+      event('perf.env', { source: 'sdk', build: 'development', react: { profiling: true } }),
+      event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:5173/', start: 0 }),
+      event('perf.interaction', { id: 1, type: 'click', target: { selector: 'header > button.group', text: 'Change language', component: 'LanguageSwitcher', source: PLACE }, start: 5_280, duration: 88, inputDelay: 4, processing: 49, presentation: 35 }),
+      event('perf.interaction', { id: 2, type: 'click', target: { selector: 'button#save', text: 'Save', component: 'Cart', handler: 'onSave', source: { file: '/Users/me/shop/src/Cart.tsx', line: 12, column: 7 } }, start: 9_000, duration: 48, inputDelay: 1, processing: 30, presentation: 17 }),
+      event('perf.shift', { start: 450, value: 0.02, hadRecentInput: false, sources: [{ target: { selector: 'section#hero > div', component: 'Hero', source: { ...PLACE, line: 13, column: 7 } } }] }),
+    ]);
+  const places = async (positions: ScriptPosition[]) => positions.map((position) => ('line' in position ? { file: 'src/components/language-switcher.tsx', line: position.line - 8, column: 7 } : null));
+
+  it('says where the app\'s code renders an element, mapped to its source file', async () => {
+    const text = await performanceText(page, dev(), { section: 'interactions', redact: redactor(true), locate: places });
+    expect(text).toContain('click on header > button.group ("Change language", in LanguageSwitcher, at src/components/language-switcher.tsx:84:7)  88 ms');
+    // React 18 knows the file itself.
+    expect(text).toContain('click on button#save ("Save", in Cart, handler onSave, at /Users/me/shop/src/Cart.tsx:12:7)  48 ms');
+    const shifts = await performanceText(page, dev(), { section: 'shifts', redact: redactor(true), locate: places });
+    expect(shifts).toContain('section#hero > div (in Hero, at src/components/language-switcher.tsx:5:7)');
+    // Without a server to map it, the element is still named.
+    expect(await performanceText(page, dev(), { section: 'interactions', redact: redactor(true) })).toContain('click on header > button.group ("Change language", in LanguageSwitcher)  88 ms');
+  });
+
+  it('says which component renders the element behind LCP, and hides credentials in its URL', async () => {
+    const slice = readPerf([
+      event('perf.env', { source: 'sdk', build: 'development' }),
+      event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:5173/', start: 0 }),
+      event('perf.metric', {
+        name: 'LCP',
+        value: 448,
+        rating: 'good',
+        id: 'v1',
+        navigation: 0,
+        attribution: { target: 'main > img.h-auto.w-full', component: 'HeroSection', source: { ...PLACE, line: 185, column: 25 }, url: 'http://localhost:5173/hero.png?token=abc123secret', ttfb: 6, loadDelay: 376, loadDuration: 2, renderDelay: 64 },
+      }),
+    ]);
+    for (const section of ['summary', 'vitals'] as const) {
+      const text = await performanceText(page, slice, { section, redact: redactor(true), locate: places });
+      expect(text).toContain('LCP 448 ms  good  main > img.h-auto.w-full (in HeroSection, at src/components/language-switcher.tsx:177:7) (http://localhost:5173/hero.png?token=[hidden])');
+      expect(text).not.toContain('abc123secret');
+    }
   });
 });

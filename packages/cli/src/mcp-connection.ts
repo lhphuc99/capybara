@@ -1,13 +1,16 @@
 import {
   COMMAND_TIMEOUT_MS,
   VIEWER_PATH,
+  perfAppKey,
   type CapybaraEvent,
   type CommandResult,
   type NetworkDiagnosis,
+  type PerfBaseline,
   type ScriptPosition,
   type ServerInfo,
   type SourcePosition,
   type ServerToViewer,
+  type SessionInfo,
   type SessionMeta,
   type StateCommands,
   type StorageCommands,
@@ -30,6 +33,8 @@ export class ViewerConnection {
   private opening: Promise<void> | null = null;
   private server: ServerInfo | undefined;
   private readonly sessions = new Map<string, SessionMeta>();
+  /** The performance baseline of each app that has one, by `perfAppKey`. */
+  private readonly baselines = new Map<string, PerfBaseline>();
   private readonly results = new Map<string, (result: CommandResult) => void>();
   private readonly histories = new Map<string, Array<{ resolve: (events: CapybaraEvent[]) => void; reject: (error: Error) => void }>>();
   /** Parts of histories that have more to come. */
@@ -84,6 +89,17 @@ export class ViewerConnection {
   /** Script positions of a web page mapped to its source files by the server, null where nothing maps. */
   locate(sessionId: string, positions: ScriptPosition[]): Promise<Array<SourcePosition | null>> {
     return this.request((id) => ({ t: 'locate', id, sessionId, positions }), TIMEOUT_MS);
+  }
+
+  /** What the app measured when its baseline was taken, if one was. */
+  async baselineOf(info: SessionInfo): Promise<PerfBaseline | undefined> {
+    await this.open();
+    return this.baselines.get(perfAppKey(info));
+  }
+
+  /** Keeps what the session measures now as its app's baseline and returns it, or forgets the one kept. */
+  takeBaseline(sessionId: string, clear = false): Promise<PerfBaseline | undefined> {
+    return this.request((id) => ({ t: 'baseline', id, sessionId, ...(clear && { clear: true as const }) }), TIMEOUT_MS);
   }
 
   /** Clears what the server recorded of the session, or only its state changes or performance entries, as the UI's Clear does. */
@@ -165,6 +181,8 @@ export class ViewerConnection {
           this.server = message.server;
           this.sessions.clear();
           for (const session of message.sessions) this.sessions.set(session.info.id, session);
+          this.baselines.clear();
+          for (const [app, baseline] of Object.entries(message.baselines ?? {})) this.baselines.set(app, baseline);
           resolve();
         } else {
           this.receive(message);
@@ -206,6 +224,10 @@ export class ViewerConnection {
     switch (message.t) {
       case 'server':
         this.server = message.server;
+        break;
+      case 'baseline':
+        if (message.baseline) this.baselines.set(message.app, message.baseline);
+        else this.baselines.delete(message.app);
         break;
       case 'session':
         this.sessions.set(message.session.info.id, message.session);
