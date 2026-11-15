@@ -125,7 +125,9 @@
                 <p>
                   LCP, INP, CLS, FCP and TTFB for each page load and route, each with what caused it: the image that painted last
                   and whether it waited on the server, the click behind INP, the element that moved. Next to them, the page's
-                  slowest interactions, longest frames, React renders and resources.
+                  slowest interactions, longest frames, React renders and resources. The Web Vitals are measured by Google's
+                  <code>web-vitals</code> library, the way Chrome measures them, and rated against Google's thresholds;
+                  interactions, frames and resources are the browser's own timings, and render times React's.
                 </p>
               </div>
               <figure class="window">

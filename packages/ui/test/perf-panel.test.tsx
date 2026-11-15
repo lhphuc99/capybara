@@ -81,6 +81,17 @@ describe('the Performance overview', () => {
     expect(text('.pf-explain')).toContain('2.6 s of it waiting for the server to start sending it');
   });
 
+  it('says whose measurements these are: under the overview, and where a Web Vital is explained', async () => {
+    await render();
+    expect(text('.pf-measured')).toBe(
+      'Web Vitals are measured in the page by Google’s web-vitals library, the way Chrome measures them, and rated against Google’s thresholds. Interactions, frames, layout shifts and resources are the browser’s own timings; render times are React’s.',
+    );
+    for (const card of [0, 1, 2]) {
+      await click(all('.pf-vitals .pf-card')[card]);
+      expect(text('.pf-explain-source')).toBe('Measured by Google’s web-vitals library, the way Chrome measures it.');
+    }
+  });
+
   it('fills its panels with the slowest of each list, and opens an entry in its own list', async () => {
     await render();
     const panel = (title: string) => all('.pf-panel').find((element) => element.querySelector('h4')?.textContent === title)!;

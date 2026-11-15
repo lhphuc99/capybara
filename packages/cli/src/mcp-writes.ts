@@ -208,7 +208,7 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         const slowest = baseline.interactions[0];
         return [
           `Took the performance baseline of ${sessionHeader(meta)}: ${vitals || 'no Web Vitals yet'}; ${count(baseline.interactions.length, 'interaction')}${slowest ? `, the slowest ${duration(slowest.duration)}` : ''}.`,
-          'After the change, have the same interactions done again (and the page reloaded for LCP, FCP, TTFB and CLS), then call get_performance: it says how each changed.',
+          'After the change, have the same interactions done again, then call get_performance: it says how each changed. The Web Vitals compare after the page was reloaded, since they count everything since it loaded.',
         ].join('\n');
       }),
   );

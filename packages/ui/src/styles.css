@@ -3154,6 +3154,10 @@ button.pf-prow:hover {
   grid-template-columns: minmax(0, 1fr) 62px 54px 62px;
 }
 
+.pf-measured {
+  margin: 0 12px 12px;
+}
+
 .pf-monitor {
   display: grid;
   grid-template-columns: 200px repeat(3, minmax(0, 1fr));

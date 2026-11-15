@@ -183,6 +183,11 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
         </Panel>
       </div>
       <Monitor ctx={ctx} />
+      {/* Whose numbers these are: they are worth what their source is. */}
+      <p className="pf-measured note">
+        Web Vitals are measured in the page by Google’s web-vitals library, the way Chrome measures them, and rated against Google’s thresholds.
+        Interactions, frames, layout shifts and resources are the browser’s own timings; render times are React’s.
+      </p>
     </div>
   );
 }

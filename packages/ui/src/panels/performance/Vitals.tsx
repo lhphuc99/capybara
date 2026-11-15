@@ -294,6 +294,8 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
         </>
       )}
       {text && <p>{text}</p>}
+      {/* Said where a number is looked into: it is worth what its source is. */}
+      <p className="note pf-explain-source">Measured by Google’s web-vitals library, the way Chrome measures it.</p>
       {then && (
         <p className="note pf-explain-then">
           The baseline measured {formatMetric(metric.name, ctx.baseline!.metrics[metric.name]!)}.{'wait' in then && ` To compare, ${then.wait}.`}
