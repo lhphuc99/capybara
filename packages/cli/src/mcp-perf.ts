@@ -190,6 +190,9 @@ function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
   }
   const missing = ['largest-contentful-paint', 'event', 'layout-shift', 'long-animation-frame'].filter((type) => env?.entryTypes && !env.entryTypes.includes(type));
   if (missing.length > 0) lines.push(`This browser does not report ${missing.join(', ')}, so those lists stay empty.`);
+  if (env?.background && !wholePage(slice)?.metrics.LCP) {
+    lines.push('The page loaded in the background, where browsers time no paint: it has no LCP and no FCP. Have it reloaded in a tab that is in view to measure them.');
+  }
   if (env?.react && !env.react.profiling) lines.push('React render times need a development build of React.');
   if (env?.build === 'production') {
     lines.push(

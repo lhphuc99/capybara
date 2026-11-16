@@ -265,6 +265,24 @@ describe('the Performance tab on a production build', () => {
   });
 });
 
+describe('the Performance tab for a page that loaded out of view', () => {
+  it('says that LCP and FCP are not measured, rather than waiting for them', async () => {
+    const loaded = (background: boolean) => [
+      event('perf.env', { source: 'sdk', build: 'development', entryTypes: ['event', 'largest-contentful-paint', 'layout-shift', 'paint', 'navigation'], ...(background && { background: true as const }) }),
+      event('perf.navigation', { id: 0, type: 'reload', url: 'http://localhost:5173/', start: 0 }),
+      event('perf.metric', { name: 'TTFB', value: 12, rating: 'good', id: 't', navigation: 0 }),
+    ];
+    await render(loaded(true), { id: 'hidden1' });
+    const cards = all('.pf-vitals .pf-card');
+    expect([cards[0]!.textContent, cards[3]!.textContent]).toEqual(['LCPmissing—the page loaded in the background', 'FCPmissing—the page loaded in the background']);
+    expect(cards[0]!.title).toBe('Largest Contentful Paint: the page loaded in the background: browsers time no paint for a page that is not in view. Reload it where you can see it');
+    // INP and CLS are measured all the same.
+    expect(cards[1]!.textContent).toBe('INPwaiting—after a click, tap or key press');
+    await render(loaded(false), { id: 'shown1' });
+    expect(all('.pf-vitals .pf-card')[0]!.textContent).toBe('LCPwaiting—once the largest element paints');
+  });
+});
+
 describe('the Performance tab for a page in Safari', () => {
   it('says what the browser does not report, rather than that nothing happened', async () => {
     await render(safariEvents(), { id: 'safari1' });

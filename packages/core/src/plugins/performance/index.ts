@@ -23,6 +23,8 @@ export interface PerformancePlatform {
   highlight?: (selector: string) => boolean;
   entryTypes?: () => string[];
   timeOrigin?: () => number | undefined;
+  /** Whether the page is out of view now, as the measuring starts. */
+  background?: () => boolean;
 }
 
 /** React commits sent per batch, the slowest; the rest are counted as skipped. */
@@ -84,6 +86,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
       announce({
         ...(platform.timeOrigin?.() !== undefined && { timeOrigin: platform.timeOrigin?.() }),
         ...(platform.entryTypes && { entryTypes: platform.entryTypes() }),
+        ...(platform.background?.() && { background: true as const }),
       });
 
       if (platform.observe) {

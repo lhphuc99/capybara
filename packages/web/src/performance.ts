@@ -10,6 +10,8 @@ export function webPerformance(production: boolean, ignore: RegExp[]): Performan
     build: production ? 'production' : 'development',
     timeOrigin: () => (typeof performance.timeOrigin === 'number' ? performance.timeOrigin : undefined),
     entryTypes: () => [...(PerformanceObserver.supportedEntryTypes ?? [])],
+    // A tab opened or reloaded behind another, or a window fully covered: web-vitals then reports no LCP and no FCP.
+    background: () => document.visibilityState === 'hidden' && !(document as Document & { prerendering?: boolean }).prerendering,
     observe: (emit, isConnected, options) =>
       observePerformance(emit, isConnected, {
         threshold: options.threshold,

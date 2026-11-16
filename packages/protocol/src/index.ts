@@ -411,6 +411,8 @@ export interface PerfEnvPayload {
   react?: { version?: string; profiling: boolean };
   /** Why part of the measuring stopped, e.g. React internals it could not read. */
   notes?: string[];
+  /** The page was not in view when it began loading: browsers time no paint for it, so it has no LCP and no FCP. */
+  background?: true;
   /** CPU and network conditions Capybara applied through the DevTools protocol, and since when (epoch ms). */
   conditions?: { cpu?: number; network?: string; cacheDisabled?: boolean; since: number };
 }

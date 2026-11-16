@@ -136,6 +136,15 @@ describe('performancePlugin', () => {
     return { events, of, plugin, teardown };
   }
 
+  it('says when the page was out of view as the measuring started', () => {
+    const hidden = harness({ build: 'development', background: () => true }, { renders: false });
+    expect(hidden.of('perf.env')).toEqual([{ source: 'sdk', build: 'development', background: true }]);
+    hidden.teardown();
+    const shown = harness({ build: 'development', background: () => false }, { renders: false });
+    expect(shown.of('perf.env')).toEqual([{ source: 'sdk', build: 'development' }]);
+    shown.teardown();
+  });
+
   it('says what it measures, starts the platform\'s observer, and answers status and highlight', () => {
     const observe = vi.fn(() => () => {});
     const highlight = vi.fn((selector: string) => selector === 'button#save');

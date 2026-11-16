@@ -28,11 +28,15 @@ import { OpenSourceButton, PlaceLink } from './Source';
 const against = (ctx: PerfContext, name: PerfMetricName) =>
   ctx.baseline && ctx.wholePage ? baselineMetric(ctx.slice, ctx.baseline, { id: ctx.sessionId, url: ctx.pageUrl }, name) : undefined;
 
-/** Why a metric has no value yet, short for the card's pill and longer for its line. */
-function missing(ctx: PerfContext, name: PerfMetricName): { pill: string; text: string } {
+/** Why a metric has no value yet, short for the card's pill and longer for its line; `more` is for the tooltip. */
+function missing(ctx: PerfContext, name: PerfMetricName): { pill: string; text: string; more?: string } {
   const entryType = { LCP: 'largest-contentful-paint', INP: 'event', CLS: 'layout-shift', FCP: 'paint', TTFB: 'navigation' }[name];
   if (!supports(ctx, entryType)) return { pill: 'missing', text: 'not in this browser' };
   const soft = ctx.navigation?.type === 'soft-navigation';
+  // "Waiting" would never end: a page that loads out of view is not timed painting.
+  if ((name === 'LCP' || name === 'FCP') && ctx.env?.background && !soft) {
+    return { pill: 'missing', text: 'the page loaded in the background', more: ': browsers time no paint for a page that is not in view. Reload it where you can see it' };
+  }
   switch (name) {
     case 'LCP':
       return { pill: 'waiting', text: 'once the largest element paints' };
@@ -56,7 +60,7 @@ export function Vitals({ ctx, selected, onSelect }: { ctx: PerfContext; selected
         if (!metric) {
           const why = missing(ctx, name);
           return (
-            <div key={name} className="pf-card" title={`${METRIC_NAMES[name]}: ${why.text}`}>
+            <div key={name} className="pf-card" title={`${METRIC_NAMES[name]}: ${why.text}${why.more ?? ''}`}>
               <span className="pf-card-head">
                 <span className="pf-card-name">{name}</span>
                 <span className="state-pill muted">{why.pill}</span>

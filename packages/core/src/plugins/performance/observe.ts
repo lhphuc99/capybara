@@ -275,15 +275,20 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     if (typeof stack !== 'string') return undefined;
     let place: CodePlace | undefined;
     let last: string | undefined;
+    let top = true;
     for (const line of stack.split('\n').slice(0, 14)) {
       // Chrome: `at name (url:1:2)` or `at url:1:2`. Safari and Firefox: `name@url:1:2`.
       const frame = /^\s*at (?:(.*?) \()?(\S+?):(\d+):(\d+)\)?$/.exec(line) ?? /^(.*?)@(\S+?):(\d+):(\d+)$/.exec(line);
       if (!frame) continue;
       const name = frame[1] ?? '';
-      // React calls a component's render from this frame: the one before it is the component, and with no frame
-      // before it React made the element itself.
+      // React calls a component's render from this frame: the one before it is the component. With no frame
+      // before it React made the element itself, or the component returned it in a tail call, whose frame Safari
+      // drops: then nothing says where it was written.
       if (/react[_-]stack[_-]bottom[_-]frame/.test(name)) return place && { place, by: last };
-      if (!place && JSX_RUNTIME.test(name)) continue;
+      // The top frame is the JSX function that made the record. Chrome names it; Safari gives it no name.
+      const runtime = !place && (JSX_RUNTIME.test(name) || (top && name === '' && PACKAGE_URL.test(frame[2]!)));
+      top = false;
+      if (runtime) continue;
       place ??= { url: cutUrl(frame[2]!), line: Number(frame[3]), column: Number(frame[4]) };
       last = frameName(name);
     }

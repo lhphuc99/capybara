@@ -95,6 +95,21 @@ describe('get_performance on a development build of React', () => {
     expect(await performanceText(page, dev(), { section: 'interactions', redact: redactor(true) })).toContain('click on header > button.group ("Change language", in LanguageSwitcher)  88 ms');
   });
 
+  it('says why a page that loaded in the background has no LCP and no FCP', async () => {
+    const loaded = (background: boolean, painted: boolean) =>
+      readPerf([
+        event('perf.env', { source: 'sdk', build: 'development', ...(background && { background: true as const }) }),
+        event('perf.navigation', { id: 0, type: 'reload', url: 'http://localhost:5173/', start: 0 }),
+        event('perf.metric', { name: 'TTFB', value: 12, rating: 'good', id: 't', navigation: 0 }),
+        ...(painted ? [event('perf.metric', { name: 'LCP', value: 448, rating: 'good', id: 'l', navigation: 0 })] : []),
+      ]);
+    const said = 'The page loaded in the background, where browsers time no paint: it has no LCP and no FCP. Have it reloaded in a tab that is in view to measure them.';
+    expect(await performanceText(page, loaded(true, false), { section: 'summary', redact: redactor(true) })).toContain(said);
+    // A page in view that has not painted yet is only waiting; one that did paint needs no excuse.
+    expect(await performanceText(page, loaded(false, false), { section: 'summary', redact: redactor(true) })).not.toContain('in the background');
+    expect(await performanceText(page, loaded(true, true), { section: 'summary', redact: redactor(true) })).not.toContain('in the background');
+  });
+
   it('says which component renders the element behind LCP, and hides credentials in its URL', async () => {
     const slice = readPerf([
       event('perf.env', { source: 'sdk', build: 'development' }),

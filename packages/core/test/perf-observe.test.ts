@@ -455,18 +455,37 @@ describe('observePerformance', () => {
       const run = start();
       const save = button('save', 'Save');
       const cancel = button('cancel', 'Cancel');
-      const safari = { stack: [`jsxDEV@${at('/node_modules/.vite/deps/react_jsx-dev-runtime.js:247:22')}`, `Checkout@${at('/src/Checkout.tsx:110:9')}`, `react_stack_bottom_frame@${at('/node_modules/.vite/deps/react-dom_client.js:1:1')}`].join('\n') };
+      // As Safari 27 gives them: no name for React's JSX function, which is the top frame, and no header line.
+      const safariStack = (...frames: string[]) => ({
+        stack: [`@${at('/node_modules/.vite/deps/react_jsx-dev-runtime.js:192:88')}`, ...frames, `react_stack_bottom_frame@${at('/node_modules/.vite/deps/react-dom_client.js:12865:21')}`, `renderWithHooks@${at('/node_modules/.vite/deps/react-dom_client.js:4218:37')}`].join('\n'),
+      });
       const checkout = { tag: 0, type: function Checkout() {}, memoizedProps: {}, return: null, _debugOwner: null };
-      Object.assign(save, { __reactFiber$x1: { tag: 5, type: 'button', memoizedProps: { onClick: function onSave() {} }, return: checkout, _debugOwner: checkout, _debugStack: safari } });
+      Object.assign(save, { __reactFiber$x1: { tag: 5, type: 'button', memoizedProps: { onClick: function onSave() {} }, return: checkout, _debugOwner: checkout, _debugStack: safariStack(`Checkout@${at('/src/Checkout.tsx:152:29')}`) } });
       Object.assign(cancel, {
         __reactFiber$x1: { tag: 5, type: 'button', memoizedProps: { onClick: function onCancel() {} }, return: checkout, _debugOwner: checkout, _debugSource: { fileName: '/Users/me/app/src/Checkout.tsx', lineNumber: 118, columnNumber: 7 } },
       });
       FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, save), event('click', 2, 110, 48, 112, 140, cancel));
       run.flush();
       expect(run.of('perf.interaction').map((entry) => entry.target)).toEqual([
-        { selector: 'button#save', text: 'Save', component: 'Checkout', handler: 'onSave', source: { url: at('/src/Checkout.tsx'), line: 110, column: 9 } },
+        { selector: 'button#save', text: 'Save', component: 'Checkout', handler: 'onSave', source: { url: at('/src/Checkout.tsx'), line: 152, column: 29 } },
         { selector: 'button#cancel', text: 'Cancel', component: 'Checkout', handler: 'onCancel', source: { file: '/Users/me/app/src/Checkout.tsx', line: 118, column: 7 } },
       ]);
+    });
+
+    it('gives no place to an element a component returned in a tail call, whose frame Safari drops', () => {
+      const run = start();
+      const close = button('close', 'Close');
+      const safariStack = (...frames: string[]) => ({
+        stack: [`@${at('/node_modules/.vite/deps/react_jsx-dev-runtime.js:192:88')}`, ...frames, `react_stack_bottom_frame@${at('/node_modules/.vite/deps/react-dom_client.js:12865:21')}`].join('\n'),
+      });
+      // function CloseButton() { return <button onClick={onClose}>Close</button>; } used by Dialog.
+      const dialog = { tag: 0, type: function Dialog() {}, memoizedProps: {}, return: null, _debugOwner: null };
+      const closeButton = { tag: 0, type: function CloseButton() {}, memoizedProps: {}, return: dialog, _debugOwner: dialog, _debugStack: safariStack(`Dialog@${at('/src/Dialog.tsx:40:31')}`) };
+      Object.assign(close, { __reactFiber$x1: { tag: 5, type: 'button', memoizedProps: { onClick: function onClose() {} }, return: closeButton, _debugOwner: closeButton, _debugStack: safariStack() } });
+      FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, close));
+      run.flush();
+      // The names are still the app's; the runtime's own frame is not taken for where it was written.
+      expect(run.of('perf.interaction')[0].target).toEqual({ selector: 'button#close', text: 'Close', component: 'CloseButton', handler: 'onClose' });
     });
   });
 
