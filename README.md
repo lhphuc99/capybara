@@ -151,6 +151,25 @@ On older versions, call it at the top of a client component rendered from the ro
 - Cookie writes refresh the Storage tab automatically where the Cookie Store API exists (such as Chrome); elsewhere use Refresh.
 - `react-native-mmkv` on the web keeps values as text in localStorage under `<id>\<key>`, so they appear in **Local Storage** with their exact values. Edits made there are read by MMKV, but listeners from `addOnValueChangedListener` (and hooks built on them) are not notified. Instances that fall back to memory because localStorage is blocked are not visible.
 
+#### A page on a phone, or inside an app's WebView
+
+A page in a phone's browser, or in the WebView of a mobile app, is a web page like any other: with `init()` in it, Capybara records its logs, requests, state and [performance](#why-a-page-is-slow-web), measured on the phone itself, which is slower than your computer. The SDK looks for Capybara at the host the page was loaded from, so open the page from this computer's dev server and there is nothing to configure:
+
+| Where the page runs | Open it at |
+|---|---|
+| Android emulator | `http://10.0.2.2:5173` |
+| iOS simulator | `http://localhost:5173` |
+| Android phone on USB | `http://localhost:5173`, after `adb reverse tcp:5173 tcp:5173` for the dev server (Capybara forwards its own port itself) |
+| Any phone on the same Wi-Fi | `http://<this computer's address>:5173` |
+
+- The dev server has to listen where the device looks for it. Vite listens on `localhost` alone, which on some computers is IPv6 only, while an emulator's `10.0.2.2` is this computer's `127.0.0.1`: start it with `vite --host 127.0.0.1` for emulators, and with `vite --host` (`next dev -H 0.0.0.0`) for phones on Wi-Fi.
+- A page that is not served from this computer (bundled into the app, or on a staging server) needs `init({ host: "<this computer's address>" })`, and `allowProduction: true` when it is a production build. A page served over `https` is held to the browser's mixed-content rule, which blocks a plain connection to another computer: serve it over `http` while you measure, or reach Capybara at `localhost`.
+- The app has to let its WebView use plain `http` to that address: `android:usesCleartextTraffic="true"` or a network security config on Android, an App Transport Security exception such as `NSAllowsLocalNetworking` on iOS. Development builds usually have it.
+- Android's WebView and Chrome report everything, long frames from version 123. On iOS every browser and every WebView runs Safari's engine: no layout shifts and no long frames.
+- Source files and **Open in editor** work as they do for a page on this computer, also when an emulator loaded the page from `10.0.2.2`.
+- The app menu says where such a page runs: *Android WebView 155*, *Chrome 113 on Android*, *Safari 27 on iPhone*.
+- A page without the SDK, such as someone else's site shown in a WebView, is not recorded.
+
 ### State (Redux, Zustand, TanStack Query, SWR, React Context)
 
 With the web or React Native SDK, the **State** tab shows the app's stores, grouped by library. Redux, Zustand, XState, MobX and React Context have a timeline of changes with their diffs, and the current state as a tree; Redux stores, zustand's `devtools()` stores and MobX stores also name the action behind each change, and XState actors the event behind each transition. TanStack Query and SWR list their entries by status with each one's data, and buttons to refetch, invalidate, reset, cancel or remove a query, or to revalidate, clear or reset an SWR key. Apart from those buttons the tab only reads: no dispatching, editing or time travel yet. Update the CLI or the desktop app together with the SDK; an older one keeps state events in the same history as logs, which can push logs out.
