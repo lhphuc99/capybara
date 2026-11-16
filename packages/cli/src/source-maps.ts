@@ -114,13 +114,21 @@ async function loadMap(url: string, origin: string, signal: AbortSignal): Promis
   const reference = [...script.text.matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] ?? script.header;
   if (!reference) return undefined;
   const lines = lineStarts(script.text);
-  if (reference.startsWith('data:')) return { map: new AnyMap(decodeDataUrl(reference), url), lines };
+  if (reference.startsWith('data:')) return { map: new AnyMap(decodeDataUrl(reference), resolvable(url)), lines };
   const mapUrl = new URL(reference, url);
   // A map elsewhere would be a request Capybara makes for the page; it stays on the page's dev server.
   if (mapUrl.origin !== origin) return undefined;
   const map = await fetchText(mapUrl.href, signal);
-  return map === undefined ? undefined : { map: new AnyMap(map.text, mapUrl.href), lines };
+  return map === undefined ? undefined : { map: new AnyMap(map.text, resolvable(mapUrl.href)), lines };
 }
+
+/**
+ * trace-mapping resolves a map's sources against the map's URL, and its resolver does not read an IPv6 host: with
+ * `http://[::1]:5173/src/App.tsx` a source came out as `http://[/App.tsx`. The host is swapped for a name it reads;
+ * `displayPath` strips the same.
+ */
+const IPV6_HOST = /^([a-z][a-z\d+.-]*:\/\/)\[[^\]]*\]/i;
+const resolvable = (url: string) => url.replace(IPV6_HOST, '$1ipv6.invalid');
 
 async function fetchText(url: string, signal: AbortSignal): Promise<{ text: string; header?: string } | undefined> {
   const response = await fetch(url, { signal, redirect: 'error' });
@@ -140,7 +148,8 @@ function decodeDataUrl(url: string): string {
 
 /** A source as people read it: `src/App.tsx` on the dev server, a file path, or the project path of a bundler URL. */
 function displayPath(source: string, origin: string): string {
-  if (source.startsWith(`${origin}/`)) return source.slice(origin.length + 1).replace(/[?#].*$/, '');
+  const base = resolvable(origin);
+  if (source.startsWith(`${base}/`)) return source.slice(base.length + 1).replace(/[?#].*$/, '');
   if (source.startsWith('file://')) {
     try {
       return decodeURIComponent(new URL(source).pathname);

@@ -181,7 +181,7 @@ function segment(...fields: number[]): string {
 }
 
 /** A dev server with a Vite-style module (inline map) and a Next.js-style chunk (sectioned map in a file). */
-async function fakeDevServer() {
+async function fakeDevServer(host = '127.0.0.1') {
   const requested: string[] = [];
   const appMap = { version: 3, sources: ['App.tsx'], names: [], mappings: `;;${segment(4, 0, 48, 42)}` };
   const pageMap = {
@@ -200,9 +200,12 @@ async function fakeDevServer() {
     if (file === undefined) return void res.writeHead(404).end();
     res.writeHead(200, { 'content-type': req.url?.endsWith('.map') ? 'application/json' : 'text/javascript' }).end(file);
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, host, resolve);
+  });
   cleanups.push(() => new Promise((resolve) => server.close(resolve)));
-  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requested };
+  return { origin: `http://${host.includes(':') ? `[${host}]` : host}:${(server.address() as AddressInfo).port}`, requested };
 }
 
 describe('web stacks through the source maps of the dev server', () => {
@@ -315,6 +318,19 @@ describe('script positions of long frames', () => {
     ]);
     // The module and the chunk once each, though App.tsx was asked for twice.
     expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
+  });
+
+  it('maps the scripts of a page opened by an IPv6 address', async ({ skip }) => {
+    // A computer without IPv6 has no ::1 to listen on.
+    const dev = await fakeDevServer('::1').catch(() => undefined);
+    if (!dev) return skip();
+    expect(dev.origin).toMatch(/^http:\/\/\[::1\]:\d+$/);
+    const mapped = await mapScriptPositions([{ url: `${dev.origin}/src/App.tsx`, offset: RUN }], dev.origin, AbortSignal.timeout(5_000));
+    // The resolver of source maps does not read such a host: the file came out as `http://[/App.tsx`.
+    expect(mapped).toEqual([{ file: 'src/App.tsx', line: 49, column: 43 }]);
+    const event = logOf(1, 'Payment failed', error(`Error: Card declined\n    at run (${dev.origin}/src/App.tsx:3:5)`));
+    await symbolicateEvents([event], { webOrigin: dev.origin });
+    expect((event.payload as { args: Array<{ stack?: string }> }).args[1]!.stack).toBe('Error: Card declined\n    at run (src/App.tsx:49:43)');
   });
 
   it('answers a viewer\'s locate for a page on this computer, and refuses other sessions', async () => {
