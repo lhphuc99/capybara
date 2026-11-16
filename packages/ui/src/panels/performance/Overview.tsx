@@ -100,7 +100,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
           rows={frames.length}
           note={count(lists.frames.length, 'over 50 ms')}
           onAll={open('frames')}
-          empty={supports(ctx, 'long-animation-frame') ? 'No frame has taken over 50 ms.' : 'This browser does not report long frames; Chrome and Edge do.'}
+          empty={supports(ctx, 'long-animation-frame') ? 'No frame has taken over 50 ms.' : 'This browser does not report long frames; Chrome and Edge do, from version 123.'}
         >
           {frames.map((frame) => (
             <button key={frameKey(frame)} type="button" className="pf-prow pf-p-fr" onClick={open('frames', frameKey(frame))}>

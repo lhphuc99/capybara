@@ -288,7 +288,7 @@ describe('the Performance tab for a page in Safari', () => {
     await render(safariEvents(), { id: 'safari1' });
     expect(all('.pf-vitals .pf-card')[2]!.textContent).toBe('CLSmissing—not in this browser');
     const panel = (title: string) => all('.pf-panel').find((element) => element.querySelector('h4')?.textContent === title)!;
-    expect(panel('Longest frames').querySelector('.pf-panel-empty')?.textContent).toBe('This browser does not report long frames; Chrome and Edge do.');
+    expect(panel('Longest frames').querySelector('.pf-panel-empty')?.textContent).toBe('This browser does not report long frames; Chrome and Edge do, from version 123.');
     expect(panel('Layout shifts').querySelector('.pf-panel-empty')?.textContent).toBe('This browser does not report layout shifts; Chrome and Edge do.');
     await view('Frames');
     expect(text('.pf-list .empty')).toContain('This browser does not report long animation frames');

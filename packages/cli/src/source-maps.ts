@@ -108,8 +108,20 @@ function mapOf(url: string, origin: string, signal: AbortSignal): Promise<Loaded
   return map;
 }
 
+/** Android emulators (and Genymotion) reach this computer's loopback at these addresses. */
+export const EMULATOR_HOSTS = ['10.0.2.2', '10.0.3.2'];
+const EMULATOR_URL = new RegExp(`^(https?://)(?:${EMULATOR_HOSTS.map((host) => host.replace(/\./g, '\\.')).join('|')})(?=[:/]|$)`);
+
+/**
+ * Where this computer finds the dev server of a page. A page in an Android emulator (a WebView, Chrome) is loaded
+ * from an alias of this computer's loopback, which leads nowhere from here.
+ */
+export function reachable(url: string): string {
+  return url.replace(EMULATOR_URL, '$1127.0.0.1');
+}
+
 async function loadMap(url: string, origin: string, signal: AbortSignal): Promise<Loaded | undefined> {
-  const script = await fetchText(url, signal);
+  const script = await fetchText(reachable(url), signal);
   if (script === undefined) return undefined;
   const reference = [...script.text.matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] ?? script.header;
   if (!reference) return undefined;
@@ -118,7 +130,7 @@ async function loadMap(url: string, origin: string, signal: AbortSignal): Promis
   const mapUrl = new URL(reference, url);
   // A map elsewhere would be a request Capybara makes for the page; it stays on the page's dev server.
   if (mapUrl.origin !== origin) return undefined;
-  const map = await fetchText(mapUrl.href, signal);
+  const map = await fetchText(reachable(mapUrl.href), signal);
   return map === undefined ? undefined : { map: new AnyMap(map.text, resolvable(mapUrl.href)), lines };
 }
 

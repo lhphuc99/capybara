@@ -1,7 +1,7 @@
 import { hostname, networkInterfaces } from 'node:os';
 import { isSpecial, type CapybaraEvent, type SerializedValue, type SessionInfo, type SpecialValue } from '@capybara-devtools/protocol';
 import { isLoopbackAddress } from './security.js';
-import { mapWebStacks } from './source-maps.js';
+import { EMULATOR_HOSTS, mapWebStacks } from './source-maps.js';
 import { formatFrame, parseFrame, type Frame } from './stack-frames.js';
 
 type ErrorValue = Extract<SpecialValue, { $t: 'error' }> & { stack: string };
@@ -18,9 +18,6 @@ interface MappedFrame {
 
 /** React Native's source URLs are jsc-safe: the query comes after `//&` instead of `?`. */
 const BUNDLE = /\.bundle(?:$|[?#]|\/\/&)/;
-/** Android emulators (and Genymotion) reach the host's loopback at these addresses. */
-const EMULATOR_HOSTS = ['10.0.2.2', '10.0.3.2'];
-
 /** The origin of a web app's dev server on this machine, whose scripts come with source maps. */
 export function localWebOrigin(info: SessionInfo): string | undefined {
   if (info.platform !== 'web' || typeof info.url !== 'string') return undefined;

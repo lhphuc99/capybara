@@ -108,7 +108,7 @@ export function FramesView({
               ? 'Change the filter to see the others.'
               : supports(ctx, 'long-animation-frame')
                 ? 'Frames that take longer than 50 ms, and keep the page from responding, show up here.'
-                : 'This browser does not report long animation frames; Chrome and Edge do.'}
+                : 'This browser does not report long animation frames; Chrome and Edge do, from version 123.'}
           </p>
         </EmptyMessage>
       }

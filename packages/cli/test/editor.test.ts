@@ -49,6 +49,13 @@ describe('opening a source file in the editor', () => {
     expect(next.requested).toEqual(['/__nextjs_launch-editor?file=app%2Fpage.tsx&line1=3&column1=1']);
   });
 
+  it('asks the dev server on this computer for a page an Android emulator loaded from 10.0.2.2', async () => {
+    const vite = await devServer('vite');
+    const port = new URL(vite.origin).port;
+    await openInEditor(`http://10.0.2.2:${port}`, 'src/App.tsx', 12, 7, signal());
+    expect(vite.requested.at(-1)).toBe('/__open-in-editor?file=src%2FApp.tsx%3A12%3A7');
+  });
+
   it('says when the dev server did not find the file, or opens no files', async () => {
     const next = await devServer('next');
     await expect(openInEditor(next.origin, 'app/gone.tsx', 1, 1, signal())).rejects.toThrow('The dev server did not find app/gone.tsx');

@@ -1,10 +1,14 @@
+import { reachable } from './source-maps.js';
+
 /**
  * Has a page's dev server open a source file in the editor. The dev server knows the project folder and which
  * editor is running; Capybara knows neither. A file is as the dev server's source maps name it: relative to the
  * project (`src/App.tsx`), or a path on this computer.
  */
-export async function openInEditor(origin: string, file: unknown, line: unknown, column: unknown, signal: AbortSignal): Promise<void> {
+export async function openInEditor(page: string, file: unknown, line: unknown, column: unknown, signal: AbortSignal): Promise<void> {
   if (typeof file !== 'string' || file.length === 0 || file.length > 1024 || /[\0\r\n]/.test(file)) throw new Error('No file given');
+  // A page in an Android emulator has an origin this computer cannot ask.
+  const origin = reachable(page);
   const at = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 1);
   const row = at(line);
   const col = at(column);

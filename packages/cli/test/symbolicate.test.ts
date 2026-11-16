@@ -320,6 +320,25 @@ describe('script positions of long frames', () => {
     expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
   });
 
+  it('maps the scripts of a page in an Android emulator, which loads them from 10.0.2.2', async () => {
+    const dev = await fakeDevServer();
+    // The page's origin as the WebView or Chrome in the emulator has it; this computer reaches the same server on its loopback.
+    const origin = `http://10.0.2.2:${new URL(dev.origin).port}`;
+    const mapped = await mapScriptPositions(
+      [
+        { url: `${origin}/src/App.tsx`, offset: RUN },
+        { url: `${origin}/_next/static/chunks/page.js`, line: 2, column: 11 },
+      ],
+      origin,
+      AbortSignal.timeout(5_000),
+    );
+    expect(mapped).toEqual([
+      { file: 'src/App.tsx', line: 49, column: 43 },
+      { file: '/Users/dev/shop/app/page.tsx', line: 31, column: 71, name: 'onClick' },
+    ]);
+    expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
+  });
+
   it('maps the scripts of a page opened by an IPv6 address', async ({ skip }) => {
     // A computer without IPv6 has no ::1 to listen on.
     const dev = await fakeDevServer('::1').catch(() => undefined);
