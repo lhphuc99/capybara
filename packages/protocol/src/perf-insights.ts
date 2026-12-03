@@ -10,6 +10,7 @@ import type {
   PerfSlice,
 } from './perf-model.js';
 import { describeScript, inNavigation, inpInteraction, METRIC_THRESHOLDS } from './perf-model.js';
+import { resourceGroup } from './perf-timeline.js';
 
 // What to fix, worked out from what the page measured: rules that the UI and `capybara mcp` both read. Each names
 // the element, file or code it is about and the time it costs now; none estimates a score.
@@ -658,8 +659,12 @@ const NETWORK_RULES: Rule[] = [
     find({ resources, pageOrigin, production }) {
       const list = resources.filter((entry) => {
         if (entry.dev || !entry.size || !entry.transfer || entry.transfer < entry.size) return false;
-        if (!production && originOf(entry.url) === pageOrigin) return false;
-        return TEXT.test(entry.url) || entry.type === 'script' || entry.type === 'css';
+        const host = hostOf(entry.url);
+        if (!host || LOCAL.test(host) || (!production && originOf(entry.url) === pageOrigin)) return false;
+        // By the file, not by what loaded it: CSS loads fonts and images too, which come compressed already.
+        const group = resourceGroup(entry);
+        if (group === 'font' || group === 'image') return false;
+        return TEXT.test(entry.url) || group === 'script' || group === 'style';
       });
       // How much smaller gzip makes each kind of text, as Lighthouse estimates it.
       const saving = (entry: PerfResourceEntry) => entry.size! * (/\.css(?:[?#]|$)/i.test(entry.url) || entry.type === 'css' ? 0.8 : /\.m?js(?:[?#]|$)/i.test(entry.url) || entry.type === 'script' ? 0.67 : 0.5);

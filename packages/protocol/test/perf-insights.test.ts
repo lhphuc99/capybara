@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   applySessionEvents,
@@ -175,6 +176,8 @@ describe('what to fix', () => {
         ...images,
         { url: 'https://api.example.dev/v1/products', type: 'fetch', start: 300, duration: 400, dns: 18, connect: 103, transfer: 3_000 },
         { url: 'https://static.other.com/app.js', type: 'script', start: 200, duration: 300, transfer: 301_000, size: 300_000 },
+        // A font CSS loaded: binary, compressed already, whatever loaded it.
+        { url: 'https://static.other.com/geist-latin.woff2', type: 'css', start: 210, duration: 100, transfer: 31_000, size: 31_000 },
         { url: `${SITE}/api/me`, type: 'fetch', start: 900, duration: 40, transfer: 500 },
         { url: `${SITE}/api/me`, type: 'fetch', start: 960, duration: 42, transfer: 500 },
       ),
@@ -219,4 +222,17 @@ describe('what to fix', () => {
     expect(resolvedInsights(['inp-presentation:button#buy', 'lcp-load-delay:img.hero'], now)).toEqual(['lcp-load-delay:img.hero']);
     expect(resolvedInsights(undefined, now)).toEqual([]);
   });
+});
+
+describe('what to fix in the clean example apps', () => {
+  // Recorded on Chrome 158 by the phase 22 spike: examples/web and examples/nextjs, as a dev server and as a build.
+  for (const name of ['vite-dev', 'vite-build', 'next-dev', 'next-build']) {
+    it(`finds nothing in ${name}`, () => {
+      const fixture = JSON.parse(readFileSync(new URL(`./fixtures/perf/${name}.json`, import.meta.url), 'utf8')) as { url: string; events: CapybaraEvent[] };
+      const events = [...fixture.events].sort((a, b) => a.seq - b.seq);
+      const slice = applySessionEvents(emptySessionModel(), events, {}).perf;
+      const production = slice.env.sdk?.build === 'production';
+      expect(perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: fixture.url }).insights).toEqual([]);
+    });
+  }
 });
