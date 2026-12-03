@@ -42,6 +42,8 @@ describe('the name of a function, read from its source', () => {
     expect(nameIn('const onSave = useCallback(() => busy(500), []);', '(()', 1)).toBeUndefined();
     expect(nameIn('  if (ready) {', '(')).toBeUndefined();
     expect(nameIn('  return (', '(')).toBeUndefined();
+    // Where a source map puts a callback: at the method it is passed to.
+    expect(nameIn('      {shown.map((product) => (', 'map')).toBeUndefined();
     expect(nameIn('const limit = 10;', 'limit')).toBeUndefined();
     expect(functionNameAt('function a() {}', 3, 0)).toBeUndefined();
     expect(functionNameAt('function a() {}', 1, 40)).toBeUndefined();

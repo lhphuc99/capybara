@@ -37,6 +37,8 @@ export function functionNameAt(source: string, line: number, column: number): { 
     if (!/^\s*(?:<[^>]*>)?\s*\(/.test(rest)) return undefined;
     // A method starts its line; a call ends with its arguments, or is part of an expression.
     if (METHOD_BEFORE.test(before) && !/\)\s*[;,]?\s*$/.test(rest)) return { name };
+    // `items.map(` is the place of the callback passed to it: a minifier puts functions into their callers, not methods.
+    if (/\.\s*$/.test(before)) return undefined;
     return { name, inlined: true };
   }
   // An arrow function or a function expression starts at its parameters or at `function`.

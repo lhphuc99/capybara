@@ -106,9 +106,12 @@ export function profileFrame(profile: PerfProfilePayload, index: number, options
     const at = options.located && place.line !== undefined ? options.located({ url, line: place.line, column: place.column ?? 1 }) : undefined;
     if (!at) return { name, kind: 'app', url, ...place };
     view = describeScript({ url, fn: frame?.name, invokerType: '' }, at);
-    // A dev build's names are the browser's to give; a mapped one is better only for a minifier's or none.
-    const named = at.name && (options.production || at.inlined || name === '(anonymous)' || looksMinified(name)) ? at.name : name;
-    if (view.kind === 'app') return { name: named, kind: 'app', url, ...place, ...(at.inlined && { inlined: true }) };
+    // A dev build's names are the browser's to give, and nothing in it is inlined: a mapped name is better only for a
+    // minifier's or none, and one read at a call says only a production build put the function there.
+    const inlined = at.inlined === true && options.production === true;
+    const usable = at.name && (inlined || !at.inlined) ? at.name : undefined;
+    const named = usable && (options.production || name === '(anonymous)' || looksMinified(name)) ? usable : name;
+    if (view.kind === 'app') return { name: named, kind: 'app', url, ...place, ...(inlined && { inlined: true }) };
     return packageFrame(view.package, named, url, place);
   }
   return packageFrame(view.package, name, url, place);

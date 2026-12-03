@@ -124,8 +124,14 @@ describe('sampled call stacks', () => {
     // Capybara's own SDK linked in from elsewhere: the server says which package the file is of.
     const linked = topFunctions(bundle, { located: (place) => (place.column === 990 ? { file: '/repo/packages/core/src/plugins/performance/renders.ts', line: 40, column: 3, name: 'walk', package: '@capybara-devtools/core' } : mapped[place.column]) });
     expect(linked.find((one) => one.name === 'Capybara')).toMatchObject({ kind: 'package', package: 'Capybara', self: 10 });
-    // In a dev build the browser's names stand: a mapped one only stands in for a minifier's or none.
+    // In a dev build the browser's names stand: a mapped one only stands in for a minifier's or none, and nothing is
+    // inlined, so a name read at a call is not the function's.
     const dev = { ...bundle, frames: bundle.frames.map((frame, index) => (index === 1 ? { ...frame, name: 'formatPrice' } : frame)) };
-    expect(topFunctions(dev, { located }).map((one) => one.name)).toEqual(['formatPrice', 'react-dom', 'slowFormat', 'Na']);
+    expect(topFunctions(dev, { located }).map((one) => [one.name, one.inlined ?? false])).toEqual([
+      ['formatPrice', false],
+      ['react-dom', false],
+      ['(anonymous)', false],
+      ['Na', false],
+    ]);
   });
 });
