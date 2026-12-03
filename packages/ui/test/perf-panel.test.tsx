@@ -264,6 +264,39 @@ describe('the Performance tab on a production build', () => {
     expect(text('.pf-detail')).not.toContain('Serve source maps');
     expect(all('.pf-lane i').map((box) => box.textContent)).toContain('React event dispatch · 604 ms');
   });
+
+  it('names the functions of the build from its source maps: a package’s as the package, and one put into its caller', async () => {
+    // react-dom's dispatch runs the handler, and the handler a function the minifier put into it.
+    const profile = () =>
+      event('perf.profile', {
+      start: 4_650,
+      end: 5_310,
+      interval: 10,
+      resources: [BUNDLE],
+      frames: [
+        { name: 'cp', resource: 0, line: 1, column: 311_200 },
+        { name: 'd', resource: 0, line: 1, column: 324_000 },
+        { name: '', resource: 0, line: 1, column: 325_000 },
+      ],
+      stacks: [{ frame: 0 }, { frame: 1, parent: 0 }, { frame: 2, parent: 1 }],
+      times: Array.from({ length: 60 }, (_, i) => 15 + i * 10),
+      stackOf: Array.from({ length: 60 }, (_, i) => (i < 40 ? 2 : i < 55 ? 1 : 0)),
+    });
+    const mapped: Record<string, object> = {
+      '311200': { file: 'node_modules/react-dom/cjs/react-dom-client.production.js', line: 15_263, column: 10, name: 'dispatchDiscreteEvent' },
+      '324000': { file: 'src/Performance.tsx', line: 92, column: 16, name: 'onSlowSave' },
+      '325000': { file: 'src/Performance.tsx', line: 30, column: 25, name: 'slowFormat', inlined: true },
+    };
+    locate.mockImplementation(async (_session, positions) => (positions as Array<{ column?: number }>).map((position) => mapped[String(position.column)] ?? null));
+    await render([...productionEvents(), profile()], { id: 'prod3', url: 'http://localhost:4173/' });
+    await view('Interactions');
+    await click(all('.pf-body [role=option]')[0]);
+    await act(async () => {});
+    expect(all('.pf-fn-row:not(.pf-fn-more)').map((row) => row.querySelector('.pf-fn-name > span')?.textContent)).toEqual(['slowFormatinlined', 'onSlowSave', 'react-dom']);
+    expect(text('.pf-fn-row.top .pf-fn-sub')).toBe('src/Performance.tsx:30:25');
+    expect(text('.pf-why')).toContain('Slowest function slowFormat (inlined) · 400 ms');
+    expect(text('.pf-funcs')).not.toContain('Serve source maps');
+  });
 });
 
 describe('the Performance tab for a page that loaded out of view', () => {

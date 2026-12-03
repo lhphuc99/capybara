@@ -4,6 +4,7 @@ import {
   describeScript,
   looksMinified,
   overlapping,
+  PERF_MAX_LOCATE,
   topFunctions,
   perfInsights,
   profileFor,
@@ -54,6 +55,7 @@ const MAX_LOCATED = 20;
 const RATING: Record<string, string> = { good: 'good', 'needs-improvement': 'needs improvement', poor: 'poor' };
 
 type Located = Map<string, SourcePosition>;
+type ScriptPlace = Extract<CodePlace, { url: string }>;
 
 /** What a session measured about its performance, for an AI assistant. */
 export async function performanceText(meta: SessionMeta, slice: PerfSlice, options: PerfTextOptions): Promise<string> {
@@ -79,9 +81,9 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         [
           ...slowest.map((entry) => entry.target),
           ...navigations.map((navigation) => navigation.metrics.LCP?.attribution),
-          ...slowest.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
         ],
         options,
+        slowest.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
       );
       for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
       const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: meta.info.url });
@@ -152,8 +154,9 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const frames = shown.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames);
       const located = await locateAll(
         frames,
-        [...shown.map((entry) => entry.target), ...shown.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration))],
+        shown.map((entry) => entry.target),
         options,
+        [...shown].sort((a, b) => b.duration - a.duration).flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
       );
       lines.push(`${count(matched.length, 'interaction')} at 16 ms or more${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
       for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
@@ -162,9 +165,18 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
     case 'frames': {
       const matched = slice.frames.filter((frame) => !matcher || (frame.type === 'loaf' && frame.scripts.some((script) => matcher.test(`${script.invoker} ${script.url ?? ''} ${script.fn ?? ''}`))));
       const { shown, omitted } = page(matched, 20);
-      const located = await locateAll(shown, [], options);
+      const located = await locateAll(
+        shown,
+        [],
+        options,
+        [...shown].sort((a, b) => b.duration - a.duration).flatMap((frame) => functionPlaces(slice, frame.start, frame.start + frame.duration)),
+      );
       lines.push(`${count(matched.length, 'long frame')} (50 ms or more)${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
-      for (const frame of shown) lines.push(...frameLines(frame, located, redact, '', production));
+      for (const frame of shown) {
+        lines.push(...frameLines(frame, located, redact, '', production));
+        const functions = functionsLine(slice, frame.start, frame.start + frame.duration, located, production);
+        if (functions) lines.push(`  ${functions}`);
+      }
       break;
     }
     case 'shifts': {
@@ -341,34 +353,40 @@ function interactionLines(
     const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
     lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
   }
-  const functions = functionsLine(slice, interaction.start, interaction.start + interaction.duration, located);
+  const functions = functionsLine(slice, interaction.start, interaction.start + interaction.duration, located, production);
   if (functions) lines.push(`  ${functions}`);
   for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  ', production));
   return lines;
 }
 
-/** The app's functions and packages that took the most time in a span, from the page's sampled call stacks. */
-function functionsIn(slice: PerfSlice, from: number, to: number) {
+/** Where the app's functions of a span are, the ones that took the most time first, for `locate`. */
+function functionPlaces(slice: PerfSlice, from: number, to: number): ScriptPlace[] {
   const profile = profileFor(slice.profiles, from, to);
-  return profile ? { rows: topFunctions(profile, { from, to, limit: 5 }), interval: profile.interval } : undefined;
-}
-
-/** Where the app's functions of a span are, for `locate`. */
-function functionPlaces(slice: PerfSlice, from: number, to: number): Array<{ source: CodePlace }> {
-  return (functionsIn(slice, from, to)?.rows ?? []).flatMap((row) =>
-    row.kind === 'app' && row.url && row.line !== undefined ? [{ source: { url: row.url, line: row.line, column: row.column ?? 1 } }] : [],
+  return (profile ? topFunctions(profile, { from, to, packages: false }) : []).flatMap((row) =>
+    row.kind === 'app' && row.url && row.line !== undefined ? [{ url: row.url, line: row.line, column: row.column ?? 1 }] : [],
   );
 }
 
-function functionsLine(slice: PerfSlice, from: number, to: number, located: Located): string | undefined {
-  const found = functionsIn(slice, from, to);
-  if (!found || found.rows.length === 0) return undefined;
-  const named = found.rows.map((row) => {
+/**
+ * The app's functions and packages that took the most time in a span, from the page's sampled call stacks. Where the
+ * server mapped them, a production bundle's functions have their original names, and a package's are the package's.
+ */
+function functionsLine(slice: PerfSlice, from: number, to: number, located: Located, production: boolean): string | undefined {
+  const profile = profileFor(slice.profiles, from, to);
+  const rows = profile ? topFunctions(profile, { from, to, limit: 5, production, located: (place) => located.get(placeKey(place)) }) : [];
+  if (!profile || rows.length === 0) return undefined;
+  const named = rows.map((row) => {
     const place = row.kind === 'app' && row.url && row.line !== undefined ? placeText({ url: row.url, line: row.line, column: row.column ?? 1 }, located) : undefined;
     const where = place ?? (row.kind === 'package' ? `(package ${row.package ?? 'code'})` : row.kind === 'browser' ? '(the browser)' : '');
-    return `${row.name} ${duration(row.self)}${where ? ` ${where}` : ''}`;
+    const name =
+      row.kind === 'app' && production && looksMinified(row.name)
+        ? `${row.name} (minified name)`
+        : row.inlined
+          ? `${row.name} (inlined by the build into its caller, at the call)`
+          : row.name;
+    return `${name} ${duration(row.self)}${where ? ` ${where}` : ''}`;
   });
-  return `Functions by their own time (sampled every ${duration(found.interval)}; estimates): ${named.join(', ')}`;
+  return `Functions by their own time (sampled every ${duration(profile.interval)}; estimates): ${named.join(', ')}`;
 }
 
 /** How a time or score compares with the baseline's; changes within the noise of one measurement say so. */
@@ -582,9 +600,15 @@ function placeKey(place: { url: string; line: number; column: number }): string 
  * Source files of the scripts in these frames and of the places React knows for these elements, through the server's
  * `locate`; none when it fails.
  */
-async function locateAll(frames: PerfFrameEntry[], targets: Array<{ source?: CodePlace } | undefined>, options: PerfTextOptions): Promise<Located> {
+async function locateAll(
+  frames: PerfFrameEntry[],
+  targets: Array<{ source?: CodePlace } | undefined>,
+  options: PerfTextOptions,
+  functions: ScriptPlace[] = [],
+): Promise<Located> {
   const located: Located = new Map();
-  if (!options.locate) return located;
+  const locate = options.locate;
+  if (!locate) return located;
   const wanted = new Map<string, ScriptPosition>();
   for (const frame of frames) {
     if (frame.type !== 'loaf') continue;
@@ -599,16 +623,23 @@ async function locateAll(frames: PerfFrameEntry[], targets: Array<{ source?: Cod
     const place = target?.source;
     if (place && 'url' in place && wanted.size - scripts < MAX_LOCATED) wanted.set(placeKey(place), place);
   }
-  if (wanted.size === 0) return located;
-  try {
-    const keys = [...wanted.keys()];
-    const results = await options.locate([...wanted.values()]);
-    results.forEach((result, index) => {
-      if (result) located.set(keys[index]!, result);
-    });
-  } catch {
-    // Unmapped scripts still show their URL.
-  }
+  // Functions are asked for on their own: a production bundle has many, and each answer names one and tells whose it is.
+  const own = new Map<string, ScriptPosition>();
+  for (const place of functions) if (own.size < PERF_MAX_LOCATE) own.set(placeKey(place), place);
+  await Promise.all(
+    [wanted, own].map(async (asked) => {
+      if (asked.size === 0) return;
+      try {
+        const keys = [...asked.keys()];
+        const results = await locate([...asked.values()]);
+        results.forEach((result, index) => {
+          if (result) located.set(keys[index]!, result);
+        });
+      } catch {
+        // Unmapped scripts still show their URL.
+      }
+    }),
+  );
   return located;
 }
 

@@ -180,9 +180,60 @@ function segment(...fields: number[]): string {
     .join('');
 }
 
+/** Segments of one generated line from absolute fields, `[column, source, line, column, name?]`: a map keeps deltas. */
+function mappingLine(segments: number[][]): string {
+  const last = [0, 0, 0, 0, 0];
+  return segments
+    .map((fields) =>
+      segment(
+        ...fields.map((value, index) => {
+          const delta = value - last[index]!;
+          last[index] = value;
+          return delta;
+        }),
+      ),
+    )
+    .join(',');
+}
+
+/** The source of a production bundle, which its map carries; the map has no names but a wrong one. */
+const SHOP_SOURCE = [
+  'function busy(ms) {',
+  '  while (ms-- > 0) {}',
+  '}',
+  'function slowFormat(price) {',
+  '  return price.toFixed(2);',
+  '}',
+  'export function ProductRow({ price }) {',
+  '  return <li>{slowFormat(price)}</li>;',
+  '}',
+  'const onSave = useCallback(() => busy(500), []);',
+].join('\n');
+const SHOP_BUNDLE = 'function a(n){for(;n-- >0;);}function b(n){return n.toFixed(2)}function c({price:n}){return x("li",{children:(()=>n.toFixed(2))()})}const d=y(()=>a(500),[]);';
+/** Where things start in the bundle (0-based), and where in the source they come from (0-based line, column). */
+const SHOP = {
+  busy: { at: SHOP_BUNDLE.indexOf('a('), line: 0, column: 9 },
+  slowFormat: { at: SHOP_BUNDLE.indexOf('b('), line: 3, column: 9 },
+  inlined: { at: SHOP_BUNDLE.indexOf('(()=>n'), line: 7, column: '  return <li>{'.length },
+  onSave: { at: SHOP_BUNDLE.indexOf('()=>a'), line: 9, column: 'const onSave = useCallback('.length },
+};
+
 /** A dev server with a Vite-style module (inline map) and a Next.js-style chunk (sectioned map in a file). */
 async function fakeDevServer(host = '127.0.0.1') {
   const requested: string[] = [];
+  const shopMap = {
+    version: 3,
+    sources: ['../src/Shop.tsx'],
+    sourcesContent: [SHOP_SOURCE],
+    names: ['useCallback'],
+    mappings: mappingLine([
+      [SHOP.busy.at, 0, SHOP.busy.line, SHOP.busy.column],
+      [SHOP.slowFormat.at, 0, SHOP.slowFormat.line, SHOP.slowFormat.column],
+      [SHOP.inlined.at, 0, SHOP.inlined.line, SHOP.inlined.column],
+      // A name a map gives the arrow function, though the source has none there.
+      [SHOP.onSave.at, 0, SHOP.onSave.line, SHOP.onSave.column, 0],
+    ]),
+  };
   const appMap = { version: 3, sources: ['App.tsx'], names: [], mappings: `;;${segment(4, 0, 48, 42)}` };
   const pageMap = {
     version: 3,
@@ -193,6 +244,8 @@ async function fakeDevServer(host = '127.0.0.1') {
     '/_next/static/chunks/page.js': 'var x;\nfunction handle() {}\n//# sourceMappingURL=page.js.map',
     '/_next/static/chunks/page.js.map': JSON.stringify(pageMap),
     '/src/elsewhere.js': 'x();\n//# sourceMappingURL=http://cdn.example.test/elsewhere.js.map',
+    '/assets/index-3f9a.js': `${SHOP_BUNDLE}\n//# sourceMappingURL=index-3f9a.js.map`,
+    '/assets/index-3f9a.js.map': JSON.stringify(shopMap),
   };
   const server = http.createServer((req, res) => {
     requested.push(req.url ?? '');
@@ -318,6 +371,23 @@ describe('script positions of long frames', () => {
     ]);
     // The module and the chunk once each, though App.tsx was asked for twice.
     expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
+  });
+
+  it('names the functions of a production bundle from the source its map carries, and tells one put into its caller', async () => {
+    const dev = await fakeDevServer();
+    // A profile gives where a function starts, 1-based: `busy` is asked for at its parameters, as V8 gives it.
+    const at = (index: number) => ({ url: `${dev.origin}/assets/index-3f9a.js`, line: 1, column: index + 1 });
+    const mapped = await mapScriptPositions(
+      [at(SHOP.busy.at + 1), at(SHOP.slowFormat.at), at(SHOP.inlined.at), at(SHOP.onSave.at)],
+      dev.origin,
+      AbortSignal.timeout(5_000),
+    );
+    expect(mapped).toEqual([
+      { file: 'src/Shop.tsx', line: 1, column: 10, name: 'busy' },
+      { file: 'src/Shop.tsx', line: 4, column: 10, name: 'slowFormat' },
+      { file: 'src/Shop.tsx', line: 8, column: SHOP.inlined.column + 1, name: 'slowFormat', inlined: true },
+      { file: 'src/Shop.tsx', line: 10, column: SHOP.onSave.column + 1 },
+    ]);
   });
 
   it('maps the scripts of a page in an Android emulator, which loads them from 10.0.2.2', async () => {

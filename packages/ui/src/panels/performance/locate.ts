@@ -81,6 +81,16 @@ export function useLocations(sessionId: string, scripts: readonly PerfScript[]):
  * the server has mapped it (undefined meanwhile, null when it cannot).
  */
 export function usePlaces(sessionId: string, places: ReadonlyArray<CodePlace | undefined>): (place: CodePlace | undefined) => SourcePosition | null | undefined {
+  const mapped = useMapped(sessionId, places);
+  return (place) => {
+    const position = mapped(place);
+    // A chunk the page took for the app's own can turn out to hold a package: that is no place in the app's code.
+    return position && /(?:^|[\\/])node_modules[\\/]/.test(position.file) ? null : position;
+  };
+}
+
+/** As `usePlaces`, packages' files included: what tells a package's function in a production bundle. */
+export function useMapped(sessionId: string, places: ReadonlyArray<CodePlace | undefined>): (place: CodePlace | undefined) => SourcePosition | null | undefined {
   useSyncExternalStore(subscribe, () => version);
 
   useEffect(() => {
@@ -89,11 +99,7 @@ export function usePlaces(sessionId: string, places: ReadonlyArray<CodePlace | u
     ask(sessionId, wanted);
   }, [sessionId, places]);
 
-  return (place) => {
-    const position = !place ? null : 'file' in place ? place : answer(placeKey(sessionId, place));
-    // A chunk the page took for the app's own can turn out to hold a package: that is no place in the app's code.
-    return position && /(?:^|[\\/])node_modules[\\/]/.test(position.file) ? null : position;
-  };
+  return (place) => (!place ? null : 'file' in place ? place : answer(placeKey(sessionId, place)));
 }
 
 /** `src/App.tsx:42:7`; the server already gives the path as people read it. */

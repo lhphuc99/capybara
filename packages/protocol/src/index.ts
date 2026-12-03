@@ -794,6 +794,8 @@ export interface SourcePosition {
   line: number;
   column: number;
   name?: string;
+  /** A production build put the function into its caller: the place is where the caller calls it. */
+  inlined?: boolean;
 }
 
 // ---------------------------------------------------------------------------

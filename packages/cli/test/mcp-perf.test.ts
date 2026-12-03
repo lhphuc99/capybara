@@ -232,4 +232,45 @@ describe('get_performance with sampled call stacks', () => {
     const text = await performanceText(meta, slice, { section: 'interactions', redact: redactor(true), locate: files });
     expect(text).toMatch(/Functions by their own time \(sampled every 10 ms; estimates\): slowFormat 460 ms at src\/Performance\.tsx:16:\d+, busy 307 ms at src\/Performance\.tsx:8:\d+, react 67 ms \(package react\)/);
   });
+
+  it('names a production bundle’s functions from its source maps, in interactions and long frames', async () => {
+    const bundle = 'http://localhost:4173/assets/index-3f9a.js';
+    const slice = readPerf([
+      event('perf.env', { source: 'sdk', build: 'production' }),
+      event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:4173/', start: 0 }),
+      event('perf.frame', { type: 'loaf', start: 1_000, duration: 110, blocking: 60, scripts: [] }),
+      event('perf.interaction', { id: 1, type: 'click', target: { selector: 'button#slow-save' }, start: 1_000, duration: 104, inputDelay: 2, processing: 90, presentation: 12 }),
+      event('perf.profile', {
+        start: 1_000,
+        end: 1_100,
+        interval: 10,
+        resources: [bundle],
+        frames: [
+          { name: 'd', resource: 0, line: 1, column: 500 },
+          { name: 'Pa', resource: 0, line: 1, column: 900 },
+          { name: '', resource: 0, line: 1, column: 950 },
+          { name: 'Na', resource: 0, line: 1, column: 990 },
+        ],
+        stacks: [{ frame: 0 }, { frame: 1, parent: 0 }, { frame: 2, parent: 0 }, { frame: 3, parent: 0 }],
+        times: [0, 10, 20, 30, 40, 50, 60, 70],
+        stackOf: [1, 1, 1, 2, 2, 3, 0, 0],
+      }),
+    ]);
+    const mapped: Record<number, SourcePosition> = {
+      500: { file: 'node_modules/react-dom/cjs/react-dom-client.production.js', line: 3719, column: 12, name: 'beginWork' },
+      900: { file: 'src/Performance.tsx', line: 18, column: 10, name: 'slowFormat' },
+      950: { file: 'src/Performance.tsx', line: 30, column: 25, name: 'slowFormat', inlined: true },
+    };
+    const asked: ScriptPosition[][] = [];
+    const files = async (positions: ScriptPosition[]) => {
+      asked.push(positions);
+      return positions.map((position) => ('column' in position ? (mapped[position.column] ?? null) : null));
+    };
+    const line =
+      'Functions by their own time (sampled every 10 ms; estimates): slowFormat 30 ms at src/Performance.tsx:18:10, react-dom 20 ms (package react-dom), slowFormat (inlined by the build into its caller, at the call) 20 ms at src/Performance.tsx:30:25, Na (minified name) 10 ms';
+    expect(await performanceText(meta, slice, { section: 'interactions', redact: redactor(true), locate: files })).toContain(`  ${line}`);
+    // The functions on their own: one ask, every frame of the app's code in the bundle.
+    expect(asked.at(-1)).toHaveLength(4);
+    expect(await performanceText(meta, slice, { section: 'frames', redact: redactor(true), locate: files })).toContain(`Long frame 110 ms at 1.00 s, blocking 60 ms\n  ${line}`);
+  });
 });

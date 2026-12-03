@@ -1,5 +1,5 @@
-import type { PerfProfilePayload } from './index.js';
-import { describeScript } from './perf-model.js';
+import type { PerfProfilePayload, SourcePosition } from './index.js';
+import { describeScript, looksMinified } from './perf-model.js';
 
 // Samples of the page's call stacks (`perf.profile`) as people read them: which functions took the time, and what
 // called what. Times are estimates: each sample stands for the time until the next one.
@@ -17,6 +17,8 @@ export interface ProfileFunction {
   /** Where the function is defined, 1-based, in the script as served. */
   line?: number;
   column?: number;
+  /** A production build put the function into its caller: `line` and `column` are where the caller calls it. */
+  inlined?: boolean;
   /** Time with this function on top of the stack. */
   self: number;
   /** Time with this function anywhere on the stack. */
@@ -31,6 +33,7 @@ export interface ProfileNode {
   url?: string;
   line?: number;
   column?: number;
+  inlined?: boolean;
   self: number;
   total: number;
   /** Frames of the same package called one from another, drawn as this one node. */
@@ -51,6 +54,21 @@ export interface ProfileRange {
   to?: number;
 }
 
+/** Where the server mapped a place in the page's scripts (`locate`): undefined until it answers, null when it cannot. */
+export type ProfileLocator = (place: { url: string; line: number; column: number }) => SourcePosition | null | undefined;
+
+export interface ProfileOptions extends ProfileRange {
+  /** A package's functions as one: true unless false. */
+  packages?: boolean;
+  /**
+   * The app's functions as the server mapped them. A production bundle holds the app and its packages in one file,
+   * under a minifier's names: the source file tells a package's function, the source the original name.
+   */
+  located?: ProfileLocator;
+  /** The page is a production build: its names are a minifier's, so a mapped name is always the better one. */
+  production?: boolean;
+}
+
 interface FrameInfo {
   name: string;
   kind: ProfileFrameKind;
@@ -58,6 +76,7 @@ interface FrameInfo {
   url?: string;
   line?: number;
   column?: number;
+  inlined?: boolean;
 }
 
 /** Of the profiles that overlap a span of page time, the one with the most samples in it. */
@@ -76,17 +95,35 @@ export function profileFor<T extends PerfProfilePayload>(profiles: readonly T[],
 }
 
 /** Whose a frame is: the app's, a package's, or the browser's own, which has no script. */
-export function profileFrame(profile: PerfProfilePayload, index: number): FrameInfo {
+export function profileFrame(profile: PerfProfilePayload, index: number, options: Pick<ProfileOptions, 'located' | 'production'> = {}): FrameInfo {
   const frame = profile.frames[index];
   const url = frame?.resource === undefined ? undefined : profile.resources[frame.resource];
   const name = frame?.name || '(anonymous)';
   const place = { ...(frame?.line !== undefined && { line: frame.line }), ...(frame?.column !== undefined && { column: frame.column }) };
   if (!url) return { name, kind: 'browser', ...place };
-  const view = describeScript({ url, fn: frame?.name, invokerType: '' });
-  if (view.kind === 'app') return { name, kind: 'app', url, ...place };
+  let view = describeScript({ url, fn: frame?.name, invokerType: '' });
+  if (view.kind === 'app') {
+    const at = options.located && place.line !== undefined ? options.located({ url, line: place.line, column: place.column ?? 1 }) : undefined;
+    if (!at) return { name, kind: 'app', url, ...place };
+    view = describeScript({ url, fn: frame?.name, invokerType: '' }, at);
+    // A dev build's names are the browser's to give; a mapped one is better only for a minifier's or none.
+    const named = at.name && (options.production || at.inlined || name === '(anonymous)' || looksMinified(name)) ? at.name : name;
+    if (view.kind === 'app') return { name: named, kind: 'app', url, ...place, ...(at.inlined && { inlined: true }) };
+    return packageFrame(view.package, named, url, place);
+  }
+  return packageFrame(view.package, name, url, place);
+}
+
+function packageFrame(pkg: string | undefined, name: string, url: string, place: { line?: number; column?: number }): FrameInfo {
   // Capybara's own SDK is one package to the reader, whatever part of it ran: not code to change in the app.
-  const pkg = view.package?.startsWith('@capybara-devtools/') ? 'Capybara' : view.package;
-  return { name, kind: 'package', ...(pkg && { package: pkg }), url, ...place };
+  const known = pkg?.startsWith('@capybara-devtools/') ? 'Capybara' : pkg;
+  return { name, kind: 'package', ...(known && { package: known }), url, ...place };
+}
+
+/** Each frame's whose and name, worked out once. */
+function frameInfos(profile: PerfProfilePayload, options: ProfileOptions): (frame: number) => FrameInfo {
+  const info = new Map<number, FrameInfo>();
+  return (frame) => info.get(frame) ?? info.set(frame, profileFrame(profile, frame, options)).get(frame)!;
 }
 
 /** Each sample's time: until the next sample, at most two intervals so a pause between them is not counted. */
@@ -131,10 +168,9 @@ export function profileSummary(profile: PerfProfilePayload, range: ProfileRange 
  * Functions by the time they were on top of the stack, the most first. A package's functions are one row unless
  * `packages` is false: what the app can change is its own code and which packages it calls.
  */
-export function topFunctions(profile: PerfProfilePayload, options: ProfileRange & { limit?: number; packages?: boolean } = {}): ProfileFunction[] {
+export function topFunctions(profile: PerfProfilePayload, options: ProfileOptions & { limit?: number } = {}): ProfileFunction[] {
   const rows = new Map<string, ProfileFunction>();
-  const info = new Map<number, FrameInfo>();
-  const infoOf = (frame: number) => info.get(frame) ?? info.set(frame, profileFrame(profile, frame)).get(frame)!;
+  const infoOf = frameInfos(profile, options);
   const merge = options.packages !== false;
   const keyOf = (frame: number) => {
     const known = infoOf(frame);
@@ -178,11 +214,10 @@ interface Building extends Omit<ProfileNode, 'children' | 'merged'> {
  * What called what, from where the browser called in: each node with its own time and its callees'. Calls from one
  * frame of a package into another of the same package are one node, as `react-dom (12 frames)`.
  */
-export function callTree(profile: PerfProfilePayload, options: ProfileRange & { packages?: boolean } = {}): ProfileNode[] {
+export function callTree(profile: PerfProfilePayload, options: ProfileOptions = {}): ProfileNode[] {
   const roots: Building[] = [];
   const collapse = options.packages !== false;
-  const info = new Map<number, FrameInfo>();
-  const infoOf = (frame: number) => info.get(frame) ?? info.set(frame, profileFrame(profile, frame)).get(frame)!;
+  const infoOf = frameInfos(profile, options);
   for (const { stack, ms } of weights(profile, options)) {
     if (stack < 0) continue;
     let level = roots;

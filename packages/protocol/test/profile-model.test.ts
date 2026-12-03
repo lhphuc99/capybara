@@ -8,6 +8,7 @@ import {
   topFunctions,
   type CapybaraEvent,
   type PerfProfilePayload,
+  type ProfileLocator,
 } from '../src/index.js';
 
 // examples/web on Vite dev in Chrome 158: a slow click, then a key press in the filter (plans/…/reports/22-fixtures).
@@ -71,5 +72,57 @@ describe('sampled call stacks', () => {
     );
     expect(perf.profiles.map((profile) => profile.start)).toEqual([key.start, click.start]);
     expect(perf.skipped.profiles).toBe(3);
+  });
+
+  it('names a production bundle’s functions as the server mapped them, and tells a package’s from the app’s', () => {
+    // One bundle holds react-dom and the app, under a minifier's names.
+    const bundle: PerfProfilePayload = {
+      start: 1_000,
+      end: 1_100,
+      interval: 10,
+      resources: ['http://127.0.0.1:4173/assets/index-3f9a.js'],
+      frames: [
+        { name: 'd', resource: 0, line: 1, column: 500 },
+        { name: 'Pa', resource: 0, line: 1, column: 900 },
+        { name: '', resource: 0, line: 1, column: 950 },
+        { name: 'Na', resource: 0, line: 1, column: 990 },
+      ],
+      stacks: [{ frame: 0 }, { frame: 1, parent: 0 }, { frame: 2, parent: 0 }, { frame: 3, parent: 0 }],
+      times: [0, 10, 20, 30, 40, 50, 60, 70],
+      stackOf: [1, 1, 1, 2, 2, 3, 0, 0],
+    };
+    const mapped: Record<number, ReturnType<ProfileLocator>> = {
+      500: { file: 'node_modules/react-dom/cjs/react-dom-client.production.js', line: 3719, column: 12, name: 'beginWork' },
+      900: { file: 'src/Performance.tsx', line: 18, column: 10, name: 'slowFormat' },
+      950: { file: 'src/Performance.tsx', line: 30, column: 25, name: 'slowFormat', inlined: true },
+      // Not answered yet.
+      990: undefined,
+    };
+    const located: ProfileLocator = (place) => mapped[place.column];
+    const row = ({ name, kind, self, total, inlined }: ReturnType<typeof topFunctions>[number]) => ({ name, kind, self, total, ...(inlined && { inlined }) });
+
+    expect(topFunctions(bundle).map(row)).toEqual([
+      { name: 'Pa', kind: 'app', self: 30, total: 30 },
+      { name: 'd', kind: 'app', self: 20, total: 80 },
+      { name: '(anonymous)', kind: 'app', self: 20, total: 20 },
+      { name: 'Na', kind: 'app', self: 10, total: 10 },
+    ]);
+    expect(topFunctions(bundle, { located, production: true }).map(row)).toEqual([
+      { name: 'slowFormat', kind: 'app', self: 30, total: 30 },
+      { name: 'react-dom', kind: 'package', self: 20, total: 80 },
+      { name: 'slowFormat', kind: 'app', self: 20, total: 20, inlined: true },
+      { name: 'Na', kind: 'app', self: 10, total: 10 },
+    ]);
+    const [root] = callTree(bundle, { located, production: true });
+    expect(root).toMatchObject({ name: 'react-dom', kind: 'package', total: 80 });
+    expect(root!.children.map((node) => [node.name, node.inlined ?? false])).toEqual([
+      ['slowFormat', false],
+      ['slowFormat', true],
+      ['Na', false],
+    ]);
+
+    // In a dev build the browser's names stand: a mapped one only stands in for a minifier's or none.
+    const dev = { ...bundle, frames: bundle.frames.map((frame, index) => (index === 1 ? { ...frame, name: 'formatPrice' } : frame)) };
+    expect(topFunctions(dev, { located }).map((one) => one.name)).toEqual(['formatPrice', 'react-dom', 'slowFormat', 'Na']);
   });
 });

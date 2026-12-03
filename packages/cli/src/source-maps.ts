@@ -1,5 +1,6 @@
 import type { ScriptPosition, SourcePosition } from '@capybara-devtools/protocol';
-import { AnyMap, originalPositionFor, type TraceMap } from '@jridgewell/trace-mapping';
+import { AnyMap, originalPositionFor, sourceContentFor, type TraceMap } from '@jridgewell/trace-mapping';
+import { functionNameAt, lineOf } from './function-names.js';
 import { formatFrame, parseFrame, type Frame } from './stack-frames.js';
 
 /** Scripts and the source maps they point to are skipped past this size. */
@@ -63,9 +64,21 @@ export async function mapScriptPositions(positions: readonly ScriptPosition[], o
       if (!generated || !Number.isInteger(generated.line) || !Number.isInteger(generated.column) || generated.column < 0) return null;
       const found = originalPositionFor(loaded.map, generated);
       if (found.source === null || found.line === null || found.column === null) return null;
-      return { file: displayPath(found.source, origin), line: found.line, column: found.column + 1, ...(found.name && { name: found.name }) };
+      return { file: displayPath(found.source, origin), line: found.line, column: found.column + 1, ...nameAt(loaded.map, found.source, found.line, found.column, found.name) };
     }),
   );
+}
+
+/**
+ * The original name of the function that starts at a mapped place. The source, when the map carries it, says best:
+ * a map's name can be the one of the token before the place, and production maps often have none.
+ */
+function nameAt(map: TraceMap, file: string, line: number, column: number, mapped: string | null): { name?: string; inlined?: true } {
+  const source = sourceContentFor(map, file);
+  if (source === null) return mapped ? { name: mapped } : {};
+  const read = functionNameAt(source, line, column);
+  if (read) return read;
+  return mapped && lineOf(source, line)?.startsWith(mapped, column) ? { name: mapped } : {};
 }
 
 /** 1-based line and 0-based column of a UTF-16 offset, as source maps count them. */

@@ -1,16 +1,20 @@
 import {
   callTree,
   devServerOf,
+  looksMinified,
+  PERF_MAX_LOCATE,
   profileFor,
   topFunctions,
   type CodePlace,
   type PerfProfileEntry,
   type ProfileFunction,
+  type ProfileLocator,
   type ProfileNode,
+  type ProfileOptions,
 } from '@capybara-devtools/protocol';
 import { useMemo, useState } from 'react';
 import { formatMs } from '../../perf';
-import { usePlaces } from './locate';
+import { useMapped } from './locate';
 import type { PerfContext } from './shared';
 import { PlaceLink } from './Source';
 
@@ -22,29 +26,48 @@ export interface FunctionsPhase {
 
 const ROWS = 5;
 
-const placeOf = (row: Pick<ProfileFunction, 'kind' | 'url' | 'line' | 'column'>): CodePlace | undefined =>
+type ScriptPlace = Extract<CodePlace, { url: string }>;
+
+const placeOf = (row: Pick<ProfileFunction, 'kind' | 'url' | 'line' | 'column'>): ScriptPlace | undefined =>
   row.kind === 'app' && row.url && row.line !== undefined ? { url: row.url, line: row.line, column: row.column ?? 1 } : undefined;
 
-/** The function of the app's own code that took the most time in a span, for a line above the details. */
-export function slowestFunction(profiles: readonly PerfProfileEntry[], from: number, to: number): ProfileFunction | undefined {
-  const profile = profileFor(profiles, from, to);
-  return profile ? topFunctions(profile, { from, to }).find((row) => row.kind === 'app' && row.name !== '(anonymous)') : undefined;
+/**
+ * How to read the functions of a span: with where the server mapped the app's ones, which in a production bundle is
+ * also what names them and tells a package's apart. Asked for once for the span, whichever phase is shown.
+ */
+function useLocated(ctx: PerfContext, profile: PerfProfileEntry | undefined, from: number, to: number): ProfileOptions & { located: ProfileLocator } {
+  const places = useMemo(() => {
+    const found = new Map<string, ScriptPlace>();
+    for (const row of profile ? topFunctions(profile, { from, to, packages: false }) : []) {
+      const place = placeOf(row);
+      if (place) found.set(`${place.url} ${place.line}:${place.column}`, place);
+      if (found.size >= PERF_MAX_LOCATE) break;
+    }
+    return [...found.values()];
+  }, [profile, from, to]);
+  const mapped = useMapped(ctx.sessionId, places);
+  return { located: mapped, production: ctx.env?.build === 'production' };
 }
 
 /** The line in the explanation of a slow interaction: which function of the app took the most of it, and where. */
 export function SlowestFunction({ ctx, from, to }: { ctx: PerfContext; from: number; to: number }) {
-  const row = useMemo(() => slowestFunction(ctx.slice.profiles, from, to), [ctx.slice.profiles, from, to]);
-  const places = useMemo(() => [row ? placeOf(row) : undefined], [row]);
-  const place = places[0];
-  const placed = usePlaces(ctx.sessionId, places);
+  const profile = useMemo(() => profileFor(ctx.slice.profiles, from, to), [ctx.slice.profiles, from, to]);
+  const options = useLocated(ctx, profile, from, to);
+  // A minifier's name says nothing; until it is mapped, or when it cannot be, there is no line.
+  const row = profile
+    ? topFunctions(profile, { from, to, ...options }).find((one) => one.kind === 'app' && one.name !== '(anonymous)' && !(options.production && looksMinified(one.name)))
+    : undefined;
   if (!row || row.self < 16) return null;
+  const place = placeOf(row);
+  const position = place && options.located(place);
   return (
     <p className="pf-why-where">
-      Slowest function <b>{row.name}</b> · {formatMs(row.self)}
-      {place && placed(place) !== null ? (
+      Slowest function <b>{row.name}</b>
+      {row.inlined ? ' (inlined)' : ''} · {formatMs(row.self)}
+      {place && position !== null ? (
         <>
           {' · '}
-          <PlaceLink ctx={ctx} place={place} position={placed(place)} />
+          <PlaceLink ctx={ctx} place={place} position={position} />
         </>
       ) : null}
     </p>
@@ -60,13 +83,15 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
   const [tree, setTree] = useState(false);
   const profile = useMemo(() => profileFor(ctx.slice.profiles, from, to), [ctx.slice.profiles, from, to]);
   const span = phases.find((one) => one.label === phase) ?? { from, to };
-  const rows = useMemo(() => (profile ? topFunctions(profile, { from: span.from, to: span.to }) : []), [profile, span.from, span.to]);
-  const places = useMemo(() => rows.slice(0, ROWS).map(placeOf), [rows]);
-  const placed = usePlaces(ctx.sessionId, places);
+  const options = useLocated(ctx, profile, from, to);
 
   if (!profile) return <FunctionsMissing ctx={ctx} />;
+  const rows = topFunctions(profile, { from: span.from, to: span.to, ...options });
   const shown = rows.slice(0, ROWS);
   const rest = rows.slice(ROWS);
+  const places = shown.map(placeOf);
+  // A production bundle without source maps: the names are a minifier's, and the app's code and packages are one.
+  const unmapped = options.production && shown.some((row, index) => row.kind === 'app' && places[index] && options.located(places[index]) === null);
   const max = Math.max(...shown.map((row) => row.self), 1);
   const whole = Math.max(to - from, 1);
   return (
@@ -99,8 +124,15 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
                     {row.name}
                     {row.kind === 'package' && row.frames.length > 1 ? <span className="pf-tag">{row.frames.length} functions</span> : null}
                     {row.kind === 'browser' ? <span className="pf-tag">browser</span> : null}
+                    {row.inlined ? (
+                      <span className="pf-tag" title="The production build put this function into the code that calls it: the place is that call.">
+                        inlined
+                      </span>
+                    ) : null}
                   </span>
-                  <span className="pf-fn-sub">{place ? <PlaceLink ctx={ctx} place={place} position={placed(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : 'the browser’s own'}</span>
+                  <span className="pf-fn-sub">
+                    {place ? <PlaceLink ctx={ctx} place={place} position={options.located(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : 'the browser’s own'}
+                  </span>
                 </span>
                 <span className="pf-fn-bar">
                   <i className={row.kind === 'app' ? 'pf-c1' : 'pf-cn'} style={{ width: `${(row.self / max) * 100}%` }} />
@@ -129,13 +161,19 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
         </button>
         <span className="note">Times are estimates from samples.</span>
       </div>
-      {tree && <CallTree profile={profile} from={span.from} to={span.to} />}
+      {unmapped && (
+        <p className="note">
+          Names are as the production build shortened them. Serve source maps with the build (<code>vite build --sourcemap</code>) to see the original names and
+          lines.
+        </p>
+      )}
+      {tree && <CallTree profile={profile} options={{ from: span.from, to: span.to, ...options }} />}
     </section>
   );
 }
 
-function CallTree({ profile, from, to }: { profile: PerfProfileEntry; from: number; to: number }) {
-  const roots = useMemo(() => callTree(profile, { from, to }), [profile, from, to]);
+function CallTree({ profile, options }: { profile: PerfProfileEntry; options: ProfileOptions }) {
+  const roots = callTree(profile, options);
   const max = Math.max(...roots.map((node) => node.total), 1);
   const rows: Array<{ node: ProfileNode; depth: number }> = [];
   const walk = (nodes: ProfileNode[], depth: number) => {
@@ -154,6 +192,7 @@ function CallTree({ profile, from, to }: { profile: PerfProfileEntry; from: numb
           <span className="pf-fn-node-name" style={{ paddingLeft: depth * 14 }}>
             <b>{node.name}</b>
             {node.merged ? <span className="pf-tag">{node.merged} frames</span> : null}
+            {node.inlined ? <span className="pf-tag">inlined</span> : null}
             {node.kind === 'app' && node.url && node.line !== undefined ? <span className="pf-fn-file">{`${node.url.split(/[?#]/)[0]!.split('/').pop()}:${node.line}`}</span> : null}
           </span>
           <span className="pf-fn-ms">{formatMs(node.total)}</span>
