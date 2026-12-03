@@ -299,8 +299,8 @@ describe('perf model', () => {
     expect(baseline.shift).toEqual({
       at: 13_600,
       after: [
-        { key: 'pointer button#banner', label: 'pointer button Show banner ', name: '“Show banner”', start: 9_000 },
-        { key: 'pointer nav > button.other', name: 'button.other', start: 11_000 },
+        { key: 'pointer button#banner', label: 'pointer button Show banner ', name: '“Show banner”', start: 9_000, duration: 40 },
+        { key: 'pointer nav > button.other', name: 'button.other', start: 11_000, duration: 40 },
       ],
     });
 
@@ -409,6 +409,25 @@ describe('perf model', () => {
       ['button#g', 8_000],
       ['button#a', 9_000],
     ]);
+  });
+
+  it('waits for presses that took long enough to be reported again, not for quick ones the browser may leave out', () => {
+    const press = (id: number, start: number, name: string, duration: number) =>
+      event('perf.interaction', { id, type: 'click', target: { selector: `button#${name}`, text: name }, start, duration, inputDelay: 1, processing: duration - 8, presentation: 7 });
+    const shifted = (at: number) => [
+      event('perf.shift', { start: at, value: 0.2, hadRecentInput: false, sources: [] }),
+      event('perf.metric', { name: 'CLS', value: 0.2, rating: 'needs-improvement', id: 'c', navigation: 578, attribution: { time: at, value: 0.2 } }),
+    ];
+    // A filter that renders the list, then a button that only starts a timer: 24 ms then, maybe under 16 ms next time.
+    const baseline = baselineOf(apply([pageLoad(), press(1, 2_000, 'Filter', 180), press(2, 3_000, 'Timer', 24), ...shifted(4_000)]).perf, { at: 1, session: 'load-1', seq: 99, url: 'http://localhost:5173/' });
+    const reload = { id: 'load-2', url: 'http://localhost:5173/' };
+    expect(baselineMetric(apply([pageLoad()]).perf, baseline, reload, 'CLS')).toEqual({
+      wait: 'do again what was done just before the page shifted (“Filter”)',
+      hint: 'press “Filter” again to compare',
+    });
+    // The filter done again; the timer's press went unreported. Compared once the page had as long as then.
+    const redone = apply([event('perf.env', { source: 'sdk', timeOrigin: 2_000_000 }), pageLoad(), press(3, 2_500, 'Filter', 160), ...shifted(4_400), event('perf.resources', { entries: [{ url: 'http://localhost:5173/a.png', type: 'img', start: 300, duration: 6_000 }] })]).perf;
+    expect(baselineMetric(redone, baseline, reload, 'CLS')).toEqual({ value: 0.2 });
   });
 
   it('keeps one baseline for the sessions of an app at one origin', () => {

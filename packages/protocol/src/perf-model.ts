@@ -461,6 +461,11 @@ const SHIFT_CAUSE_MS = 10_000;
 const MAX_SHIFT_CAUSES = 5;
 /** How long past the time of the baseline's largest shift a page runs before its CLS is compared: a shift is reported as its frame ends. */
 const SETTLE_MS = 1_000;
+/**
+ * The browser reports no interaction under 16 ms: a press that took about that then may go unreported when it is done
+ * again, so only those that took this long are waited for.
+ */
+const SURELY_REPORTED_MS = 32;
 
 export interface PerfBaselineInteraction {
   /** `interactionKey` of the interaction. */
@@ -493,7 +498,7 @@ export interface PerfBaseline {
    * of it may be what made the page shift. CLS is compared once the page has had as long to shift: since it
    * loaded, or since those were pressed again.
    */
-  shift?: { at: number; after?: Array<PerfBaselineKey & { start: number }> };
+  shift?: { at: number; after?: Array<PerfBaselineKey & { start: number; duration?: number }> };
   /** What there was to fix then, by `PerfInsight.id`: one gone since is fixed, once its metric was measured again. */
   insights?: string[];
 }
@@ -555,13 +560,13 @@ export function baselineOf(slice: PerfSlice, taken: Pick<PerfBaseline, 'at' | 's
   let shift: PerfBaseline['shift'];
   if (cls && cls.value > 0 && at !== undefined) {
     // A shift that counts comes 500 ms or more after input: a banner a click brings in, and its leaving seconds later.
-    const after = new Map<string, PerfBaselineKey & { start: number }>();
+    const after = new Map<string, PerfBaselineKey & { start: number; duration: number }>();
     for (const entry of [...slice.interactions].sort((a, b) => a.start - b.start)) {
       const keys = entry.start <= at && at - entry.start <= SHIFT_CAUSE_MS ? keysOf(entry) : undefined;
       if (!keys) continue;
       // Deleted first, so that the map stays in the order of the last press of each.
       after.delete(keys.key);
-      after.set(keys.key, { ...keys, start: entry.start });
+      after.set(keys.key, { ...keys, start: entry.start, duration: entry.duration });
     }
     shift = { at, ...(after.size > 0 && { after: [...after.values()].slice(-MAX_SHIFT_CAUSES) }) };
   }
@@ -655,10 +660,12 @@ export function baselineMetric(
       const { at, after } = baseline.shift;
       const now = pageTime(slice);
       if (!after) return now >= at + SETTLE_MS ? { value } : runUntil(at + SETTLE_MS);
-      // Which of them made the page shift cannot be told, so all of them, each given the time it had then.
-      const left = after.filter((cause) => again(cause).length === 0);
+      // Which of them made the page shift cannot be told, so all of them, each given the time it had then. A quick one
+      // that may go unreported is not waited for, and the page is then given as long as it had too.
+      const waited = after.filter((cause) => cause.duration === undefined || cause.duration >= SURELY_REPORTED_MS);
+      const left = waited.filter((cause) => again(cause).length === 0);
       if (left.length > 0) return redo('do again what was done just before the page shifted', left);
-      const settled = Math.max(...after.map((cause) => again(cause).at(-1)!.start + (at - cause.start))) + SETTLE_MS;
+      const settled = Math.max(...(waited.length < after.length ? [at] : []), ...waited.map((cause) => again(cause).at(-1)!.start + (at - cause.start))) + SETTLE_MS;
       return now >= settled ? { value } : runUntil(settled);
     }
   }
