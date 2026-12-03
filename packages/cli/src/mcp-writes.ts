@@ -207,8 +207,8 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
           .join(', ');
         const slowest = baseline.interactions[0];
         return [
-          `Took the performance baseline of ${sessionHeader(meta)}: ${vitals || 'no Web Vitals yet'}; ${count(baseline.interactions.length, 'interaction')}${slowest ? `, the slowest ${duration(slowest.duration)}` : ''}.`,
-          'After the change, have the same interactions done again, then call get_performance: it says how each changed. The Web Vitals compare after the page was reloaded, since they count everything since it loaded.',
+          `Took the performance baseline of ${sessionHeader(meta)}: ${vitals || 'no Web Vitals yet'}; ${count(baseline.interactions.length, 'interaction')}${slowest ? `, the slowest ${duration(slowest.duration)}` : ''}${baseline.insights ? `; ${count(baseline.insights.length, 'thing')} to fix (get_performance section insights)` : ''}.`,
+          'After the change, have the same interactions done again, then call get_performance: it says how each changed, and section insights lists what is gone since. The Web Vitals compare after the page was reloaded, since they count everything since it loaded.',
         ].join('\n');
       }),
   );

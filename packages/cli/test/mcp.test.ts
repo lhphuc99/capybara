@@ -718,7 +718,7 @@ describe('capybara mcp', () => {
 
     // The fix loop: take a baseline, have the click done again after the change, read what changed.
     const taken = await call('set_performance_baseline', { session: 'perf-1' });
-    expect(taken.text).toMatch(/^Took the performance baseline of Perf page \(session perf-1\): LCP 2\.90 s, INP 420 ms; 1 interaction, the slowest 420 ms\./);
+    expect(taken.text).toMatch(/^Took the performance baseline of Perf page \(session perf-1\): LCP 2\.90 s, INP 420 ms; 1 interaction, the slowest 420 ms; \d+ things? to fix \(get_performance section insights\)\./);
     const same = await call('get_performance', { session: 'perf-1' });
     expect(same.text).toContain('Against the baseline taken at');
     // Nothing to compare yet, and what has to happen for each.
