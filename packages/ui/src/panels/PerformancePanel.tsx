@@ -14,6 +14,7 @@ import { Overview } from './performance/Overview';
 import { RendersView, type RenderMode } from './performance/Renders';
 import { RESOURCE_FILTERS, ResourcesView, resourceMatches, type ResourceFilter, type ResourceOrder } from './performance/Resources';
 import { ShiftsView, type ShiftFilter } from './performance/Shifts';
+import { TimelineView } from './performance/Timeline';
 import { TimingsView, type TimingFilter } from './performance/Timings';
 import type { PerfContext, View } from './performance/shared';
 
@@ -21,6 +22,7 @@ const VIEW_KEY = 'capybara:perf:view';
 
 const VIEWS: Array<{ id: View; label: string }> = [
   { id: 'overview', label: 'Overview' },
+  { id: 'timeline', label: 'Timeline' },
   { id: 'interactions', label: 'Interactions' },
   { id: 'shifts', label: 'Layout shifts' },
   { id: 'frames', label: 'Frames' },
@@ -31,6 +33,7 @@ const VIEWS: Array<{ id: View; label: string }> = [
 
 const PLACEHOLDERS: Record<View, string> = {
   overview: 'Filter by URL, selector, component or mark',
+  timeline: 'Filter by URL, element, script, component or mark',
   interactions: 'Filter by target, event, component or handler',
   shifts: 'Filter by element',
   frames: 'Filter by script, function or file',
@@ -190,18 +193,18 @@ function PerformanceTab({ session }: { session: SessionState }) {
                 lists.resources.filter((entry) => (filters.devModules || !entry.dev) && resourceMatches(entry, id)).length,
               ])}
             />
-            {lists.resources.some((entry) => entry.dev) && (
-              <button
-                type="button"
-                className="chip"
-                aria-pressed={filters.devModules}
-                title="Modules the dev server serves one by one, which a production build bundles"
-                onClick={() => set('devModules', !filters.devModules)}
-              >
-                Dev-server modules
-              </button>
-            )}
           </>
+        )}
+        {(view === 'resources' || view === 'timeline') && lists.resources.some((entry) => entry.dev) && (
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={filters.devModules}
+            title="Modules the dev server serves one by one, which a production build bundles"
+            onClick={() => set('devModules', !filters.devModules)}
+          >
+            Dev-server modules
+          </button>
         )}
         {view === 'timings' && (
           <Chips
@@ -273,6 +276,8 @@ function PerformanceTab({ session }: { session: SessionState }) {
       <PerfBanners ctx={ctx} appName={session.meta.info.appName} />
       {view === 'overview' ? (
         <Overview ctx={ctx} metric={metric} onMetric={(name) => setMetricChoice(name === null ? null : { sessionId, value: name })} />
+      ) : view === 'timeline' ? (
+        <TimelineView ctx={ctx} navigation={picked} devModules={filters.devModules} />
       ) : view === 'interactions' ? (
         <InteractionsView ctx={ctx} filter={filters.interactions} order={filters.interactionOrder} selectedKey={selectedKey} onSelect={select} />
       ) : view === 'shifts' ? (

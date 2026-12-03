@@ -3776,6 +3776,169 @@ button.pf-loc-open:hover {
   transform: translateX(-50%);
 }
 
+/* The Timeline view: the lanes above, a lane as tall as its rows of overlapping entries, boxes that can be selected. */
+.pf-tl {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 16px 16px;
+  overflow: auto;
+  outline: none;
+}
+
+.pf-tl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pf-tl-seg {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.pf-tl-seg button {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 12px var(--font-sans);
+  cursor: pointer;
+}
+
+.pf-tl-seg button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+
+.pf-tl-lanes {
+  position: relative;
+  grid-template-columns: 112px minmax(0, 1fr);
+  user-select: none;
+}
+
+.pf-tl-lanes > .pf-lane-label {
+  align-items: flex-start;
+  height: auto;
+  padding-top: 3px;
+}
+
+.pf-tl-lane,
+.pf-tl-marks {
+  cursor: crosshair;
+}
+
+.pf-tl-count {
+  margin-left: 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.pf-tl-flag {
+  position: absolute;
+  top: 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text);
+  font: 600 10.5px/16px var(--font-sans);
+  white-space: nowrap;
+}
+
+.pf-tl-flag.route {
+  color: var(--accent);
+}
+
+.pf-tl-box {
+  position: absolute;
+  height: 13px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  color: #fff;
+  font: 600 10.5px/13px var(--font-sans);
+  text-align: left;
+  text-indent: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pf-tl-box.light {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* Long frames and interactions of 200 ms or more. */
+.pf-tl-box.slow {
+  box-shadow: inset 0 0 0 1.5px var(--error);
+}
+
+.pf-tl-box.muted {
+  opacity: 0.45;
+}
+
+.pf-tl-box.dim {
+  opacity: 0.2;
+}
+
+/* Several entries drawn as one: selecting it zooms in on them. */
+.pf-tl-box.merged {
+  background-image: repeating-linear-gradient(90deg, transparent 0 6px, rgb(255 255 255 / 0.2) 6px 7px);
+}
+
+.pf-tl-box.chosen,
+.pf-tl-box:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.pf-tl-none {
+  position: absolute;
+  top: 3px;
+  left: 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.pf-tl-drag {
+  position: absolute;
+  top: 0;
+  bottom: 18px;
+  left: calc(112px + (100% - 112px) * var(--from));
+  width: calc((100% - 112px) * var(--width));
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  pointer-events: none;
+}
+
+.pf-tl-picked {
+  margin-top: 16px;
+}
+
+.pf-tl-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.pf-tl-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 .pf-moved {
   display: grid;
   gap: 6px;

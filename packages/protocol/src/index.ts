@@ -889,6 +889,7 @@ export type ServerToViewer =
 export * from './dart-stack.js';
 export * from './limits.js';
 export * from './perf-model.js';
+export * from './perf-timeline.js';
 export * from './session-model.js';
 export * from './state-model.js';
 export * from './values.js';

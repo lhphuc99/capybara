@@ -588,3 +588,102 @@ describe('the Performance tab in the app', () => {
     expect(localStorage.getItem('capybara:tab')).toBe('performance');
   });
 });
+
+describe('the Performance timeline', () => {
+  const range = () => text('.pf-tl-range');
+  const lane = (label: string) => {
+    const name = all('.pf-tl-lanes > .pf-lane-label').find((element) => element.textContent?.startsWith(label));
+    return name?.nextElementSibling as HTMLElement | undefined;
+  };
+  const boxes = (label: string) => [...(lane(label)?.querySelectorAll<HTMLElement>('.pf-tl-box') ?? [])];
+  // A narrow box says nothing inside; its name is the first part of its label.
+  const name = (box: HTMLElement) => box.getAttribute('aria-label')?.split(' · ')[0];
+
+  it('opens on the page load with its milestones and a lane for each kind of entry', async () => {
+    await render();
+    await view('Timeline');
+    expect(all('.pf-tl-flag').map((flag) => flag.textContent)).toEqual(['TTFB', 'FCP', 'LCP']);
+    expect(range()).toContain('0 – 3.17 s');
+    expect(all('.pf-tl-lanes > .pf-lane-label').map((label) => label.textContent)).toEqual([
+      'Milestones',
+      'Images',
+      'Fetch/XHR',
+      'Long frames',
+      'Layout shifts',
+      'Interactions',
+      'React',
+      'Marks',
+    ]);
+    expect(boxes('Images').map((box) => box.textContent)).toEqual(['slow-image']);
+  });
+
+  it('shows the dev-server modules only when asked, as the Resources list does', async () => {
+    await render();
+    await view('Timeline');
+    expect(lane('Scripts')).toBeUndefined();
+    await click(find('.toolbar .chip', 'Dev-server modules'));
+    expect(boxes('Scripts')).toHaveLength(2);
+  });
+
+  it('shows everything with All, and opens a long frame it shows in Frames', async () => {
+    await render();
+    await view('Timeline');
+    await click(find('.pf-tl-seg button', 'All'));
+    expect(range()).toContain('0 – 9.57 s');
+    await click(boxes('Long frames').find((box) => box.textContent === '962 ms'));
+    expect(text('.pf-tl-picked')).toContain('Long frame · 962 ms');
+    expect(text('.pf-tl-picked')).toContain('blocking 911 ms · 1 script');
+    await click(find('.pf-tl-picked .link-button', 'Open in Frames'));
+    expect(find('.pf-subbar .tab', 'Frames')?.getAttribute('aria-selected')).toBe('true');
+    expect(text('.pf-detail .pf-dtitle')).toContain('962 ms');
+  });
+
+  it('marks a shift right after input as not counted, and says when the browser reports no long frames', async () => {
+    await render();
+    await view('Timeline');
+    await click(find('.pf-tl-seg button', 'All'));
+    expect(boxes('Layout shifts').map((box) => [name(box), box.classList.contains('muted')])).toEqual([
+      ['0.02', true],
+      ['0.12', false],
+    ]);
+    await render(safariEvents());
+    await view('Timeline');
+    expect(lane('Long frames')?.textContent).toContain('This browser does not report long frames');
+  });
+
+  it('zooms with its buttons, its keys and a drag across the lanes', async () => {
+    await render();
+    await view('Timeline');
+    await click(container.querySelector('[aria-label="Zoom in"]'));
+    expect(range()).toContain('792 ms – 2376 ms');
+    await act(async () => {
+      container.querySelector('.pf-tl [aria-label="Zoom in"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true }));
+    });
+    expect(range()).toContain('0 – 3.17 s');
+    const target = lane('Images')!;
+    // One event at a time, as a browser sends them: each renders before the next.
+    for (const [type, clientX] of [['pointerdown', 100], ['pointermove', 400], ['pointerup', 400]] as const) {
+      await act(async () => {
+        target.dispatchEvent(new PointerEvent(type, { clientX, button: 0, bubbles: true }));
+      });
+    }
+    expect(range()).toContain('352 ms – 1408 ms');
+  });
+
+  it('zooms in on a box of several requests until they part, and lists requests that overlap in Resources', async () => {
+    const small = [300, 310, 320, 330, 340].map((start, i) => ({ url: `http://localhost:5173/api/part/${i}`, type: 'fetch', start, duration: 5 }));
+    const together = Array.from({ length: 6 }, (_, i) => ({ url: `http://localhost:5173/img/${i}.png`, type: 'img', start: 1_000 + i, duration: 500 - i * 10 }));
+    await render([...pageEvents(), event('perf.resources', { entries: [...small, ...together] })]);
+    await view('Timeline');
+    const merged = boxes('Fetch/XHR').find((box) => box.classList.contains('merged'));
+    expect(merged?.getAttribute('aria-label')).toMatch(/^5 fetch\/xhr · 300 ms – 345 ms · select to zoom in$/);
+    await click(merged);
+    expect(boxes('Fetch/XHR').map((box) => box.textContent)).toEqual(['0', '1', '2', '3', '4']);
+
+    await click(find('.pf-tl-seg button', 'Load'));
+    const overlapping = () => boxes('Images').find((box) => box.classList.contains('merged'));
+    await click(overlapping());
+    await click(overlapping());
+    expect(find('.pf-subbar .tab', 'Resources')?.getAttribute('aria-selected')).toBe('true');
+  });
+});

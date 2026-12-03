@@ -4,6 +4,7 @@ import {
   describeScript,
   looksMinified,
   overlapping,
+  timelineSteps,
   topComponents,
   wholePage,
   type CodePlace,
@@ -20,11 +21,13 @@ import {
   type ScriptPosition,
   type SessionMeta,
   type SourcePosition,
+  type TimelineResourceGroup,
+  type TimelineStep,
 } from '@capybara-devtools/protocol';
 import type { Redactor } from './mcp-redact.js';
 import { clock, count, duration, newest, searchMatcher, sessionHeader } from './mcp-text.js';
 
-export const PERF_SECTIONS = ['summary', 'vitals', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples'] as const;
+export const PERF_SECTIONS = ['summary', 'vitals', 'timeline', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples'] as const;
 export type PerfSection = (typeof PERF_SECTIONS)[number];
 
 export interface PerfTextOptions {
@@ -78,7 +81,27 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
       }
       lines.push(...overviewLines(slice, redact, production));
-      lines.push('', 'Pass section (vitals, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
+      lines.push('', 'Pass section (vitals, timeline, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
+      break;
+    }
+    case 'timeline': {
+      const navigation = slice.navigations.at(-1);
+      if (!navigation) {
+        lines.push('No page load measured yet: the timeline starts with one.');
+        break;
+      }
+      const { steps, omitted } = timelineSteps(slice, navigation, { limit: options.limit ?? 40 });
+      const located = await locateAll(
+        steps.flatMap((step) => (step.kind === 'frame' ? [step.entry] : [])),
+        [],
+        options,
+      );
+      const what = navigation.type === 'soft-navigation' ? 'the route change to' : 'the load of';
+      const shown = steps.map((step) => timelineLine(step, located, redact, production)).filter((line, index) => !matcher || steps[index]!.kind === 'mark' || matcher.test(line));
+      lines.push(
+        `What happened during ${what} ${redact.url(navigation.url)}, in order. Times are page time: 0 is when the page began loading.${omitted > 0 ? ` The ${steps.length} steps that took longest; ${omitted} more left out, pass limit for more.` : ''}`,
+        ...shown,
+      );
       break;
     }
     case 'vitals': {
@@ -376,6 +399,51 @@ function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean):
   const components = topComponents(slice.commits, 3);
   if (components.length > 0) lines.push(`Most React render time: ${components.map((c) => `${c.name} ${duration(c.self)} in ${count(c.commits, 'commit')}`).join(', ')}.`);
   return lines;
+}
+
+const MARK_NAMES: Record<string, string> = {
+  TTFB: 'first byte of the page (TTFB)',
+  FCP: 'first content painted (FCP)',
+  LCP: 'largest content painted (LCP)',
+  DOMContentLoaded: 'DOMContentLoaded',
+  Load: 'load event',
+};
+const GROUP_NAMES: Record<TimelineResourceGroup, [string, string]> = {
+  script: ['script', 'scripts'],
+  style: ['stylesheet', 'stylesheets'],
+  font: ['font', 'fonts'],
+  image: ['image', 'images'],
+  fetch: ['fetch or XHR request', 'fetch and XHR requests'],
+  other: ['other resource', 'other resources'],
+};
+
+function timelineLine(step: TimelineStep, located: Located, redact: Redactor, production: boolean): string {
+  const when = 'end' in step && step.end !== undefined && step.end - step.at >= 1 ? `${at(step.at)}–${at(step.end)}` : at(step.at);
+  switch (step.kind) {
+    case 'mark':
+      return `${when}  ${MARK_NAMES[step.name]}`;
+    case 'resources': {
+      const [one, many] = GROUP_NAMES[step.group];
+      const slowest = step.count === 1 ? `${redact.url(step.slowest.url)} ${duration(step.slowest.duration)}` : `slowest ${redact.url(step.slowest.url)} ${duration(step.slowest.duration)}`;
+      return `${when}  ${count(step.count, one, many)}${step.dev ? ' (dev-server modules)' : ''}: ${slowest}${step.lcp ? '; includes the LCP element' : ''}`;
+    }
+    case 'frame': {
+      const frame = step.entry;
+      if (frame.type !== 'loaf' || frame.scripts.length === 0) return `${when}  long ${frame.type === 'loaf' ? 'frame' : 'task'} ${duration(frame.duration)}`;
+      const longest = frame.scripts.reduce((a, b) => (b.duration > a.duration ? b : a));
+      return `${when}  long frame ${duration(frame.duration)}, blocking ${duration(frame.blocking)}; longest script: ${scriptLine(longest, located, redact, production)}`;
+    }
+    case 'shift': {
+      const sources = step.entry.sources.map((source) => targetText(source.target, production)).filter(Boolean).join(', ');
+      return `${when}  layout shift ${step.entry.value.toFixed(3)}: ${sources || 'an unknown element'}`;
+    }
+    case 'interaction':
+      return `${when}  ${step.entry.type} on ${targetText(step.entry.target, production) || 'an unknown element'}, ${duration(step.entry.duration)} to the next paint`;
+    case 'commit':
+      return `${when}  React commit ${duration(step.entry.duration)}: ${step.entry.components.slice(0, 3).map((component) => `${component.name} ${duration(component.self)}`).join(', ')}`;
+    case 'timing':
+      return `${when}  ${step.entry.kind} ${step.entry.name}${step.entry.duration === undefined ? '' : ` ${duration(step.entry.duration)}`}`;
+  }
 }
 
 function resourceLine(entry: PerfResourceEntry, redact: Redactor): string {

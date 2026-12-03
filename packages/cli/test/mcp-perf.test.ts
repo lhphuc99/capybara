@@ -130,3 +130,47 @@ describe('get_performance on a development build of React', () => {
     }
   });
 });
+
+describe('get_performance timeline', () => {
+  const site = 'http://localhost:5173';
+  const load = () =>
+    readPerf([
+      event('perf.env', { source: 'sdk', build: 'development' }),
+      event('perf.navigation', { id: 1, type: 'navigate', url: `${site}/?token=abc123secret`, start: 0, timing: { responseStart: 300, responseEnd: 306, load: 3_060 } }),
+      event('perf.metric', { name: 'FCP', value: 1_200, rating: 'good', id: 'f', navigation: 1 }),
+      event('perf.metric', { name: 'LCP', value: 2_900, rating: 'needs-improvement', id: 'l', navigation: 1, attribution: { target: 'img.hero', url: `${site}/images/hero.jpg`, ttfb: 300, loadDelay: 420, loadDuration: 1_900, renderDelay: 280 } }),
+      event('perf.resources', {
+        entries: [
+          { url: `${site}/src/main.tsx`, type: 'script', start: 40, duration: 20, dev: true },
+          { url: `${site}/src/App.tsx`, type: 'script', start: 50, duration: 30, dev: true },
+          { url: `${site}/images/hero.jpg`, type: 'img', start: 720, duration: 1_900 },
+        ],
+      }),
+      event('perf.frame', { type: 'loaf', start: 212, duration: 260, blocking: 210, scripts: [{ invoker: 'SCRIPT[type=module]', invokerType: 'classic-script', url: `${site}/src/main.tsx`, start: 214, duration: 236 }] }),
+      event('perf.shift', { start: 2_951, value: 0.12, hadRecentInput: false, sources: [{ target: { selector: 'div.promo-banner', component: 'PromoBanner' } }] }),
+    ]);
+
+  it('tells the newest load in the order things happened, with what held up the LCP', async () => {
+    const text = await performanceText(meta, load(), { section: 'timeline', redact: redactor(true) });
+    const lines = text.split('\n');
+    const start = lines.findIndex((line) => line.startsWith('What happened during the load of'));
+    expect(lines[start]).toContain('http://localhost:5173/?token=[hidden]');
+    expect(lines.slice(start + 1)).toEqual([
+      '0.04 s–0.08 s  2 scripts (dev-server modules): slowest http://localhost:5173/src/App.tsx 30 ms',
+      '0.21 s–0.47 s  long frame 260 ms, blocking 210 ms; longest script: (anonymous) 236 ms  SCRIPT[type=module] · http://localhost:5173/src/main.tsx',
+      '0.30 s  first byte of the page (TTFB)',
+      '0.72 s–2.62 s  1 image: http://localhost:5173/images/hero.jpg 1.90 s; includes the LCP element',
+      '1.20 s  first content painted (FCP)',
+      '2.90 s  largest content painted (LCP)',
+      '2.95 s  layout shift 0.120: div.promo-banner (in PromoBanner)',
+      '3.06 s  load event',
+    ]);
+  });
+
+  it('keeps the longest steps within the limit, the marks always, and says how many it left out', async () => {
+    const text = await performanceText(meta, load(), { section: 'timeline', redact: redactor(true), limit: 5 });
+    expect(text).toContain('The 5 steps that took longest; 3 more left out, pass limit for more.');
+    expect(text).toContain('first byte of the page (TTFB)');
+    expect(text).not.toContain('layout shift');
+  });
+});

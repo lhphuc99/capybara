@@ -17,7 +17,7 @@ import { perfCommand } from '../../connection';
 import { formatTime } from '../../format';
 import { showToast } from '../../toast';
 
-export type View = 'overview' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'renders';
+export type View = 'overview' | 'timeline' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'renders';
 
 /** What every part of the tab reads: the session, the navigation shown and its entries. */
 export interface PerfContext {
