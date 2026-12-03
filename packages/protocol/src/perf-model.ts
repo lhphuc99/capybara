@@ -434,7 +434,7 @@ export interface ScriptView {
  */
 export function describeScript(script: Pick<PerfScript, 'url' | 'fn' | 'invokerType'>, located?: SourcePosition | null): ScriptView {
   const name = located?.name || script.fn || '';
-  const origin = packageOf(located?.file) ?? packageOf(script.url);
+  const origin = (located?.package ? { name: located.package } : undefined) ?? packageOf(located?.file) ?? packageOf(script.url);
   if (!origin) return { name, kind: 'app' };
   const pkg = origin.name;
   // React listens at the root for every event, so its event listeners are it dispatching one.

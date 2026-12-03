@@ -1,3 +1,5 @@
+import { sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { ScriptPosition, SourcePosition } from '@capybara-devtools/protocol';
 import { AnyMap, originalPositionFor, sourceContentFor, type TraceMap } from '@jridgewell/trace-mapping';
 import { functionNameAt, lineOf } from './function-names.js';
@@ -64,7 +66,9 @@ export async function mapScriptPositions(positions: readonly ScriptPosition[], o
       if (!generated || !Number.isInteger(generated.line) || !Number.isInteger(generated.column) || generated.column < 0) return null;
       const found = originalPositionFor(loaded.map, generated);
       if (found.source === null || found.line === null || found.column === null) return null;
-      return { file: displayPath(found.source, origin), line: found.line, column: found.column + 1, ...nameAt(loaded.map, found.source, found.line, found.column, found.name) };
+      const file = displayPath(found.source, origin);
+      const sdk = ownPackage(file);
+      return { file, line: found.line, column: found.column + 1, ...nameAt(loaded.map, found.source, found.line, found.column, found.name), ...(sdk && { package: sdk }) };
     }),
   );
 }
@@ -171,9 +175,24 @@ function decodeDataUrl(url: string): string {
   return meta.includes(';base64') ? Buffer.from(data, 'base64').toString('utf8') : decodeURIComponent(data);
 }
 
+/**
+ * Capybara's own SDK packages, when this server runs from the repo: its example apps link them in, and a dev server
+ * then serves them from where they are, not from `node_modules`. Their code is Capybara's, not the app's.
+ */
+const SDK_PACKAGES = (() => {
+  const repo = /^(.*)[\\/]packages[\\/]cli[\\/](?:dist|src)[\\/]?$/.exec(fileURLToPath(new URL('.', import.meta.url)))?.[1];
+  return repo ? ['core', 'web', 'protocol', 'react-native'].map((name) => ({ dir: `${repo}${sep}packages${sep}${name}${sep}`, name: `@capybara-devtools/${name}` })) : [];
+})();
+
+function ownPackage(file: string): string | undefined {
+  return SDK_PACKAGES.find((sdk) => file.startsWith(sdk.dir))?.name;
+}
+
 /** A source as people read it: `src/App.tsx` on the dev server, a file path, or the project path of a bundler URL. */
 function displayPath(source: string, origin: string): string {
   const base = resolvable(origin);
+  // Vite serves a file outside the project, such as a linked package, at `/@fs/` and its absolute path.
+  if (source.startsWith(`${base}/@fs/`)) return decodeURIComponent(source.slice(base.length + 4).replace(/[?#].*$/, ''));
   if (source.startsWith(`${base}/`)) return source.slice(base.length + 1).replace(/[?#].*$/, '');
   if (source.startsWith('file://')) {
     try {

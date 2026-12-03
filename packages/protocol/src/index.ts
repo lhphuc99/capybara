@@ -904,6 +904,8 @@ export interface SourcePosition {
   name?: string;
   /** A production build put the function into its caller: the place is where the caller calls it. */
   inlined?: boolean;
+  /** The npm package the file is of, when its path does not say: one linked in from elsewhere, as in a monorepo. */
+  package?: string;
 }
 
 // ---------------------------------------------------------------------------

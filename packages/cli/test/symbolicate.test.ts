@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import type { CapybaraEvent } from '@capybara-devtools/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
@@ -218,6 +219,8 @@ const SHOP = {
   onSave: { at: SHOP_BUNDLE.indexOf('()=>a'), line: 9, column: 'const onSave = useCallback('.length },
 };
 
+const REPO = fileURLToPath(new URL('../../../', import.meta.url));
+
 /** A dev server with a Vite-style module (inline map) and a Next.js-style chunk (sectioned map in a file). */
 async function fakeDevServer(host = '127.0.0.1') {
   const requested: string[] = [];
@@ -245,6 +248,8 @@ async function fakeDevServer(host = '127.0.0.1') {
     '/_next/static/chunks/page.js.map': JSON.stringify(pageMap),
     '/src/elsewhere.js': 'x();\n//# sourceMappingURL=http://cdn.example.test/elsewhere.js.map',
     '/assets/index-3f9a.js': `${SHOP_BUNDLE}\n//# sourceMappingURL=index-3f9a.js.map`,
+    // Capybara's SDK as an example app of the repo gets it: linked in, served by Vite from where it is.
+    [`/@fs${REPO}packages/core/dist/renders.js`]: `function walk() {}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify({ version: 3, sources: ['../src/renders.ts'], names: [], mappings: segment(0, 0, 4, 2) })).toString('base64')}`,
     '/assets/index-3f9a.js.map': JSON.stringify(shopMap),
   };
   const server = http.createServer((req, res) => {
@@ -388,6 +393,12 @@ describe('script positions of long frames', () => {
       { file: 'src/Shop.tsx', line: 8, column: SHOP.inlined.column + 1, name: 'slowFormat', inlined: true },
       { file: 'src/Shop.tsx', line: 10, column: SHOP.onSave.column + 1 },
     ]);
+  });
+
+  it('gives a file Vite serves from outside the project its own path, and knows Capybara’s own SDK by it', async () => {
+    const dev = await fakeDevServer();
+    const [mapped] = await mapScriptPositions([{ url: `${dev.origin}/@fs${REPO}packages/core/dist/renders.js`, line: 1, column: 1 }], dev.origin, AbortSignal.timeout(5_000));
+    expect(mapped).toEqual({ file: `${REPO}packages/core/src/renders.ts`, line: 5, column: 3, package: '@capybara-devtools/core' });
   });
 
   it('maps the scripts of a page in an Android emulator, which loads them from 10.0.2.2', async () => {
