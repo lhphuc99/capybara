@@ -121,14 +121,16 @@
 
             <article class="showcase-row">
               <div class="showcase-text">
-                <h3>Find what makes a page slow</h3>
+                <h3>Find what makes a page slow, and what to fix</h3>
                 <p>
                   LCP, INP, CLS, FCP and TTFB for each page load and route, each with what caused it: the image that painted last
-                  and whether it waited on the server, the click behind INP, the element that moved. Next to them, the page's
-                  slowest interactions, longest frames, React renders and resources. The Web Vitals are measured by Google's
-                  <code>web-vitals</code> library, the way Chrome measures them, and rated against Google's thresholds;
-                  interactions, frames and resources are the browser's own timings, and render times React's. A page on a
-                  phone, or inside a mobile app's WebView, is measured the same way, on the phone itself.
+                  and whether it waited on the server, the click behind INP, the element that moved. Below them, what to fix,
+                  the most at stake first, each with why, what to do and the line of your code: an LCP image found late or
+                  lazy-loaded, a handler that keeps a click busy, an image with no size that moves the page, images larger than
+                  they are shown. The Web Vitals are measured by Google's <code>web-vitals</code> library, the way Chrome
+                  measures them, and rated against Google's thresholds; interactions, frames and resources are the browser's
+                  own timings, and render times React's. A page on a phone, or inside a mobile app's WebView, is measured the
+                  same way, on the phone itself.
                 </p>
               </div>
               <figure class="window">
@@ -143,7 +145,7 @@
                     width="1280"
                     height="620"
                     loading="lazy"
-                    alt="The Performance tab: a page's Web Vitals with what caused each, and its slowest interactions, longest frames, React renders, resources and layout shifts."
+                    alt="The Performance tab: a page's Web Vitals with what caused each, and what to fix first: a click that spends 360 ms in JavaScript, with why, what to do and the line of code."
                   />
                 </picture>
               </figure>
@@ -154,9 +156,10 @@
                 <h3>See why a click was slow</h3>
                 <p>
                   Each click, tap or key press split into input delay, processing and paint: the handler that ran and the line
-                  where you wired it, one click from your editor, the React components that rendered and for how long, and the
-                  scripts behind a long frame. Set a baseline, change the code, do the same again, and see how much faster it
-                  got. Numbers from a development build say so; you can also
+                  where you wired it, one click from your editor, the React components that rendered and for how long, and
+                  with <a href="https://github.com/lhphuc99/capybara#which-functions-ran">one header on your dev server</a>,
+                  the functions that took the time and the call tree. Set a baseline, change the code, do the same again, and
+                  see how much faster it got. Numbers from a development build say so; you can also
                   <a href="https://github.com/lhphuc99/capybara#why-a-page-is-slow-web">measure a production build</a>.
                 </p>
               </div>
@@ -172,7 +175,34 @@
                     width="1280"
                     height="620"
                     loading="lazy"
-                    alt="A slow click explained: 420 ms to the next paint, 236 ms of it React rendering ProductList, with the long frame and its scripts on one time axis."
+                    alt="A slow click explained: 420 ms to the next paint, 236 ms of it React rendering, and the functions that took the time, ProductRow first."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>Follow the page load, step by step</h3>
+                <p>
+                  The page load and what ran after it on one time axis: the document, each kind of resource, long frames,
+                  interactions, layout shifts and React renders, with the first paint, the LCP and route changes marked. Drag
+                  across it to zoom in, and click a box for what it was.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-timeline-dark.webp 1x, ./src/assets/screenshots/performance-timeline-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-timeline-light.webp"
+                    srcset="./src/assets/screenshots/performance-timeline-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="The timeline of a page load: the document, fonts, images, requests, long frames, a layout shift, an interaction and React renders, with TTFB, FCP, LCP and load marked."
                   />
                 </picture>
               </figure>

@@ -350,6 +350,7 @@ function perfEvents() {
     timeOrigin: START,
     entryTypes: ['event', 'first-input', 'largest-contentful-paint', 'layout-shift', 'long-animation-frame', 'longtask', 'mark', 'measure', 'navigation', 'paint', 'resource'],
     react: { version: '19.2.3', profiling: true },
+    profiler: { state: 'on', interval: 10 },
   });
   at(310, 'perf.navigation', { id: 0, type: 'navigate', url: `${site}/`, start: 0, timing: { requestStart: 4, responseStart: 300, responseEnd: 306, domInteractive: 690, domContentLoaded: 1_020, load: 3_060, transferSize: 1_840, protocol: 'http/1.1' } });
   at(310, 'perf.metric', { name: 'TTFB', value: 300, rating: 'good', id: 'v5-ttfb', navigation: 0, attribution: { waiting: 2, cache: 0, dns: 0, connection: 1, request: 297 } });
@@ -360,8 +361,19 @@ function perfEvents() {
     rating: 'needs-improvement',
     id: 'v5-lcp',
     navigation: 0,
-    attribution: { target: 'main.home > img.hero', url: `${site}/images/hero.jpg`, ttfb: 300, loadDelay: 420, loadDuration: 1_900, renderDelay: 280 },
+    attribution: {
+      target: 'main.home > img.hero',
+      component: 'Hero',
+      source: { file: 'src/home/Hero.tsx', line: 12, column: 7 },
+      url: `${site}/images/hero.jpg`,
+      element: { tag: 'img', natural: [2400, 1350], shown: [1200, 675] },
+      ttfb: 300,
+      loadDelay: 420,
+      loadDuration: 1_900,
+      renderDelay: 280,
+    },
   });
+  at(4_100, 'perf.page', { navigation: 0, dpr: 2, viewport: 'width=device-width, initial-scale=1', elements: 1_184 });
 
   const modules = ['@vite/client', 'src/main.tsx', 'node_modules/.vite/deps/react.js', 'node_modules/.vite/deps/react-dom_client.js', 'src/App.tsx', 'src/routes.tsx'];
   for (let i = 0; modules.length < 118; i++) modules.push(`src/${['components', 'cart', 'catalog', 'hooks', 'styles'][i % 5]}/module-${i}.tsx`);
@@ -386,7 +398,14 @@ function perfEvents() {
 
   const banner = { selector: 'main.home > div.promo-banner', component: 'PromoBanner' };
   at(2_951, 'perf.shift', { start: 2_951, value: 0.12, hadRecentInput: false, sources: [{ target: banner, from: [0, 64, 1280, 0], to: [0, 64, 1280, 96] }, { target: { selector: 'main.home > section.list', component: 'ProductList' }, from: [0, 64, 1280, 900], to: [0, 160, 1280, 900] }] });
-  at(3_402, 'perf.shift', { start: 3_402, value: 0.05, hadRecentInput: false, sources: [{ target: { selector: 'section.list > img.product-thumb:nth-of-type(2)' }, from: [312, 400, 280, 0], to: [312, 400, 280, 210] }] });
+  const thumb = { selector: 'section.list > img.product-thumb:nth-of-type(2)', component: 'ProductCard', source: { file: 'src/catalog/ProductCard.tsx', line: 22, column: 9 } };
+  at(3_402, 'perf.shift', {
+    start: 3_402,
+    value: 0.05,
+    hadRecentInput: false,
+    sources: [{ target: { selector: 'section.list > div.product-card:nth-of-type(3)' }, from: [0, 400, 1_280, 200], to: [0, 610, 1_280, 200] }],
+    causes: [{ kind: 'image', target: thumb, url: `${site}/images/products/tea-02.webp` }],
+  });
   at(3_918, 'perf.shift', { start: 3_918, value: 0.01, hadRecentInput: false, sources: [{ target: { selector: 'footer.site-footer' }, from: [0, 1_400, 1_280, 120], to: [0, 1_412, 1_280, 120] }] });
   at(6_140, 'perf.shift', { start: 6_140, value: 0.03, hadRecentInput: true, sources: [{ target: { selector: 'section.list', component: 'ProductList' }, from: [0, 160, 1_280, 900], to: [0, 220, 1_280, 900] }] });
   at(3_920, 'perf.metric', { name: 'CLS', value: 0.18, rating: 'needs-improvement', id: 'v5-cls', navigation: 0, attribution: { target: 'main.home > div.promo-banner', time: 2_951, value: 0.12, loadState: 'complete' } });
@@ -410,6 +429,23 @@ function perfEvents() {
   interaction(9, 2_104, 'click', { selector: 'button.menu-toggle', text: 'Menu', component: 'NavBar', handler: 'onToggle' }, [6, 34, 16]);
   interaction(47, 9_840, 'click', { selector: 'div.toast > button.toast-close', text: 'Close', component: 'Toast', handler: 'onClose' }, [2, 22, 24]);
   interaction(33, 7_402, 'click', { selector: 'input#qty', text: 'Quantity', component: 'Quantity' }, [1, 18, 21]);
+  // The page's sampled call stacks during "Add to cart": totals worked out the slow way, then React's render.
+  const app = (file) => `${site}/src/${file}`;
+  const resources = [reactDom, app('cart/useCart.ts'), app('cart/totals.ts'), app('catalog/price.ts'), app('catalog/ProductList.tsx'), app('catalog/ProductRow.tsx')];
+  const frames = [
+    { name: 'dispatchDiscreteEvent', resource: 0, line: 6_602, column: 30 },
+    { name: 'onAddToCart', resource: 1, line: 31, column: 24 },
+    { name: 'recalculateTotals', resource: 2, line: 8, column: 26 },
+    { name: 'formatPrice', resource: 3, line: 5, column: 20 },
+    { name: 'renderWithHooks', resource: 0, line: 4_120, column: 25 },
+    { name: 'ProductList', resource: 4, line: 14, column: 21 },
+    { name: 'ProductRow', resource: 5, line: 9, column: 20 },
+    { name: 'performWorkUntilDeadline', resource: 0, line: 412, column: 40 },
+  ];
+  const stacks = [{ frame: 0 }, { frame: 1, parent: 0 }, { frame: 2, parent: 1 }, { frame: 3, parent: 2 }, { frame: 7 }, { frame: 4, parent: 4 }, { frame: 5, parent: 5 }, { frame: 6, parent: 6 }];
+  const ran = [-1, -1, 1, 2, 2, 3, 2, 2, 3, 2, 2, 3, 2, 3, 2, 0, 4, 5, 7, 7, 6, 7, 7, 7, 6, 7, 7, 7, 6, 7, 7, 7, 6, 7, 7, 5, 4, 7, -1, -1, -1, -1];
+  at(9_400, 'perf.profile', { start: 8_392, end: 8_852, interval: 10, resources, frames, stacks, times: ran.map((_, i) => 12 + i * 10), stackOf: ran });
+
   at(9_000, 'perf.metric', {
     name: 'INP',
     value: 420,

@@ -2,7 +2,7 @@
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
 //   node scripts/screenshots.mjs [scene ...]   scenes: network, why, logs, storage, state, performance,
-//   performance-interaction, remote, remote-phone, og
+//   performance-interaction, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -116,6 +116,15 @@ const scenes = {
       await page.click('.pf-subbar [role=tab]', 'Interactions');
       await page.click('.pf-body [role=option]', 'button#save');
       await page.waitFor('.pf-lanes');
+    },
+  },
+  'performance-timeline': {
+    app: apps.web,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Performance');
+      await page.click('.pf-subbar [role=tab]', 'Timeline');
+      await page.waitFor('.pf-tl-box');
     },
   },
   remote: {
