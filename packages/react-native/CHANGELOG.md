@@ -1,5 +1,14 @@
 # @capybara-devtools/react-native
 
+## 0.9.0
+
+### Patch Changes
+
+- Updated dependencies [2651a9e]
+- Updated dependencies [55e1bd7]
+  - @capybara-devtools/core@0.9.0
+  - @capybara-devtools/protocol@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes
