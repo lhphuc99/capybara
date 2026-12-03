@@ -216,6 +216,24 @@ describe('perf model', () => {
     expect(wholePage(emptySessionModel().perf)).toBeUndefined();
   });
 
+  it('keeps what the page is made of with its navigation, the latest for the whole page, and why going back reloaded it', () => {
+    const facts = (navigation: number, elements: number) =>
+      event('perf.page', { navigation, dpr: 2, viewport: null, elements, images: Array.from({ length: 12 }, (_, i) => ({ url: `http://localhost:5173/${i}.jpg`, natural: [800, 600], shown: [80, 60] })) });
+    const { perf } = apply([
+      facts(578, 900),
+      pageLoad(),
+      routeOne(),
+      facts(585, 1_600),
+      // Sent again with its timing, the navigation keeps what came before.
+      event('perf.navigation', { id: 578, type: 'navigate', url: 'http://localhost:5173/', start: 0, notRestored: ['unload-listener', 3 as unknown as string] }),
+      event('perf.page', { navigation: 7, elements: 'many' } as never),
+    ]);
+    const [load, route] = perf.navigations;
+    expect([load?.page?.elements, load?.page?.images?.length, load?.notRestored, route?.page?.elements]).toEqual([900, 10, ['unload-listener'], 1_600]);
+    expect(wholePage(perf)?.page?.elements).toBe(1_600);
+    expect(perf.navigations).toHaveLength(2);
+  });
+
   it('takes a baseline of the Web Vitals and of the slowest interaction with each element, and finds it again', () => {
     const press = (id: number, type: string, duration: number, target: EventPayloads['perf.interaction']['target']) =>
       event('perf.interaction', { id, type, target, start: id * 100, duration, inputDelay: 2, processing: duration - 30, presentation: 28 });

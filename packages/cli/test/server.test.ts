@@ -770,15 +770,20 @@ describe('performance events', () => {
       interactionAt(4),
       log(5),
       stateChange(6),
+      // What the page is made of, read after load and again when a viewer asked: one per navigation.
+      perfEvent(7, 'perf.page', { navigation: 7, dpr: 1, viewport: null, elements: 90 }),
+      perfEvent(8, 'perf.page', { navigation: 7, dpr: 1, viewport: null, elements: 95 }),
     ]);
 
     ui.send({ t: 'clear', sessionId: 'app-1', scope: 'perf' });
     await ui.next((m) => m.t === 'cleared' && m.scope === 'perf');
-    expect(kindsOf((await load()).events)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1, log: 1, 'state.change': 1 });
+    expect(kindsOf((await load()).events)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1, 'perf.page': 1, log: 1, 'state.change': 1 });
 
     ui.send({ t: 'clear', sessionId: 'app-1' });
     await ui.next((m) => m.t === 'cleared' && m.scope === undefined);
-    expect(kindsOf((await load()).events)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1 });
+    const kept = (await load()).events;
+    expect(kindsOf(kept)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1, 'perf.page': 1 });
+    expect(kept.find((event: { kind: string }) => event.kind === 'perf.page')).toMatchObject({ payload: { elements: 95 } });
   });
 
   it('numbers what a bridge in this process adds after the app\'s events, and still takes the app\'s next ones', async () => {

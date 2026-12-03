@@ -9,7 +9,7 @@ export { consolePlugin, type ConsolePluginOptions } from './plugins/console.js';
 export { networkPlugin } from './plugins/network.js';
 export type { NetworkPluginOptions } from './plugins/network.js';
 export { observePerformance, performancePlugin, sampleStacks } from './plugins/performance/index.js';
-export type { ObserveOptions, PerfEmit, PerformancePlatform, PerformancePluginOptions, SamplerOptions, StackSampler, WebVitalsLike } from './plugins/performance/index.js';
+export type { ObserveOptions, PerfCollector, PerfEmit, PerformancePlatform, PerformancePluginOptions, SamplerOptions, StackSampler, WebVitalsLike } from './plugins/performance/index.js';
 export { hookWebSockets } from './plugins/websocket.js';
 export type { WebSocketEventKind, WebSocketHookOptions } from './plugins/websocket.js';
 export { storagePlugin } from './plugins/storage.js';

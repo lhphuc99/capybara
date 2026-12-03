@@ -444,9 +444,36 @@ export interface PerfNavigationPayload {
     dns?: number;
     connect?: number;
     tls?: number;
+    /** Redirects before the page's own request, when they stayed on its origin. */
+    redirect?: number;
     transferSize?: number;
     protocol?: string;
   };
+  /**
+   * A back/forward navigation the browser did not restore from its back/forward cache, and why, as it says
+   * (`notRestoredReasons`, Chrome): e.g. `unload-listener`, `response-cache-control-no-store`.
+   */
+  notRestored?: string[];
+}
+
+/** The LCP element as the page had it when the browser named it. Sizes are [width, height]. */
+export interface PerfLcpElement {
+  /** `img`, `image`, `video`, or another tag: text, or a CSS background image. */
+  tag: string;
+  /** `loading="lazy"`: the browser asks for the image only once layout shows it in view. */
+  lazy?: true;
+  /** `fetchpriority`, when set. */
+  priority?: 'high' | 'low';
+  /** A `<link rel="preload" as="image">` asks for the same file. */
+  preloaded?: true;
+  /** No width and height, nor an aspect ratio, given: it takes its room only once it has loaded. */
+  sized?: false;
+  /** The image file's own pixels. */
+  natural?: [number, number];
+  /** CSS pixels it is painted at, from the area the browser painted. */
+  shown?: [number, number];
+  /** A CSS background image, which the browser finds only after the styles that set it. */
+  background?: true;
 }
 
 interface PerfMetricBase {
@@ -484,6 +511,7 @@ export type PerfMetricPayload =
         component?: string;
         source?: CodePlace;
         url?: string;
+        element?: PerfLcpElement;
         ttfb: number;
         loadDelay: number;
         loadDuration: number;
@@ -518,12 +546,29 @@ export interface PerfInteractionPayload {
 /** x, y, width, height in CSS pixels. */
 export type PerfRect = [number, number, number, number];
 
+/**
+ * What likely moved the page: the browser tells what moved, not what pushed it. Found in the page as the shift came:
+ * media given no size that finished loading just before, above what moved, by about its own height; a web font
+ * that finished just before; an animation of a property that changes layout.
+ */
+export interface PerfShiftCause {
+  kind: 'image' | 'iframe' | 'video' | 'font' | 'animation';
+  /** The media element, or the animated one. */
+  target?: PerfTarget;
+  /** The media's or the font's file. */
+  url?: string;
+  family?: string;
+  /** The animated property, e.g. `height`. */
+  property?: string;
+}
+
 export interface PerfShiftPayload {
   start: number;
   value: number;
   /** Within 500 ms of input, so it does not count toward CLS. */
   hadRecentInput: boolean;
   sources: Array<{ target?: PerfTarget; from?: PerfRect; to?: PerfRect }>;
+  causes?: PerfShiftCause[];
   skipped?: number;
 }
 
@@ -578,8 +623,52 @@ export interface PerfResource {
   protocol?: string;
   status?: number;
   renderBlocking?: boolean;
+  /** `Content-Encoding` as the browser got it (`contentEncoding`, Chrome), e.g. `br`, `gzip`; empty when none. */
+  encoding?: string;
+  /** Where the browser took it from besides the network (`deliveryType`), e.g. `cache`. */
+  delivery?: string;
   /** A module of the dev server (Vite, Next.js), which the UI can hide. */
   dev?: boolean;
+}
+
+/** An image of the page worth a word: larger than it is shown, out of view and not lazy, or given no size. */
+export interface PerfPageImage {
+  target?: PerfTarget;
+  url: string;
+  /** The file's own pixels, [width, height]. */
+  natural: [number, number];
+  /** CSS pixels it is shown at. */
+  shown: [number, number];
+  lazy?: true;
+  /** Far below the first screen, or beside it. */
+  offscreen?: true;
+  /** It has `srcset` or a `<picture>`: the browser picked the file, so its size says less. */
+  responsive?: true;
+  sized?: false;
+}
+
+export interface PerfPageFont {
+  family: string;
+  /** `font-display`: `auto` and `block` hide text until the font is in, `swap` shows a fallback first. */
+  display: string;
+  status: string;
+}
+
+/** What the page is made of, read once after it loaded and when a viewer asks again (`inspect`). */
+export interface PerfPagePayload {
+  /** The `PerfNavigationPayload.id` it is about. */
+  navigation: number;
+  dpr: number;
+  /** The `<meta name="viewport">` content; null when the page has none. */
+  viewport: string | null;
+  /** A touch screen, where the viewport tag decides how the page is laid out and pressed. */
+  touch?: true;
+  /** Elements in the document. */
+  elements: number;
+  images?: PerfPageImage[];
+  fonts?: PerfPageFont[];
+  /** It stopped at its time budget or at the images it reads: the lists are of the part read. */
+  partial?: true;
 }
 
 export interface PerfResourcesPayload {
@@ -694,6 +783,7 @@ export interface EventPayloads {
   'perf.render': PerfRenderPayload;
   'perf.samples': PerfSamplesPayload;
   'perf.profile': PerfProfilePayload;
+  'perf.page': PerfPagePayload;
 }
 
 export type EventKind = keyof EventPayloads;
@@ -781,6 +871,8 @@ export interface PerformanceCommands {
   monitor: { params: { ttl: number }; result: { until: number } };
   /** Outline the element in the page for a moment. */
   highlight: { params: { selector: string }; result: { found: boolean } };
+  /** Read what the page is made of again (`perf.page`), as after it loaded; at most once every 10 s. */
+  inspect: { params: undefined; result: { sent: boolean } };
   /** Stop sampling call stacks while `hold` is true, e.g. while the DevTools protocol records a trace of the page. */
   profile: { params: { hold: boolean }; result: { state: NonNullable<PerfEnvPayload['profiler']>['state'] } };
 }

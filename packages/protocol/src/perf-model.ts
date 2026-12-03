@@ -8,6 +8,7 @@ import type {
   PerfMetricPayload,
   PerfNavigationPayload,
   PerfNavigationType,
+  PerfPagePayload,
   PerfProfilePayload,
   PerfRating,
   PerfResource,
@@ -18,6 +19,7 @@ import type {
   PerfTimingPayload,
   SourcePosition,
 } from './index.js';
+import { PERF_MAX_NOT_RESTORED, PERF_MAX_PAGE_FONTS, PERF_MAX_PAGE_IMAGES } from './limits.js';
 
 // What a session's `perf.*` events add up to, as the UI shows it and `capybara mcp` reports it.
 
@@ -32,7 +34,8 @@ export type PerfEvent =
   | EventOf<'perf.timing'>
   | EventOf<'perf.render'>
   | EventOf<'perf.samples'>
-  | EventOf<'perf.profile'>;
+  | EventOf<'perf.profile'>
+  | EventOf<'perf.page'>;
 
 interface Recorded {
   seq: number;
@@ -63,10 +66,15 @@ export interface PerfNavigationView {
   /** Page time; missing until its `perf.navigation` arrives. */
   start?: number;
   timing?: PerfNavigationPayload['timing'];
+  notRestored?: string[];
   /** The latest value of each metric. */
   metrics: { [N in PerfMetricName]?: Extract<PerfMetricEntry, { name: N }> };
+  /** What the page was made of, read after it loaded or when a viewer asked again. */
+  page?: PerfPageEntry;
   seq: number;
 }
+
+export type PerfPageEntry = PerfPagePayload & Recorded;
 
 export type PerfListKind = 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles';
 
@@ -174,8 +182,19 @@ export function applyPerfEvent(
       const draft = editable(slice, owned);
       const navigations = editableList(draft, 'navigations', owned);
       const index = navigations.findIndex((known) => known.id === nav.id);
-      const metrics = index >= 0 ? navigations[index]!.metrics : {};
-      const view: PerfNavigationView = { id: nav.id, type: nav.type, url: nav.url, start: nav.start, timing: nav.timing, metrics, seq: event.seq };
+      const known = index >= 0 ? navigations[index] : undefined;
+      const notRestored = Array.isArray(nav.notRestored) ? nav.notRestored.filter((reason) => typeof reason === 'string').slice(0, PERF_MAX_NOT_RESTORED) : [];
+      const view: PerfNavigationView = {
+        id: nav.id,
+        type: nav.type,
+        url: nav.url,
+        start: nav.start,
+        timing: nav.timing,
+        ...(notRestored.length > 0 && { notRestored }),
+        metrics: known?.metrics ?? {},
+        ...(known?.page && { page: known.page }),
+        seq: event.seq,
+      };
       if (index >= 0) navigations.splice(index, 1);
       insertByStart(navigations, view);
       if (navigations.length > max.navigations) navigations.splice(0, navigations.length - max.navigations);
@@ -260,6 +279,32 @@ export function applyPerfEvent(
       trim(list, max.profiles);
       return draft;
     }
+    case 'perf.page': {
+      const page = event.payload;
+      if (typeof page?.navigation !== 'number' || typeof page.elements !== 'number' || typeof page.dpr !== 'number') return slice;
+      const draft = editable(slice, owned);
+      const navigations = editableList(draft, 'navigations', owned);
+      let index = navigations.findIndex((known) => known.id === page.navigation);
+      if (index < 0) {
+        navigations.push({ id: page.navigation, type: 'unknown', url: '', metrics: {}, seq: event.seq });
+        index = navigations.length - 1;
+        if (navigations.length > max.navigations) {
+          navigations.splice(0, 1);
+          index--;
+        }
+      }
+      const entry: PerfPageEntry = {
+        ...page,
+        ...(Array.isArray(page.images) && { images: page.images.slice(0, PERF_MAX_PAGE_IMAGES) }),
+        ...(Array.isArray(page.fonts) && { fonts: page.fonts.slice(0, PERF_MAX_PAGE_FONTS) }),
+        seq: event.seq,
+        ts: event.ts,
+      };
+      if (!Array.isArray(page.images)) delete entry.images;
+      if (!Array.isArray(page.fonts)) delete entry.fonts;
+      navigations[index] = { ...navigations[index]!, page: entry };
+      return draft;
+    }
     case 'perf.samples': {
       const { source, samples } = event.payload;
       if (!Array.isArray(samples)) return slice;
@@ -303,7 +348,9 @@ export function wholePage(slice: Pick<PerfSlice, 'navigations'>): PerfNavigation
     metrics.FCP ??= later.FCP;
     metrics.TTFB ??= later.TTFB;
   }
-  return { ...first, metrics };
+  // What the page is made of now: read again on a later route, it describes that one.
+  const page = [...slice.navigations].reverse().find((navigation) => navigation.page)?.page;
+  return { ...first, metrics, ...(page && { page }) };
 }
 
 /** Entries of one navigation: from its start up to the next one's. */

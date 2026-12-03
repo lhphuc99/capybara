@@ -556,7 +556,8 @@ describe('observePerformance', () => {
     expect(run.events).toEqual([]);
     run.online();
     run.flush();
-    expect(run.events.map((event) => event.kind)).toEqual(['perf.interaction', 'perf.timing']);
+    // What the page is made of was read a second after it loaded, and waited too.
+    expect(run.events.map((event) => event.kind)).toEqual(['perf.page', 'perf.interaction', 'perf.timing']);
   });
 
   it('keeps the longest scripts of a long frame, and the frames during a slow interaction first', () => {
@@ -745,5 +746,190 @@ describe('observePerformance', () => {
     FakeObserver.push('event', event('click', 2, 10, 64, 12, 40, button('go', 'Go')));
     run.flush();
     expect(run.of('perf.interaction')[0]).toMatchObject({ id: 2, target: { selector: 'button#go', text: 'Go' } });
+  });
+});
+
+describe('what the page is made of, and why it moved', () => {
+  /** Lays an element out where the test says: happy-dom lays nothing out. */
+  const place = (element: Element, box: { x?: number; y: number; width: number; height: number }) => {
+    const rect = { x: box.x ?? 0, y: box.y, width: box.width, height: box.height, top: box.y, left: box.x ?? 0, right: (box.x ?? 0) + box.width, bottom: box.y + box.height };
+    element.getBoundingClientRect = () => rect as DOMRect;
+  };
+  const picture = (src: string, natural?: [number, number], attributes = '') => {
+    const holder = document.createElement('div');
+    holder.innerHTML = `<img src="${src}" ${attributes}>`;
+    const image = holder.firstElementChild as HTMLImageElement;
+    document.body.append(image);
+    if (natural) Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: natural[0] }, naturalHeight: { value: natural[1] } });
+    return image;
+  };
+  /** As a browser computes it: width and height attributes become a ratio, nothing given stays `auto`. */
+  const computed = () =>
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      (element: Element) => ({ aspectRatio: element.hasAttribute('width') && element.hasAttribute('height') ? 'auto 3 / 2' : 'auto', position: 'static' }) as unknown as CSSStyleDeclaration,
+    );
+  const resources = (...entries: Array<{ name: string; responseEnd: number }>) => vi.spyOn(performance, 'getEntriesByType').mockReturnValue(entries as unknown as PerformanceEntryList);
+
+  beforeEach(() => {
+    vi.stubGlobal('requestIdleCallback', undefined);
+    computed();
+  });
+
+  it('tells what the LCP element was: lazy, its priority, its size, a preload', () => {
+    const reports: Record<string, (metric: any) => void> = {};
+    const vitals = Object.fromEntries(['onLCP', 'onINP', 'onCLS', 'onFCP', 'onTTFB'].map((name) => [name, (report: (metric: any) => void) => (reports[name] = report)])) as unknown as WebVitalsLike;
+    const run = start({ vitals });
+    document.head.innerHTML = '<link rel="preload" as="image" href="http://localhost:5173/other.jpg">';
+    const hero = picture('http://localhost:5173/hero.jpg', [2400, 900], 'loading="lazy" fetchpriority="low"');
+    const lcp = (element: Element, url?: string, size = 270_000) =>
+      reports.onLCP!({ name: 'LCP', value: 2_900, rating: 'needs-improvement', id: 'v6-1', navigationId: 1, navigationType: 'navigate', attribution: { url, timeToFirstByte: 300, resourceLoadDelay: 900, resourceLoadDuration: 1_200, elementRenderDelay: 500, lcpEntry: { element, size } } });
+    lcp(hero, 'http://localhost:5173/hero.jpg');
+    run.flush();
+    // The painted area at the image's own ratio: 270,000 px² at 8:3.
+    expect(run.of('perf.metric')[0].attribution.element).toEqual({ tag: 'img', lazy: true, priority: 'low', sized: false, natural: [2400, 900], shown: [849, 318] });
+
+    document.head.innerHTML = '<link rel="preload" as="image" href="http://localhost:5173/hero.jpg">';
+    const sized = picture('http://localhost:5173/hero.jpg', [1200, 800], 'width="600" height="400" fetchpriority="high"');
+    lcp(sized, 'http://localhost:5173/hero.jpg', 240_000);
+    run.flush();
+    expect(run.of('perf.metric').at(-1).attribution.element).toEqual({ tag: 'img', priority: 'high', preloaded: true, natural: [1200, 800], shown: [600, 400] });
+
+    // A CSS background: the element is not the image.
+    const banner = document.createElement('section');
+    document.body.append(banner);
+    lcp(banner, 'http://localhost:5173/bg.jpg');
+    run.flush();
+    expect(run.of('perf.metric').at(-1).attribution.element).toEqual({ tag: 'section', background: true });
+  });
+
+  it('finds the image with no size that moved the page as it loaded, by about its own height', () => {
+    const run = start();
+    const late = picture('http://localhost:5173/late.jpg');
+    place(late, { y: 0, width: 800, height: 120 });
+    const sized = picture('http://localhost:5173/sized.jpg', undefined, 'width="300" height="200"');
+    place(sized, { y: 0, width: 300, height: 200 });
+    const banner = document.createElement('div');
+    banner.className = 'promo';
+    document.body.append(banner);
+    resources({ name: 'http://localhost:5173/late.jpg', responseEnd: 2_700 }, { name: 'http://localhost:5173/sized.jpg', responseEnd: 2_800 }, { name: 'http://localhost:5173/old.jpg', responseEnd: 1_000 });
+    const rect = (y: number) => ({ x: 0, y, width: 800, height: 100 });
+    FakeObserver.push('layout-shift', { entryType: 'layout-shift', startTime: 2_900, value: 0.15, hadRecentInput: false, sources: [{ node: banner, previousRect: rect(130), currentRect: rect(250) }] });
+    run.flush();
+    expect(run.of('perf.shift')[0].causes).toEqual([{ kind: 'image', target: { selector: 'img:nth-of-type(1)' }, url: 'http://localhost:5173/late.jpg' }]);
+
+    // Moved by much more than the image's height: something else pushed it.
+    FakeObserver.push('layout-shift', { entryType: 'layout-shift', startTime: 2_950, value: 0.3, hadRecentInput: false, sources: [{ node: banner, previousRect: rect(130), currentRect: rect(530) }] });
+    run.flush();
+    expect(run.of('perf.shift').at(-1).causes).toBeUndefined();
+  });
+
+  it('names a web font that came just before, and an animation of a layout property', () => {
+    const run = start();
+    const banner = document.createElement('div');
+    banner.id = 'banner';
+    document.body.append(banner);
+    place(banner, { y: 0, width: 800, height: 60 });
+    resources({ name: 'http://localhost:5173/fonts/inter.woff2', responseEnd: 1_950 });
+    const animations = [{ playState: 'running', effect: { target: banner, getKeyframes: () => [{ offset: 0, marginTop: '0px' }, { offset: 1, marginTop: '40px' }] } }];
+    Object.defineProperty(document, 'getAnimations', { value: () => animations, configurable: true });
+    const rect = (y: number) => ({ x: 0, y, width: 800, height: 60 });
+    FakeObserver.push('layout-shift', { entryType: 'layout-shift', startTime: 2_000, value: 0.002, hadRecentInput: false, sources: [{ node: banner, previousRect: rect(0), currentRect: rect(2) }] });
+    run.flush();
+    expect(run.of('perf.shift')[0].causes).toEqual([
+      { kind: 'font', url: 'http://localhost:5173/fonts/inter.woff2' },
+      { kind: 'animation', target: { selector: 'div#banner' }, property: 'margin-top' },
+    ]);
+    // An animation moves the page every frame: causes are looked for five times a second at most, and not after input.
+    const shifts = Array.from({ length: 7 }, (_, i) => ({ entryType: 'layout-shift', startTime: 2_100 + i * 16, value: 0.002, hadRecentInput: i === 6, sources: [{ node: banner, previousRect: rect(0), currentRect: rect(2) }] }));
+    FakeObserver.push('layout-shift', ...shifts);
+    run.flush();
+    // The flush moved the clock a second on, so the first look has left the window.
+    expect(run.of('perf.shift').slice(1).map((shift) => Boolean(shift.causes))).toEqual([true, true, true, true, true, false, false]);
+    delete (document as { getAnimations?: unknown }).getAnimations;
+  });
+
+  it('reads the page once after it loaded: viewport, elements, the images worth a word, web fonts', () => {
+    document.head.innerHTML = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+    const big = picture('http://localhost:5173/big.jpg', [2400, 1600], 'width="300" height="200"');
+    place(big, { y: 100, width: 300, height: 200 });
+    const fine = picture('http://localhost:5173/fine.jpg', [300, 200], 'width="300" height="200"');
+    place(fine, { y: 100, width: 300, height: 200 });
+    const below = picture('http://localhost:5173/below.jpg', [400, 300], 'width="400" height="300"');
+    place(below, { y: 5_000, width: 400, height: 300 });
+    const loose = picture('http://localhost:5173/loose.jpg', [400, 300]);
+    place(loose, { y: 400, width: 400, height: 300 });
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: [
+        { family: '"Inter"', display: 'block', status: 'loaded' },
+        { family: 'Unused', display: 'swap', status: 'unloaded' },
+      ],
+    });
+    const run = start();
+    run.flush();
+    expect(run.of('perf.page')).toEqual([]);
+    run.flush();
+    expect(run.of('perf.page')).toEqual([
+      {
+        navigation: 0,
+        dpr: 1,
+        viewport: 'width=device-width, initial-scale=1',
+        elements: document.getElementsByTagName('*').length,
+        images: [
+          { target: { selector: 'img:nth-of-type(1)' }, url: 'http://localhost:5173/big.jpg', natural: [2400, 1600], shown: [300, 200] },
+          { target: { selector: 'img:nth-of-type(3)' }, url: 'http://localhost:5173/below.jpg', natural: [400, 300], shown: [400, 300], offscreen: true },
+          { target: { selector: 'img:nth-of-type(4)' }, url: 'http://localhost:5173/loose.jpg', natural: [400, 300], shown: [400, 300], sized: false },
+        ],
+        fonts: [{ family: 'Inter', display: 'block', status: 'loaded' }],
+      },
+    ]);
+    delete (document as { fonts?: unknown }).fonts;
+
+    // A viewer asks again, at most once every 10 s.
+    expect(run.stop.inspect?.()).toBe(true);
+    expect(run.stop.inspect?.()).toBe(false);
+    run.flush();
+    expect(run.of('perf.page')).toHaveLength(2);
+    vi.advanceTimersByTime(10_000);
+    expect(run.stop.inspect?.()).toBe(true);
+  });
+
+  it('stops reading images at 300, and says the list is of the part read', () => {
+    for (let i = 0; i < 305; i++) place(picture(`http://localhost:5173/p${i}.jpg`, [100, 100], 'width="100" height="100"'), { y: 0, width: 100, height: 100 });
+    const run = start();
+    run.flush();
+    run.flush();
+    expect(run.of('perf.page')[0]).toMatchObject({ partial: true });
+    expect(run.of('perf.page')[0].images).toBeUndefined();
+  });
+
+  it('says why going back did not restore the page, and how long redirects took', () => {
+    const run = start();
+    FakeObserver.push('navigation', {
+      entryType: 'navigation',
+      name: 'http://localhost:5173/',
+      navigationId: 9,
+      type: 'back_forward',
+      activationStart: 0,
+      redirectStart: 1,
+      redirectEnd: 41,
+      requestStart: 50,
+      responseStart: 60,
+      notRestoredReasons: { reasons: [{ reason: 'unload-listener' }], children: [{ reasons: [{ reason: 'masked' }, { reason: 'unload-listener' }], children: [] }] },
+    });
+    run.flush();
+    expect(run.of('perf.navigation')[0]).toMatchObject({ id: 9, type: 'back-forward', notRestored: ['unload-listener', 'masked'], timing: { redirect: 40 } });
+  });
+
+  it('keeps how a file was encoded and where it came from, where the browser says', () => {
+    const run = start();
+    const resource = (name: string, extra: Entry) => ({ entryType: 'resource', name, initiatorType: 'script', startTime: 10, duration: 20, requestStart: 0, transferSize: 300, decodedBodySize: 1_000, ...extra });
+    FakeObserver.push('resource', resource('https://cdn.example.test/a.js', { contentEncoding: 'br', deliveryType: 'cache' }), resource('https://cdn.example.test/b.js', { contentEncoding: '' }), resource('https://cdn.example.test/c.js', {}));
+    run.flush();
+    expect(run.of('perf.resources')[0].entries.map((entry: Entry) => [entry.encoding, entry.delivery])).toEqual([
+      ['br', 'cache'],
+      ['', undefined],
+      [undefined, undefined],
+    ]);
   });
 });

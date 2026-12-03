@@ -1,10 +1,10 @@
 import { PERF_MAX_MONITOR_MS, type PerfCommit, type PerfEnvPayload, type PerformanceCommands } from '@capybara-devtools/protocol';
 import { getActiveClient, type Plugin, type PluginContext } from '../../client.js';
-import type { PerfEmit } from './observe.js';
+import type { PerfCollector, PerfEmit } from './observe.js';
 import type { StackSampler } from './profile.js';
 import { watchRenders } from './renders.js';
 
-export { observePerformance, type ObserveOptions, type PerfEmit, type WebVitalsLike } from './observe.js';
+export { observePerformance, type ObserveOptions, type PerfCollector, type PerfEmit, type WebVitalsLike } from './observe.js';
 export { sampleStacks, type SamplerOptions, type StackSampler } from './profile.js';
 
 export interface PerformancePluginOptions {
@@ -24,7 +24,7 @@ export interface PerformancePluginOptions {
 /** What a platform measures with; the web SDK observes the page and its Web Vitals. */
 export interface PerformancePlatform {
   build: 'development' | 'production';
-  observe?: (emit: PerfEmit, isConnected: () => boolean, options: { threshold: number; resources: boolean; serialize: (value: unknown) => unknown }) => () => void;
+  observe?: (emit: PerfEmit, isConnected: () => boolean, options: { threshold: number; resources: boolean; serialize: (value: unknown) => unknown }) => PerfCollector;
   /** Starts sampling numbers for `monitor` until `stop`. */
   monitor?: () => { read(): Record<string, number>; stop(): void };
   highlight?: (selector: string) => boolean;
@@ -58,6 +58,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
   let sampler: StackSampler | undefined;
   let monitorSampler: { read(): Record<string, number>; stop(): void } | undefined;
   let sampleTimer: ReturnType<typeof setInterval> | undefined;
+  let collector: PerfCollector | undefined;
 
   const isConnected = () => getActiveClient()?.connected === true;
   const announce = (change: Partial<PerfEnvPayload>) => {
@@ -96,6 +97,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
       return { until };
     },
     highlight: (params) => ({ found: typeof params?.selector === 'string' && platform.highlight?.(params.selector) === true }),
+    inspect: () => ({ sent: collector?.inspect?.() === true }),
     profile: (params) => {
       sampler?.hold(params?.hold === true);
       announceProfiler();
@@ -178,13 +180,16 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
       }
 
       if (platform.observe) {
-        teardowns.push(
-          platform.observe(emit, isConnected, {
-            threshold: options.interactionThreshold ?? 16,
-            resources: options.resources !== false,
-            serialize: context.serialize,
-          }),
-        );
+        const observed = platform.observe(emit, isConnected, {
+          threshold: options.interactionThreshold ?? 16,
+          resources: options.resources !== false,
+          serialize: context.serialize,
+        });
+        collector = observed;
+        teardowns.push(() => {
+          observed();
+          collector = undefined;
+        });
       }
 
       if (options.renders !== false) {

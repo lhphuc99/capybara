@@ -913,6 +913,8 @@ function pinKey(event: CapybaraEvent): string | undefined {
       return typeof payload?.id === 'number' ? `navigation:${payload.id}` : undefined;
     case 'perf.metric':
       return typeof payload?.navigation === 'number' && typeof payload.name === 'string' ? `metric:${payload.navigation}:${payload.name}` : undefined;
+    case 'perf.page':
+      return typeof payload?.navigation === 'number' ? `page:${payload.navigation}` : undefined;
     default:
       return undefined;
   }

@@ -1,4 +1,4 @@
-import type { CodePlace, EventPayloads, PerfTarget } from '@capybara-devtools/protocol';
+import type { CodePlace, EventPayloads, PerfLcpElement, PerfPageImage, PerfShiftCause, PerfTarget } from '@capybara-devtools/protocol';
 
 export type PerfCollectorKind =
   | 'perf.navigation'
@@ -7,9 +7,13 @@ export type PerfCollectorKind =
   | 'perf.shift'
   | 'perf.frame'
   | 'perf.resources'
-  | 'perf.timing';
+  | 'perf.timing'
+  | 'perf.page';
 
 export type PerfEmit = <K extends PerfCollectorKind>(kind: K, payload: EventPayloads[K]) => void;
+
+/** Stops the collector; `inspect` reads what the page is made of again, at most once every 10 s. */
+export type PerfCollector = (() => void) & { inspect?: () => boolean };
 
 type Report = (metric: any) => void;
 
@@ -43,7 +47,7 @@ export interface ObserveOptions {
  * little as it can to the interactions it measures. Self-contained: Capybara also injects it into pages without the
  * SDK through `toString()`, so it must not reference anything outside its own body.
  */
-export function observePerformance(emit: PerfEmit, isConnected: () => boolean, options: ObserveOptions): () => void {
+export function observePerformance(emit: PerfEmit, isConnected: () => boolean, options: ObserveOptions): PerfCollector {
   // As in @capybara-devtools/protocol (PERF_MAX_*), which this function cannot import.
   const MAX_SCRIPTS = 10;
   const MAX_URL = 512;
@@ -58,6 +62,16 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   const REMEMBERED = 200;
   /** An interaction this slow keeps the long frames during it, past the batch's limit. */
   const SLOW = 200;
+  /** Likely causes of a layout shift: at most this many, looked for at most this often a second. */
+  const MAX_CAUSES = 3;
+  const CAUSE_LOOKS = 5;
+  /** Reading the page after load: images read, and time it may take, before it stops. */
+  const PAGE_IMAGES = 300;
+  const PAGE_BUDGET_MS = 5;
+  const MAX_PAGE_IMAGES = 10;
+  const MAX_PAGE_FONTS = 20;
+  const INSPECT_EVERY_MS = 10_000;
+  const MAX_NOT_RESTORED = 10;
 
   const scope = globalThis as any;
   const perf = scope.performance;
@@ -396,6 +410,23 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     const element = elementOf(node);
     return element?.closest?.(CONTROL) ?? element;
   };
+  /**
+   * Whether the page gave an image, video or iframe its size, so it has its room before it loads: width and height
+   * attributes (which become a ratio, `auto 300 / 200`), an `aspect-ratio`, or both sizes inline. A size set by a
+   * stylesheet class reads as none.
+   */
+  const hasSize = (element: any): boolean => {
+    try {
+      if (scope.getComputedStyle(element).aspectRatio !== 'auto') return true;
+    } catch {
+      return true;
+    }
+    if (element.hasAttribute?.('width') && element.hasAttribute?.('height')) return true;
+    return Boolean(element.style?.width && element.style?.height);
+  };
+
+  const lazyOf = (element: any): boolean => String(element.loading || element.getAttribute?.('loading') || '').toLowerCase() === 'lazy';
+
   /** `rendered` is what was taken from React when the element was pressed; without it, React is read now. */
   const targetOf = (node: any, type: string, rendered?: Rendered): PerfTarget | undefined => {
     const hit = elementOf(node);
@@ -439,6 +470,9 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   let sentNavigation = false;
   let restoreId = 0;
   let restored = 0;
+  /** The navigation the page is in now, which what it is made of belongs to. */
+  let current = 0;
+  let page: EventPayloads['perf.page'] | undefined;
   const interactions = new Map<number, Interaction>();
   const navigations: Array<EventPayloads['perf.navigation']> = [];
   const metrics = new Map<string, EventPayloads['perf.metric']>();
@@ -562,10 +596,90 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     { durationThreshold: Math.max(16, options.threshold) },
   );
 
+  // ---------------------------------------------------------------------------
+  // Why the page moved: the browser tells what moved, the page what had just changed
+  // ---------------------------------------------------------------------------
+
+  /** Web fonts as they finished loading: the event comes after the shift a font made, and is matched afterwards. */
+  const fontsLoaded: Array<{ family: string; at: number }> = [];
+  const onFontsLoaded = (event: any) => {
+    for (const face of event.fontfaces ?? []) fontsLoaded.push({ family: String(face.family ?? '').replace(/^["']|["']$/g, ''), at: perf.now() });
+    if (fontsLoaded.length > 10) fontsLoaded.splice(0, fontsLoaded.length - 10);
+  };
+  scope.document?.fonts?.addEventListener?.('loadingdone', onFontsLoaded);
+  const FONT_FILE = /\.(?:woff2?|ttf|otf)(?:[?#]|$)/i;
+  /** Keyframe properties that change layout, as `getKeyframes()` names them. */
+  const LAYOUT_PROPERTY = /^(?:top|left|right|bottom|inset|(?:min|max)?(?:width|height)|margin|padding|fontSize|lineHeight|border\w*Width)/i;
+  let looks: number[] = [];
+
+  /**
+   * What likely moved the page, looked for as the shift arrives, while the page is as the shift left it: media with
+   * no size given that finished loading in the 500 ms before, above what moved, by about its own height; a web font
+   * that finished then; an animation of a layout property on or above what moved.
+   */
+  const causesOf = (entry: any): PerfShiftCause[] | undefined => {
+    const now = perf.now();
+    // An animation moves the page a little every frame: a few looks a second say enough.
+    looks = looks.filter((time) => now - time < 1_000);
+    if (looks.length >= CAUSE_LOOKS) return undefined;
+    looks.push(now);
+    const moved = [...(entry.sources ?? [])].filter((source: any) => source.previousRect && source.currentRect);
+    if (moved.length === 0) return undefined;
+    const top = Math.min(...moved.map((source: any) => source.previousRect.y));
+    const down = Math.max(0, ...moved.map((source: any) => source.currentRect.y - source.previousRect.y));
+    const across = Math.max(0, ...moved.map((source: any) => source.currentRect.x - source.previousRect.x));
+    const start = entry.startTime;
+    const causes: PerfShiftCause[] = [];
+    const media: Array<{ cause: PerfShiftCause; width: number; height: number }> = [];
+    let elements: any[] | undefined;
+    for (const resource of perf.getEntriesByType?.('resource') ?? []) {
+      if (resource.responseEnd > start + 1 || resource.responseEnd < start - 500) continue;
+      const url = String(resource.name);
+      if (FONT_FILE.test(url)) {
+        if (causes.some((cause) => cause.kind === 'font')) continue;
+        const family = fontsLoaded.find((font) => font.at >= start - 500)?.family;
+        causes.push({ kind: 'font', url: cutUrl(url), ...(family && { family }) });
+        continue;
+      }
+      elements ??= [...(scope.document?.querySelectorAll?.('img,iframe,video') ?? [])].slice(0, 200);
+      const element = elements.find((item) => (item.currentSrc || item.src) === url);
+      if (!element || hasSize(element)) continue;
+      const position = scope.getComputedStyle?.(element)?.position;
+      if (position === 'fixed' || position === 'absolute') continue;
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0 || box.top > top + 1) continue;
+      const kind = element.localName === 'img' ? 'image' : (element.localName as 'iframe' | 'video');
+      const target = targetOf(element, 'shift');
+      media.push({ cause: { kind, ...(target && { target }), url: cutUrl(url) }, width: box.width, height: box.height });
+    }
+    // It pushed what moved by about its own height, or with the others by their heights together.
+    const near = (distance: number, size: number) => size > 0 && Math.abs(distance - size) <= size * 0.15;
+    const together = media.reduce((total, item) => total + item.height, 0);
+    for (const item of media) if (near(down, item.height) || near(down, together) || near(across, item.width)) causes.push(item.cause);
+    for (const animation of (scope.document?.getAnimations?.() ?? []).slice(0, 20)) {
+      const element = animation.effect?.target;
+      if (!element || animation.playState !== 'running') continue;
+      const property = (animation.effect.getKeyframes?.() ?? []).flatMap((frame: any) => Object.keys(frame)).find((key: string) => LAYOUT_PROPERTY.test(key));
+      if (!property) continue;
+      const holds = moved.some((source: any) => source.node && (element === source.node || element.contains?.(source.node)));
+      if (!holds && element.getBoundingClientRect().top > top + 1) continue;
+      const target = targetOf(element, 'shift');
+      causes.push({ kind: 'animation', ...(target && { target }), property: property.replace(/[A-Z]/g, (letter: string) => `-${letter.toLowerCase()}`) });
+    }
+    return causes.length > 0 ? causes.slice(0, MAX_CAUSES) : undefined;
+  };
+
   observe('layout-shift', (entries) => {
     for (const entry of entries) {
       if (entry.value < 0.001) continue;
       const rect = (box: any) => (box ? ([round(box.x), round(box.y), round(box.width), round(box.height)] as [number, number, number, number]) : undefined);
+      let causes: PerfShiftCause[] | undefined;
+      try {
+        // A shift right after input is the page answering it, and counts for nothing.
+        if (!entry.hadRecentInput) causes = causesOf(entry);
+      } catch {
+        causes = undefined;
+      }
       shifts.push({
         start: round(entry.startTime),
         value: Math.round(entry.value * 10_000) / 10_000,
@@ -575,6 +689,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
           from: rect(source.previousRect),
           to: rect(source.currentRect),
         })),
+        ...(causes && { causes }),
       });
     }
     if (shifts.length > WAITING.other) shifts = shifts.slice(-WAITING.other);
@@ -642,6 +757,9 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
           ...(entry.nextHopProtocol && { protocol: entry.nextHopProtocol }),
           ...(entry.responseStatus > 0 && { status: entry.responseStatus }),
           ...(entry.renderBlockingStatus === 'blocking' && { renderBlocking: true }),
+          // Empty when the file came as it is; missing where the browser does not say.
+          ...(typeof entry.contentEncoding === 'string' && { encoding: entry.contentEncoding }),
+          ...(entry.deliveryType && { delivery: String(entry.deliveryType) }),
           ...(dev && { dev: true }),
         });
       }
@@ -659,11 +777,24 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     sentNavigation = true;
     const at = (value: number) => (value > 0 ? round(value) : undefined);
     const type = entry.activationStart > 0 ? 'prerender' : String(entry.type || 'navigate').replace(/_/g, '-');
+    // Why going back did not restore the page from the back/forward cache, the frames in it included.
+    const reasons: string[] = [];
+    const collect = (node: any, depth: number) => {
+      if (!node || depth > 5) return;
+      for (const item of node.reasons ?? []) {
+        const reason = typeof item === 'string' ? item : item?.reason;
+        if (typeof reason === 'string' && !reasons.includes(reason) && reasons.length < MAX_NOT_RESTORED) reasons.push(reason);
+      }
+      for (const child of node.children ?? []) collect(child, depth + 1);
+    };
+    if (type === 'back-forward') collect(entry.notRestoredReasons, 0);
+    current = entry.navigationId || 0;
     navigations.push({
       id: entry.navigationId || 0,
       type: type as EventPayloads['perf.navigation']['type'],
       url: cutUrl(String(entry.name || scope.location?.href || '')),
       start: 0,
+      ...(reasons.length > 0 && { notRestored: reasons }),
       timing: {
         requestStart: at(entry.requestStart),
         responseStart: at(entry.responseStart),
@@ -675,6 +806,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
           dns: round(entry.domainLookupEnd - entry.domainLookupStart),
           connect: round(entry.connectEnd - entry.connectStart),
         }),
+        ...(entry.redirectEnd > 0 && { redirect: round(entry.redirectEnd - entry.redirectStart) }),
         ...(typeof entry.transferSize === 'number' && { transferSize: entry.transferSize }),
         ...(entry.nextHopProtocol && { protocol: entry.nextHopProtocol }),
       },
@@ -683,7 +815,8 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
 
   observe('soft-navigation', (entries) => {
     for (const entry of entries) {
-      navigations.push({ id: entry.navigationId || 0, type: 'soft-navigation', url: cutUrl(String(entry.name)), start: round(entry.startTime) });
+      current = entry.navigationId || 0;
+      navigations.push({ id: current, type: 'soft-navigation', url: cutUrl(String(entry.name)), start: round(entry.startTime) });
     }
   });
 
@@ -720,6 +853,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     // web-vitals reports a restore under the page load's navigationId; it gets its own here, so both stay.
     restoreId--;
     restored = restoreId;
+    current = restoreId;
     navigations.push({ id: restoreId, type: 'back-forward-cache', url: cutUrl(String(scope.location?.href ?? '')), start: round(event.timeStamp) });
     schedule();
   };
@@ -729,6 +863,113 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   };
   scope.addEventListener?.('pageshow', onPageShow, true);
   scope.document?.addEventListener?.('visibilitychange', onHidden, true);
+
+  // ---------------------------------------------------------------------------
+  // What the page is made of, read once after it loaded and when a viewer asks
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The images worth a word (larger than shown, far out of view and not lazy, given no size), web fonts, the viewport
+   * tag and the number of elements. Stops at its time budget or at the images it reads, and says so.
+   */
+  const readPage = () => {
+    const document = scope.document;
+    if (!document) return;
+    const began = perf.now();
+    const dpr = Number(scope.devicePixelRatio) || 1;
+    const width = Number(scope.innerWidth) || 0;
+    const height = Number(scope.innerHeight) || 0;
+    const scrolled = Number(scope.scrollY) || 0;
+    const facts: EventPayloads['perf.page'] = {
+      navigation: current,
+      dpr,
+      viewport: document.querySelector?.('meta[name="viewport"]')?.getAttribute?.('content') ?? null,
+      ...(scope.matchMedia?.('(pointer: coarse)')?.matches && { touch: true as const }),
+      elements: document.getElementsByTagName?.('*')?.length ?? 0,
+    };
+    const found: Array<{ element: any; image: PerfPageImage; excess: number }> = [];
+    let read = 0;
+    for (const element of document.getElementsByTagName?.('img') ?? []) {
+      if (read >= PAGE_IMAGES || perf.now() - began > PAGE_BUDGET_MS) {
+        facts.partial = true;
+        break;
+      }
+      read++;
+      const url = String(element.currentSrc || element.src || '');
+      if (!element.complete || !element.naturalWidth || !url || url.startsWith('data:') || /\.svg(?:[?#]|$)/i.test(url)) continue;
+      const box = element.getBoundingClientRect();
+      const shown: [number, number] = [Math.round(box.width), Math.round(box.height)];
+      const natural: [number, number] = [element.naturalWidth, element.naturalHeight];
+      const needed = shown[0] * shown[1] * dpr * dpr;
+      const oversized = needed > 0 && natural[0] * natural[1] >= 2 * needed;
+      const offscreen = box.top + scrolled > height * 3 || box.left > width + 100 || box.right < -100;
+      const sized = hasSize(element);
+      if (!oversized && !(offscreen && !element.hasAttribute('loading')) && sized) continue;
+      found.push({
+        element,
+        image: {
+          url: cutUrl(url),
+          natural,
+          shown,
+          ...(lazyOf(element) && { lazy: true as const }),
+          ...(offscreen && { offscreen: true as const }),
+          ...((element.hasAttribute('srcset') || element.parentElement?.localName === 'picture') && { responsive: true as const }),
+          ...(!sized && { sized: false as const }),
+        },
+        excess: Math.max(0, natural[0] * natural[1] - needed),
+      });
+    }
+    // The worst first: the most pixels sent past what the screen shows.
+    const images = found.sort((a, b) => b.excess - a.excess).slice(0, MAX_PAGE_IMAGES);
+    if (images.length > 0) {
+      facts.images = images.map(({ element, image }) => {
+        const target = targetOf(element, 'shift');
+        return target ? { target, ...image } : image;
+      });
+    }
+    const fonts = [];
+    for (const face of document.fonts ?? []) {
+      if (fonts.length >= MAX_PAGE_FONTS) break;
+      // A face no text uses is never loaded, and costs nothing.
+      if (face.status === 'unloaded') continue;
+      fonts.push({ family: String(face.family ?? '').replace(/^["']|["']$/g, ''), display: String(face.display || 'auto'), status: String(face.status ?? '') });
+    }
+    if (fonts.length > 0) facts.fonts = fonts;
+    page = facts;
+    schedule();
+  };
+  let pageTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastInspect = Number.NEGATIVE_INFINITY;
+  const readSoon = () => {
+    if (stopped) return;
+    const run = () => {
+      pageTimer = undefined;
+      if (stopped) return;
+      try {
+        readPage();
+      } catch {
+        // never surface SDK failures to the app
+      }
+    };
+    // A second after load, when the page is idle: an image the page shows after load is in by then.
+    pageTimer = setTimeout(() => {
+      if (typeof scope.requestIdleCallback === 'function') scope.requestIdleCallback(run, { timeout: 2_000 });
+      else run();
+    }, 1_000);
+  };
+  if (scope.document?.readyState === 'complete') readSoon();
+  else scope.addEventListener?.('load', readSoon, { once: true });
+  const inspect = (): boolean => {
+    const now = perf.now();
+    if (stopped || now - lastInspect < INSPECT_EVERY_MS) return false;
+    lastInspect = now;
+    try {
+      readPage();
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   // ---------------------------------------------------------------------------
   // Web Vitals
@@ -751,25 +992,59 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     return selector;
   };
 
+  /** The LCP element as the page has it now, while the browser names it: read only, no layout. */
+  const lcpElement = (entry: any, url: string | undefined): PerfLcpElement | undefined => {
+    const element = entry?.element;
+    if (!element || element.nodeType !== 1) return undefined;
+    const tag = String(element.localName || '').toLowerCase();
+    const facts: PerfLcpElement = { tag };
+    if (url && tag !== 'img' && tag !== 'image' && tag !== 'video') facts.background = true;
+    if (tag === 'img') {
+      if (lazyOf(element)) facts.lazy = true;
+      const priority = String(element.fetchPriority || element.getAttribute?.('fetchpriority') || '').toLowerCase();
+      if (priority === 'high' || priority === 'low') facts.priority = priority;
+      if (!hasSize(element)) facts.sized = false;
+      const width = element.naturalWidth;
+      const height = element.naturalHeight;
+      if (width > 0 && height > 0) {
+        facts.natural = [width, height];
+        // The area the browser painted, at the image's own ratio.
+        if (entry.size > 0) {
+          const across = Math.sqrt((entry.size * width) / height);
+          facts.shown = [Math.round(across), Math.round(entry.size / across)];
+        }
+      }
+    }
+    if (url) {
+      for (const link of scope.document?.querySelectorAll?.('link[rel="preload"][as="image"]') ?? []) {
+        if (link.href === url) facts.preloaded = true;
+      }
+    }
+    return facts;
+  };
+
   const metricOf = (metric: any): EventPayloads['perf.metric'] | undefined => {
     const a = metric.attribution ?? {};
     const navigation = metric.navigationType === 'back-forward-cache' && restored ? restored : metric.navigationId || 0;
     const value = metric.name === 'CLS' ? Math.round(metric.value * 10_000) / 10_000 : round(metric.value);
     const base = { value, rating: metric.rating, id: String(metric.id), navigation };
     switch (metric.name) {
-      case 'LCP':
+      case 'LCP': {
+        const element = lcpElement(a.lcpEntry, a.url);
         return {
           ...base,
           name: 'LCP',
           attribution: {
             ...(a.target && { target: a.target, ...painted.get(a.target) }),
             ...(a.url && { url: cutUrl(a.url) }),
+            ...(element && { element }),
             ttfb: round(a.timeToFirstByte ?? 0),
             loadDelay: round(a.resourceLoadDelay ?? 0),
             loadDuration: round(a.resourceLoadDuration ?? 0),
             renderDelay: round(a.elementRenderDelay ?? 0),
           },
         };
+      }
       case 'INP': {
         const longest = a.longestScript;
         return {
@@ -891,7 +1166,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     if (stopped) return;
     // Held until Capybara is there, so the SDK's own buffer keeps room for the logs of a slow start.
     if (!isConnected()) {
-      if (navigations.length + metrics.size + shifts.length + frames.length + timings.length + resources.length > 0 || [...interactions.values()].some((item) => item.changed)) {
+      if (navigations.length + metrics.size + shifts.length + frames.length + timings.length + resources.length > 0 || page || [...interactions.values()].some((item) => item.changed)) {
         schedule();
       }
       return;
@@ -899,6 +1174,8 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     for (const navigation of navigations.splice(0)) emit('perf.navigation', navigation);
     for (const metric of metrics.values()) emit('perf.metric', metric);
     metrics.clear();
+    if (page) emit('perf.page', page);
+    page = undefined;
 
     const changed = [...interactions.values()].filter((item) => item.changed);
     for (const item of changed) item.changed = false;
@@ -950,9 +1227,12 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     }
   }
 
-  return () => {
+  const stop: PerfCollector = () => {
     stopped = true;
     if (timer !== undefined) clearTimeout(timer);
+    if (pageTimer !== undefined) clearTimeout(pageTimer);
+    scope.removeEventListener?.('load', readSoon);
+    scope.document?.fonts?.removeEventListener?.('loadingdone', onFontsLoaded);
     for (const observer of observers) {
       try {
         observer.disconnect();
@@ -966,4 +1246,6 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     if (sweep !== undefined) clearTimeout(sweep);
     pressed.length = 0;
   };
+  stop.inspect = inspect;
+  return stop;
 }

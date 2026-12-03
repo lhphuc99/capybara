@@ -33,3 +33,9 @@ export const PERF_MAX_PROFILE_SAMPLES = 600;
 export const PERF_MAX_PROFILE_FRAMES = 1_500;
 export const PERF_MAX_PROFILE_STACKS = 4_000;
 export const PERF_MAX_PROFILE_BYTES = 65_536;
+/** `perf.page`: the images and fonts worth a word, and the likely causes of one layout shift. */
+export const PERF_MAX_PAGE_IMAGES = 10;
+export const PERF_MAX_PAGE_FONTS = 20;
+export const PERF_MAX_SHIFT_CAUSES = 3;
+/** Reasons a back/forward navigation was not restored from the cache. */
+export const PERF_MAX_NOT_RESTORED = 10;
