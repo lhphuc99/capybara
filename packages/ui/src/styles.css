@@ -3776,6 +3776,101 @@ button.pf-loc-open:hover {
   transform: translateX(-50%);
 }
 
+/* What to fix: one row per insight, the open one with why, how and where. */
+.pf-fix {
+  margin: 0 16px 10px;
+}
+
+.pf-fix-row + .pf-fix-row {
+  border-top: 1px solid var(--border);
+}
+
+.pf-fix-row.open {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.pf-fix-head {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pf-fix-head:hover {
+  background: var(--bg-hover);
+}
+
+.pf-fix-metric {
+  justify-content: center;
+}
+
+.pf-fix-metric.warn {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.pf-fix-metric.error {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.pf-fix-title {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-fix-stake {
+  color: var(--text-muted);
+  font: 12px var(--font-mono);
+  white-space: nowrap;
+}
+
+.pf-fix-body {
+  padding: 0 12px 10px 74px;
+  font-size: 12.5px;
+}
+
+.pf-fix-why {
+  margin: 0 0 6px;
+  color: var(--text-muted);
+}
+
+.pf-fix-steps {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+
+.pf-fix-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.pf-fix-note {
+  margin: 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.pf-fix-fixed {
+  color: var(--ok);
+  font-size: 12.5px;
+}
+
 /* The Timeline view: the lanes above, a lane as tall as its rows of overlapping entries, boxes that can be selected. */
 .pf-tl {
   flex: 1;

@@ -18,6 +18,7 @@ import {
 } from '../../perf';
 import { Duration, HBar, PhaseBar, Sparkline } from './charts';
 import { frameDuring, frameKey } from './Frames';
+import { InsightsPanel } from './Insights';
 import { DeltaTag, interactionDelta, interactionKey, phaseMax } from './Interactions';
 import { componentKey, renderNote } from './Renders';
 import { resourceKey, resourceName } from './Resources';
@@ -75,6 +76,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
     <div className="pf-over">
       <Vitals ctx={ctx} selected={explained ? metric : null} onSelect={onMetric} />
       {explained && <MetricExplain ctx={ctx} metric={explained} onClose={() => onMetric(null)} />}
+      <InsightsPanel ctx={ctx} />
       <div className="pf-grid3">
         <Panel
           title="Slowest interactions"

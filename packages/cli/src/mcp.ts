@@ -610,7 +610,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         "Why a web page is slow: each page load's and route's Web Vitals (LCP, INP, CLS, FCP, TTFB) with what caused them, the slowest interactions with the React components that rendered and the scripts that ran (mapped to source files), long frames, layout shifts, slow resources, React render times and marks. The Web Vitals are measured in the page by Google's web-vitals library, as Chrome measures them; interactions, frames, shifts and resources are the browser's own performance entries, and render times are React's. Section timeline tells the newest page load in the order things happened, which shows what held up the largest paint. Without section, a summary.",
       inputSchema: {
         session,
-        section: z.enum(PERF_SECTIONS).optional().describe('summary (the default), vitals, timeline (what happened during the newest page load or route, in order), interactions, frames, shifts, resources, timings, renders or samples.'),
+        section: z.enum(PERF_SECTIONS).optional().describe('summary (the default), insights (what to fix: why, how, and where in the code), vitals, timeline (what happened during the newest page load or route, in order), interactions, frames, shifts, resources, timings, renders or samples.'),
         search: z.string().optional().describe('Text or /pattern/ matched against targets, script URLs, resource URLs, component names or mark names.'),
         after,
         before,

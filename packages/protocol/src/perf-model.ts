@@ -420,6 +420,8 @@ export interface PerfBaseline {
    * loaded, or since those were pressed again.
    */
   shift?: { at: number; after?: Array<PerfBaselineKey & { start: number }> };
+  /** What there was to fix then, by `PerfInsight.id`: one gone since is fixed, once its metric was measured again. */
+  insights?: string[];
 }
 
 /** What tells an interaction of the baseline: `interactionKey`, and `interactionLabelKey` when it has one. */

@@ -11,6 +11,8 @@ import {
   baselineOf,
   emptySessionModel,
   perfAppKey,
+  perfInsights,
+  wholePage,
   type ClientToServer,
   type CommandResult,
   type CapybaraEvent,
@@ -638,12 +640,16 @@ export function createServer(options: ServerOptions): CapybaraServer {
       return send(viewer, { t: 'result', id: message.id, ok: true });
     }
     const events = [...session.perf.pins.values(), ...session.perf.events].sort((a, b) => a.seq - b.seq);
-    const baseline = baselineOf(applySessionEvents(emptySessionModel(), events).perf, {
+    const slice = applySessionEvents(emptySessionModel(), events).perf;
+    const baseline = baselineOf(slice, {
       at: Date.now(),
       session: session.info.id,
       seq: events.at(-1)?.seq ?? 0,
       url: session.info.url ?? '',
     });
+    const production = (slice.env.sdk ?? slice.env.chrome)?.build === 'production';
+    const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: session.info.url });
+    if (insights.length > 0) baseline.insights = insights.map((insight) => insight.id);
     if (Object.keys(baseline.metrics).length === 0 && baseline.interactions.length === 0) return fail('Nothing is measured yet to take a baseline of');
     baselines.delete(app);
     baselines.set(app, baseline);

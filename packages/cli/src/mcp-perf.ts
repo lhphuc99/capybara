@@ -4,12 +4,15 @@ import {
   describeScript,
   looksMinified,
   overlapping,
+  perfInsights,
+  resolvedInsights,
   timelineSteps,
   topComponents,
   wholePage,
   type CodePlace,
   type PerfBaseline,
   type PerfFrameEntry,
+  type PerfInsight,
   type PerfInteractionEntry,
   type PerfMetricEntry,
   type PerfMetricName,
@@ -27,7 +30,7 @@ import {
 import type { Redactor } from './mcp-redact.js';
 import { clock, count, duration, newest, searchMatcher, sessionHeader } from './mcp-text.js';
 
-export const PERF_SECTIONS = ['summary', 'vitals', 'timeline', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples'] as const;
+export const PERF_SECTIONS = ['summary', 'insights', 'vitals', 'timeline', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples'] as const;
 export type PerfSection = (typeof PERF_SECTIONS)[number];
 
 export interface PerfTextOptions {
@@ -75,13 +78,36 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         options,
       );
       for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
+      const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: meta.info.url });
+      if (insights.length > 0) {
+        lines.push('', 'What to fix first (section insights says why, how, and where in the code):', ...insights.slice(0, 3).map((insight, index) => `${index + 1}. ${insightHead(insight)}`));
+      }
       if (options.baseline) lines.push('', ...baselineLines(meta, slice, options.baseline, redact, production));
       if (slowest.length > 0) {
         lines.push('', `Slowest interactions (${count(slice.interactions.length, 'interaction')}, ${slice.interactions.filter((entry) => entry.duration >= 200).length} at 200 ms or more):`);
         for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
       }
       lines.push(...overviewLines(slice, redact, production));
-      lines.push('', 'Pass section (vitals, timeline, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
+      lines.push('', 'Pass section (insights, vitals, timeline, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
+      break;
+    }
+    case 'insights': {
+      const { insights, skipped } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: meta.info.url });
+      const shown = insights.filter((insight) => !matcher || matcher.test(`${insight.title} ${insight.why} ${insight.target ?? ''}`)).slice(0, options.limit ?? 20);
+      const located = await locateAll(
+        [],
+        shown.map((insight) => ({ source: insight.source })),
+        options,
+      );
+      lines.push(
+        shown.length === 0
+          ? 'Nothing to fix in what was measured so far.'
+          : `${count(insights.length, 'thing')} to fix, the most at stake first. Each is worked out from what this page measured: the time it costs now is the most a fix can win.`,
+      );
+      for (const [index, insight] of shown.entries()) lines.push('', ...insightLines(insight, index, located));
+      if (skipped.length > 0) lines.push('', `Left out on a development build, where they would only describe the dev server: ${skipped.join(', ')}.`);
+      const fixed = resolvedInsights(options.baseline?.insights, insights);
+      if (fixed.length > 0) lines.push('', `Gone since the baseline (fixed once the page was measured again): ${fixed.join(', ')}.`);
       break;
     }
     case 'timeline': {
@@ -399,6 +425,30 @@ function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean):
   const components = topComponents(slice.commits, 3);
   if (components.length > 0) lines.push(`Most React render time: ${components.map((c) => `${c.name} ${duration(c.self)} in ${count(c.commits, 'commit')}`).join(', ')}.`);
   return lines;
+}
+
+function stakeText({ metric, ms, score, bytes }: PerfInsight['stake']): string {
+  if (score !== undefined) return `${score.toFixed(2)} of ${metric ?? 'CLS'}`;
+  if (ms !== undefined) return `up to ${duration(ms)}${metric ? ` of ${metric}` : ''}`;
+  if (bytes !== undefined) return formatBytes(bytes);
+  return '';
+}
+
+function insightHead(insight: PerfInsight): string {
+  const stake = stakeText(insight.stake);
+  return `[${insight.group}] ${insight.title}${stake ? ` (${stake})` : ''}`;
+}
+
+function insightLines(insight: PerfInsight, index: number, located: Located): string[] {
+  const where = placeText(insight.source, located);
+  return [
+    `${index + 1}. ${insightHead(insight)}  id ${insight.id}`,
+    `   Why: ${insight.why}`,
+    ...insight.fix.map((step) => `   Fix: ${step}`),
+    ...(where ? [`   Where: ${where.replace(/^at /, '')}`] : []),
+    ...(insight.target ? [`   Element: ${insight.target}`] : []),
+    ...(insight.caveat ? [`   Note: ${insight.caveat}`] : []),
+  ];
 }
 
 const MARK_NAMES: Record<string, string> = {

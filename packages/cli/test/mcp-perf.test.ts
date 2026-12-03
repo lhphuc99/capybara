@@ -174,3 +174,44 @@ describe('get_performance timeline', () => {
     expect(text).not.toContain('layout shift');
   });
 });
+
+describe('get_performance insights', () => {
+  const page = () =>
+    readPerf([
+      event('perf.env', { source: 'sdk', build: 'development' }),
+      event('perf.navigation', { id: 1, type: 'navigate', url: 'http://localhost:5173/', start: 0 }),
+      event('perf.metric', { name: 'LCP', value: 2_900, rating: 'needs-improvement', id: 'l', navigation: 1, attribution: { target: 'img.hero', url: 'http://localhost:5173/hero.jpg?token=abc123secret', ttfb: 300, loadDelay: 420, loadDuration: 1_900, renderDelay: 280 } }),
+      event('perf.resources', { entries: [{ url: 'http://localhost:5173/hero.jpg?token=abc123secret', type: 'img', start: 720, duration: 1_900, size: 1_467_700, transfer: 1_468_006 }] }),
+      event('perf.interaction', {
+        id: 9,
+        type: 'click',
+        target: { selector: 'button#buy', text: 'Buy', component: 'Checkout', handler: 'onBuy', source: { file: 'src/Checkout.tsx', line: 40, column: 7 } },
+        start: 5_000,
+        duration: 420,
+        inputDelay: 10,
+        processing: 360,
+        presentation: 50,
+      }),
+      event('perf.metric', { name: 'INP', value: 420, rating: 'needs-improvement', id: 'i', navigation: 1, attribution: { target: 'button#buy', type: 'pointer', time: 5_000, inputDelay: 10, processing: 360, presentation: 50 } }),
+    ]);
+
+  it('says what to fix, why, how and where in the code, the most at stake first', async () => {
+    const text = await performanceText(meta, page(), { section: 'insights', redact: redactor(true) });
+    expect(text).toContain('2 things to fix, the most at stake first.');
+    expect(text).toContain('1. [INP] Pressing “Buy” spends 360 ms in JavaScript (up to 360 ms of INP)  id inp-processing:button#buy');
+    expect(text).toContain('   Why: onBuy in Checkout and what it set off run for 360 ms.');
+    expect(text).toContain('   Where: src/Checkout.tsx:40:7');
+    expect(text).toContain('2. [LCP] The LCP image takes long to download (up to 1.90 s of LCP)  id lcp-load-duration:img.hero');
+    expect(text).toContain('   Note: Images on a development server are often not optimized yet.');
+    expect(text).toContain('Left out on a development build, where they would only describe the dev server: duplicate-requests, page-weight.');
+    expect(text).not.toContain('abc123secret');
+  });
+
+  it('puts the first ones in the summary, and says what is gone since the baseline', async () => {
+    const summary = await performanceText(meta, page(), { section: 'summary', redact: redactor(true) });
+    expect(summary).toContain('What to fix first (section insights says why, how, and where in the code):\n1. [INP] Pressing “Buy” spends 360 ms in JavaScript (up to 360 ms of INP)');
+    const baseline = { at: 0, session: 'shop', seq: 1, url: 'http://localhost:5173/', metrics: {}, interactions: [], insights: ['inp-processing:button#buy', 'shift-after:div.banner'] };
+    const text = await performanceText(meta, page(), { section: 'insights', redact: redactor(true), baseline });
+    expect(text).toContain('Gone since the baseline (fixed once the page was measured again): shift-after:div.banner.');
+  });
+});

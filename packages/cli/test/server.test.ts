@@ -863,6 +863,8 @@ describe('a performance baseline', () => {
         { key: 'pointer button#save', duration: 968 },
         { key: 'pointer button#other', duration: 48 },
       ],
+      // What there was to fix then, to say what is gone once it was fixed.
+      insights: ['inp-processing:button#save'],
     });
     expect(await ui.next((m) => m.t === 'result' && m.id === 'b1')).toMatchObject({ ok: true, result: { metrics: { INP: 968 } } });
 

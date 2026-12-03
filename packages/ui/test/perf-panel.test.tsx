@@ -427,7 +427,7 @@ describe('a baseline to compare with after a change', () => {
     expect(cards[1]!.querySelector('.pf-delta')?.className).toContain('better');
     expect(cards[0]!.querySelector('.pf-delta')).toBeNull();
     expect(cards[2]!.querySelector('.pf-delta')).toBeNull();
-    expect(all('.pf-panel')[0]!.querySelector('.pf-prow .pf-delta')?.textContent).toBe('↓ 40%');
+    expect(all('.pf-grid3 .pf-panel')[0]!.querySelector('.pf-prow .pf-delta')?.textContent).toBe('↓ 40%');
 
     await view('Interactions');
     expect(all('.pf-body [role=option]').map((row) => row.querySelector('.pf-delta')?.textContent)).toEqual(['↓ 40%', undefined, undefined]);
@@ -453,7 +453,7 @@ describe('a baseline to compare with after a change', () => {
     await told({ ...baseline, url: 'http://localhost:5173/cart', metrics: { LCP: 900, INP: 1_600, CLS: 0.3 } });
     await render();
     expect(all('.pf-vitals .pf-card').map((card) => card.querySelector('.pf-delta')?.textContent)).toEqual([undefined, '↓ 40% from 1.6 s', undefined, undefined, undefined]);
-    expect(all('.pf-panel')[0]!.querySelector('.pf-prow .pf-delta')?.textContent).toBe('↓ 40%');
+    expect(all('.pf-grid3 .pf-panel')[0]!.querySelector('.pf-prow .pf-delta')?.textContent).toBe('↓ 40%');
 
     // The slowest interaction then was another one, not done on this page yet: a low INP now would say nothing.
     await told({ ...baseline, metrics: { LCP: 4_000, INP: 1_600 }, inp: { key: 'pointer button#checkout', name: '“Check out”' } });
@@ -685,5 +685,36 @@ describe('the Performance timeline', () => {
     await click(overlapping());
     await click(overlapping());
     expect(find('.pf-subbar .tab', 'Resources')?.getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('what to fix', () => {
+  const titles = () => all('.pf-fix .pf-fix-title').map((title) => title.textContent);
+
+  it('lists what to fix, most at stake first, the first one open with why, how and where', async () => {
+    await render();
+    expect(titles()).toEqual(['Pressing “Slow click (300 ms)” spends 924 ms in JavaScript', 'ProductRow renders 3,000 times for one click', 'The LCP image takes long to download']);
+    expect(all('.pf-fix .pf-fix-stake').map((stake) => stake.textContent)).toEqual(['INP · up to 924 ms', 'INP · up to 603 ms', 'LCP · up to 2.61 s']);
+    const open = container.querySelector('.pf-fix-row.open')!;
+    expect(open.querySelector('.pf-fix-why')?.textContent).toBe('onSlowSave in Performance and what it set off run for 924 ms; React renders for 615 ms, most of it in ProductRow (603 ms).');
+    expect(open.textContent).toContain('React’s development build renders several times slower than production.');
+    expect(text('.pf-fix-note')).toBe('Not checked on a development build, where they would only describe the dev server: requests made twice, page weight.');
+
+    await click(find('.pf-fix-row.open .pf-fix-links .link-button', 'click at'));
+    expect(find('.pf-subbar .tab', 'Interactions')?.getAttribute('aria-selected')).toBe('true');
+    expect(text('.pf-detail .pf-dtitle')).toContain('button#slow-save');
+  });
+
+  it('opens one at a time, and highlights the element it is about', async () => {
+    await render();
+    await click(all('.pf-fix-head')[2]);
+    expect(all('.pf-fix-row.open').map((row) => row.querySelector('.pf-fix-title')?.textContent)).toEqual(['The LCP image takes long to download']);
+    await click(find('.pf-fix-row.open .btn', 'Highlight in page'));
+    expect(perfCommand).toHaveBeenCalledWith(expect.any(String), 'highlight', { selector: 'div#root > main.page > img.perf-hero' });
+  });
+
+  it('says it found nothing in a page without slow parts', async () => {
+    await render(pageEvents().filter((entry) => !['perf.metric', 'perf.interaction', 'perf.render'].includes(entry.kind)));
+    expect(text('.pf-fix .note')).toBe('Nothing found in what was measured so far');
   });
 });
