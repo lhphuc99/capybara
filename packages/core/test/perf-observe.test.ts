@@ -839,12 +839,24 @@ describe('what the page is made of, and why it moved', () => {
       { kind: 'font', url: 'http://localhost:5173/fonts/inter.woff2' },
       { kind: 'animation', target: { selector: 'div#banner' }, property: 'margin-top' },
     ]);
-    // An animation moves the page every frame: causes are looked for five times a second at most, and not after input.
-    const shifts = Array.from({ length: 7 }, (_, i) => ({ entryType: 'layout-shift', startTime: 2_100 + i * 16, value: 0.002, hadRecentInput: i === 6, sources: [{ node: banner, previousRect: rect(0), currentRect: rect(2) }] }));
-    FakeObserver.push('layout-shift', ...shifts);
+    // Frame after frame moving the same element, as an animation does: one entry for the run. One after input is not.
+    const frames = Array.from({ length: 7 }, (_, i) => ({ entryType: 'layout-shift', startTime: 2_100 + i * 16, value: 0.002, hadRecentInput: i === 6, sources: [{ node: banner, previousRect: rect(0), currentRect: rect(2 + i) }] }));
+    FakeObserver.push('layout-shift', ...frames);
     run.flush();
-    // The flush moved the clock a second on, so the first look has left the window.
-    expect(run.of('perf.shift').slice(1).map((shift) => Boolean(shift.causes))).toEqual([true, true, true, true, true, false, false]);
+    expect(run.of('perf.shift').slice(1).map((shift) => [shift.count, shift.value, shift.duration, shift.sources[0].to, Boolean(shift.causes)])).toEqual([
+      [6, 0.012, 80, [0, 7, 800, 60], true],
+      [undefined, 0.002, undefined, [0, 8, 800, 60], false],
+    ]);
+
+    // Causes are looked for five times a second at most; the flush moved the clock a second on.
+    const others = Array.from({ length: 7 }, (_, i) => {
+      const element = document.createElement('p');
+      document.body.append(element);
+      return { entryType: 'layout-shift', startTime: 4_000 + i * 200, value: 0.002, hadRecentInput: false, sources: [{ node: element, previousRect: rect(0), currentRect: rect(2) }] };
+    });
+    FakeObserver.push('layout-shift', ...others);
+    run.flush();
+    expect(run.of('perf.shift').slice(3).map((shift) => Boolean(shift.causes))).toEqual([true, true, true, true, true, false, false]);
     delete (document as { getAnimations?: unknown }).getAnimations;
   });
 

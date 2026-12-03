@@ -1,7 +1,7 @@
 import { shiftCauseText, type PerfRect, type PerfShiftCause, type PerfShiftEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
-import { formatAt, formatScore, shiftSearchText, targetLabel, targetText } from '../../perf';
+import { formatAt, formatMs, formatScore, shiftSearchText, targetLabel, targetText } from '../../perf';
 import { HBar } from './charts';
 import { usePlaces } from './locate';
 import { PerfList } from './PerfList';
@@ -88,6 +88,7 @@ export function ShiftsView({
           <span className="pf-t">{formatAt(entry.start)}</span>
           <span className="pf-target">
             <span className={entry.hadRecentInput ? 'pf-faint' : undefined}>{shiftTarget(entry)}</span>
+            {entry.count !== undefined && entry.count > 1 && <span className="pf-tag">{entry.count} frames</span>}
             {entry.hadRecentInput && <span className="pf-tag">after input</span>}
           </span>
           <span className="pf-hbar-cell">
@@ -210,6 +211,7 @@ function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShi
             rows={[
               ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
               ['Score', formatScore(entry.value)],
+              entry.count !== undefined && entry.count > 1 && ['Frames', `${entry.count} shifts over ${formatMs(entry.duration ?? 0)}, taken together`],
               ['After input', entry.hadRecentInput ? 'yes, not counted' : 'no'],
             ]}
           />

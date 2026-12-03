@@ -227,7 +227,8 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
             fills in.
           </>
         );
-      const largest = a?.time !== undefined ? ctx.lists.shifts.find((shift) => Math.abs(shift.start - a.time!) < 1) : undefined;
+      // A run of shifts is one entry: the largest one can be any of its frames.
+      const largest = a?.time !== undefined ? ctx.lists.shifts.find((shift) => a.time! >= shift.start - 1 && a.time! <= shift.start + (shift.duration ?? 0) + 1) : undefined;
       if (largest) {
         actions = (
           <button type="button" className="link-button" onClick={() => ctx.open('shifts', shiftKey(largest))}>

@@ -820,19 +820,24 @@ const SHIFT_RULES: Rule[] = [
     group: 'CLS',
     dev: 'report',
     find({ shifts }) {
-      // Each frame of an animation moves the page a little: the shifts add up.
-      const runs = new Map<string, { target?: PerfTarget; property: string; shifts: PerfShiftEntry[] }>();
-      for (const shift of shifts) {
-        if (shift.hadRecentInput) continue;
+      // Each frame of an animation moves the page a little, and the page looks for causes a few times a second: the
+      // shifts a frame or a few apart from one it found the animation in are the same run, and add up.
+      const sorted = shifts.filter((entry) => !entry.hadRecentInput).sort((a, b) => a.start - b.start);
+      const runs = new Map<string, { target?: PerfTarget; property: string; shifts: Set<PerfShiftEntry> }>();
+      sorted.forEach((shift, index) => {
         for (const cause of shift.causes ?? []) {
           if (cause.kind !== 'animation' || !cause.property) continue;
           const key = `${cause.target?.selector ?? ''} ${cause.property}`;
-          const run = runs.get(key) ?? runs.set(key, { ...(cause.target && { target: cause.target }), property: cause.property, shifts: [] }).get(key)!;
-          run.shifts.push(shift);
+          const run = runs.get(key) ?? runs.set(key, { ...(cause.target && { target: cause.target }), property: cause.property, shifts: new Set() }).get(key)!;
+          let first = index;
+          while (first > 0 && sorted[first]!.start - sorted[first - 1]!.start <= 100) first--;
+          let last = index;
+          while (last < sorted.length - 1 && sorted[last + 1]!.start - sorted[last]!.start <= 100) last++;
+          for (let at = first; at <= last; at++) run.shifts.add(sorted[at]!);
         }
-      }
+      });
       return [...runs.values()]
-        .map((run) => ({ ...run, score: sum(run.shifts.map((entry) => entry.value)) }))
+        .map((run) => ({ ...run, shifts: [...run.shifts], score: sum([...run.shifts].map((entry) => entry.value)) }))
         .filter((run) => run.score >= 0.05)
         .sort((a, b) => b.score - a.score)
         .slice(0, 2)
@@ -979,14 +984,15 @@ const PAGE_RULES: Rule[] = [
     find({ page, frames }) {
       if (!page || page.elements <= 1_400) return [];
       const rendering = (frame: PerfFrameEntry) => (frame.type === 'loaf' && frame.styleStart !== undefined ? frame.start + frame.duration - frame.styleStart : 0);
-      const heavy = frames.filter((frame) => rendering(frame) >= 40);
+      // Measured on the computer the page is developed on, which lays a page out several times faster than a phone.
+      const heavy = frames.filter((frame) => rendering(frame) >= 25);
       const worst = longest(heavy, rendering);
       if (!worst) return [];
       return [
         {
           id: 'dom-size',
           title: `The page has ${plural(page.elements, 'element')}`,
-          why: `Style and layout take longer the more elements there are: a frame at ${ms(worst.start)} spent ${ms(rendering(worst))} on them${heavy.length > 1 ? `, and ${plural(heavy.length - 1, 'other frame')} 40 ms or more` : ''}.`,
+          why: `Style and layout take longer the more elements there are: a frame at ${ms(worst.start)} spent ${ms(rendering(worst))} on them here${heavy.length > 1 ? `, ${plural(heavy.length - 1, 'other frame')} 25 ms or more` : ''}, and a slower phone takes several times as long.`,
           fix: ['Render long lists in windows (TanStack Virtual, react-window), so only the rows in view are elements.', 'Or let the browser skip what is off screen: content-visibility: auto on sections below the first screen.'],
           stake: { metric: 'INP', ms: rendering(worst) },
           evidence: heavy.slice(0, 5).map((frame) => ({ view: 'frames' as const, label: `Long frame at ${ms(frame.start)}`, entry: frame })),
@@ -1003,16 +1009,18 @@ const PAGE_RULES: Rule[] = [
       if (!back) return [];
       // A dev server's hot reload keeps a WebSocket open: on a development build that says nothing about the app.
       const reasons = back.notRestored!.filter((reason) => production || !/websocket/i.test(reason));
-      if (reasons.length === 0) return [];
-      const fix = [...new Set(reasons.map((reason) => BFCACHE_FIX[reason] ?? 'Each reason names what kept the page out: close or remove it when the page is hidden (pagehide).'))];
-      if (reasons.includes('websocket-used-with-ccns')) {
+      // The browser hides some reasons from the page (another site's frame, its own): nothing to act on.
+      const named = reasons.filter((reason) => reason !== 'masked');
+      if (named.length === 0) return [];
+      const fix = [...new Set(named.map((reason) => BFCACHE_FIX[reason] ?? 'Each reason names what kept the page out: close or remove it when the page is hidden (pagehide).'))];
+      if (named.includes('websocket-used-with-ccns')) {
         fix.push('Capybara’s own connection is a WebSocket too: on a page sent with no-store it counts. Check going back without Capybara before changing the page for it.');
       }
       return [
         {
           id: 'bfcache-blocked',
           title: 'Going back reloads the page instead of restoring it',
-          why: `The browser did not keep the page in its back/forward cache, so going back to it loads it all again: ${reasons.slice(0, 5).join(', ')}.`,
+          why: `The browser did not keep the page in its back/forward cache, so going back to it loads it all again: ${named.slice(0, 5).join(', ')}${named.length < reasons.length ? ', and reasons it keeps hidden' : ''}.`,
           fix,
           stake: { metric: 'LCP', ...(back.metrics.LCP && { ms: back.metrics.LCP.value }) },
           evidence: [],
@@ -1025,11 +1033,11 @@ const PAGE_RULES: Rule[] = [
 /** What to do about each reason a browser gives for not restoring a page from the back/forward cache. */
 const BFCACHE_FIX: Record<string, string> = {
   'unload-listener': 'Remove unload handlers, the page’s and its scripts’: use pagehide or visibilitychange instead.',
+  // With no-store, a page that used a WebSocket is not kept even when the socket is closed before it is hidden.
   'response-cache-control-no-store': 'Send the page without Cache-Control: no-store, unless it must never be kept.',
-  'websocket-used-with-ccns': 'Send the page without Cache-Control: no-store, or close its WebSockets before the page is hidden.',
+  'websocket-used-with-ccns': 'Send the page without Cache-Control: no-store, unless it must never be kept.',
   websocket: 'Close WebSockets on pagehide and open them again on pageshow.',
   'broadcastchannel-message': 'Close BroadcastChannels on pagehide.',
-  'masked': 'A frame of another site keeps it out too; its reasons are hidden from the page.',
 };
 
 const STATIC = /^(?:script|css|link|img|image)$/;

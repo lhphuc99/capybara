@@ -245,6 +245,11 @@ describe('get_performance with what the page told about itself', () => {
     expect(vitals).toContain('  Going back reloaded it instead of restoring it from the back/forward cache: unload-listener');
     const shifts = await performanceText(meta, slice, { section: 'shifts', redact: redactor(true) });
     expect(shifts).toContain('main > div.promo  likely cause: image banner.jpg with no size; web font Inter');
+    const run = readPerf([
+      event('perf.navigation', { id: 4, type: 'navigate', url: 'http://localhost:4173/', start: 0 }),
+      event('perf.shift', { start: 1_200, value: 0.072, hadRecentInput: false, count: 36, duration: 584, sources: [{ target: { selector: 'ul.list' } }], causes: [{ kind: 'animation', target: { selector: 'div.grow' }, property: 'height' }] }),
+    ]);
+    expect(await performanceText(meta, run, { section: 'shifts', redact: redactor(true) })).toContain('1.20 s  0.072 (36 frames over 584 ms)  ul.list  likely cause: animation of height on div.grow');
     const insights = await performanceText(meta, slice, { section: 'insights', redact: redactor(true) });
     for (const rule of ['lcp-lazy', 'shift-unsized-media', 'viewport', 'bfcache-blocked']) expect(insights).toContain(`id ${rule}`);
   });

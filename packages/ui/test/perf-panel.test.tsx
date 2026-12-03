@@ -854,6 +854,28 @@ describe('what the page told about itself', () => {
     expect(perfCommand).toHaveBeenCalledWith('web1', 'highlight', { selector: 'main.page > img.banner' });
   });
 
+  it('shows a run of shifts, frame after frame as an animation makes them, as one', async () => {
+    await render([
+      ...pageEvents(),
+      event('perf.shift', {
+        start: 9_000,
+        value: 0.072,
+        hadRecentInput: false,
+        count: 36,
+        duration: 584,
+        sources: [{ target: { selector: 'main.page > ul.perf-list' }, from: [24, 300, 900, 400], to: [24, 460, 900, 400] }],
+        causes: [{ kind: 'animation', target: { selector: 'div.perf-grow' }, property: 'height' }],
+      }),
+      event('perf.metric', { name: 'CLS', value: 0.072, rating: 'good', id: 'v9', navigation: 0, attribution: { target: 'main.page > ul.perf-list', time: 9_300, value: 0.002 } }),
+    ]);
+    // CLS names one frame of the run; the run is what opens.
+    await click(all('.pf-vitals .pf-card')[2]);
+    await click(find('.pf-explain .link-button', 'Open the shift'));
+    expect(text('.pf-detail .kv')).toContain('Frames36 shifts over 584 ms, taken together');
+    expect(text('.pf-why')).toContain('Likely the animation of height on div.perf-grow. Animate transform instead');
+    expect(text('.pf-body [aria-selected=true]')).toContain('36 frames');
+  });
+
   it('tells what the LCP element was, and why the browser asked for it late', async () => {
     await render([
       ...pageEvents(),

@@ -65,6 +65,8 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   /** Likely causes of a layout shift: at most this many, looked for at most this often a second. */
   const MAX_CAUSES = 3;
   const CAUSE_LOOKS = 5;
+  /** Shifts at most this far apart that move the same elements are one run. */
+  const RUN_GAP_MS = 100;
   /** Reading the page after load: images read, and time it may take, before it stops. */
   const PAGE_IMAGES = 300;
   const PAGE_BUDGET_MS = 5;
@@ -680,7 +682,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
       } catch {
         causes = undefined;
       }
-      shifts.push({
+      const shift: EventPayloads['perf.shift'] = {
         start: round(entry.startTime),
         value: Math.round(entry.value * 10_000) / 10_000,
         hadRecentInput: Boolean(entry.hadRecentInput),
@@ -690,7 +692,24 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
           to: rect(source.currentRect),
         })),
         ...(causes && { causes }),
-      });
+      };
+      // An animation moves the same elements a little every frame: one entry for the run, while it is not sent.
+      const last = shifts.at(-1);
+      const moved = (one: EventPayloads['perf.shift']) => one.sources.map((source) => source.target?.selector ?? '').join('|');
+      if (last && last.hadRecentInput === shift.hadRecentInput && shift.start - (last.start + (last.duration ?? 0)) <= RUN_GAP_MS && moved(last) === moved(shift)) {
+        last.value = Math.round((last.value + shift.value) * 10_000) / 10_000;
+        last.count = (last.count ?? 1) + 1;
+        last.duration = round(shift.start - last.start);
+        shift.sources.forEach((source, index) => {
+          if (last.sources[index]) last.sources[index].to = source.to;
+        });
+        for (const cause of shift.causes ?? []) {
+          const known = (last.causes ??= []).some((one) => one.kind === cause.kind && one.url === cause.url && one.target?.selector === cause.target?.selector && one.property === cause.property);
+          if (!known && last.causes.length < MAX_CAUSES) last.causes.push(cause);
+        }
+      } else {
+        shifts.push(shift);
+      }
     }
     if (shifts.length > WAITING.other) shifts = shifts.slice(-WAITING.other);
   });

@@ -322,6 +322,9 @@ describe('what to fix, from what the page told about itself', () => {
       target: 'div#banner',
     });
     expect(rulesOf(check(frames(10)))).toEqual([]);
+    // The page looked for causes in the first few frames only: the rest of the run still counts.
+    const run = Array.from({ length: 30 }, (_, i) => shift(5_000 + i * 16, 0.002, i < 5 ? [banner] : undefined));
+    expect(find(check(run), 'shift-animation').stake.score).toBeCloseTo(0.06);
   });
 
   it('adds up the images larger than shown, past the LCP image, and the images far down that load first', () => {
@@ -368,7 +371,7 @@ describe('what to fix, from what the page told about itself', () => {
     const heavy = () => event('perf.frame', { type: 'loaf', start: 4_000, duration: 120, blocking: 70, styleStart: 4_060, scripts: [] });
     expect(find(check([page({ elements: 3_091 }), heavy()]), 'dom-size')).toMatchObject({
       title: 'The page has 3,091 elements',
-      why: 'Style and layout take longer the more elements there are: a frame at 4 s spent 60 ms on them.',
+      why: 'Style and layout take longer the more elements there are: a frame at 4 s spent 60 ms on them here, and a slower phone takes several times as long.',
       stake: { metric: 'INP', ms: 60 },
     });
     expect(rulesOf(check([page({ elements: 900 }), heavy()]))).not.toContain('dom-size');
@@ -380,11 +383,15 @@ describe('what to fix, from what the page told about itself', () => {
     const result = check([back('unload-listener', 'masked')]);
     expect(find(result, 'bfcache-blocked')).toMatchObject({
       title: 'Going back reloads the page instead of restoring it',
-      why: 'The browser did not keep the page in its back/forward cache, so going back to it loads it all again: unload-listener, masked.',
-      fix: ['Remove unload handlers, the page’s and its scripts’: use pagehide or visibilitychange instead.', 'A frame of another site keeps it out too; its reasons are hidden from the page.'],
+      why: 'The browser did not keep the page in its back/forward cache, so going back to it loads it all again: unload-listener, and reasons it keeps hidden.',
+      fix: ['Remove unload handlers, the page’s and its scripts’: use pagehide or visibilitychange instead.'],
     });
     expect(rulesOf(check([back('websocket')], { production: false }))).toEqual([]);
-    expect(find(check([back('response-cache-control-no-store', 'websocket-used-with-ccns')]), 'bfcache-blocked').fix.at(-1)).toContain('Capybara’s own connection is a WebSocket too');
+    expect(rulesOf(check([back('masked')]))).toEqual([]);
+    expect(find(check([back('masked', 'response-cache-control-no-store', 'websocket-used-with-ccns')]), 'bfcache-blocked').fix).toEqual([
+      'Send the page without Cache-Control: no-store, unless it must never be kept.',
+      'Capybara’s own connection is a WebSocket too: on a page sent with no-store it counts. Check going back without Capybara before changing the page for it.',
+    ]);
   });
 
   it('reads how a file came compressed where the browser says, instead of guessing from its sizes', () => {

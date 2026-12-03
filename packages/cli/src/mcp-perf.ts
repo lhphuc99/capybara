@@ -192,7 +192,8 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       for (const shift of shown) {
         const sources = shift.sources.map((source) => targetText(source.target, production, located)).filter(Boolean).join(', ');
         const causes = shift.causes?.length ? `  likely cause: ${shift.causes.map(shiftCauseText).join('; ')}` : '';
-        lines.push(`seq ${shift.seq}  ${at(shift.start)}  ${shift.value.toFixed(3)}${shift.hadRecentInput ? ' (after input, not counted)' : ''}  ${sources || 'unknown element'}${causes}`);
+        const run = shift.count !== undefined && shift.count > 1 ? ` (${shift.count} frames over ${duration(shift.duration ?? 0)})` : '';
+        lines.push(`seq ${shift.seq}  ${at(shift.start)}  ${shift.value.toFixed(3)}${run}${shift.hadRecentInput ? ' (after input, not counted)' : ''}  ${sources || 'unknown element'}${causes}`);
       }
       break;
     }

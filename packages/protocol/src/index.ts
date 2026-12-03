@@ -569,6 +569,12 @@ export interface PerfShiftPayload {
   hadRecentInput: boolean;
   sources: Array<{ target?: PerfTarget; from?: PerfRect; to?: PerfRect }>;
   causes?: PerfShiftCause[];
+  /**
+   * Shifts of one run taken together, frame after frame moving the same elements, as an animation does: `value` is
+   * their sum, `start` the first one's, `duration` from it to the last, and `to` where the last one left them.
+   */
+  count?: number;
+  duration?: number;
   skipped?: number;
 }
 
