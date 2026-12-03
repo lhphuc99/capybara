@@ -217,6 +217,39 @@ describe('get_performance insights', () => {
   });
 });
 
+describe('get_performance with what the page told about itself', () => {
+  it('says what the LCP element was, what the page is made of, why going back reloaded it, and what likely moved it', async () => {
+    const slice = readPerf([
+      event('perf.env', { source: 'sdk', build: 'production' }),
+      event('perf.navigation', { id: 3, type: 'back-forward', url: 'http://localhost:4173/', start: 0, notRestored: ['unload-listener'] }),
+      event('perf.metric', {
+        name: 'LCP',
+        value: 3_100,
+        rating: 'needs-improvement',
+        id: 'l',
+        navigation: 3,
+        attribution: { target: 'img.hero', url: 'http://localhost:4173/hero.jpg', element: { tag: 'img', lazy: true, natural: [2400, 900], shown: [849, 318] }, ttfb: 20, loadDelay: 1_200, loadDuration: 400, renderDelay: 80 },
+      }),
+      event('perf.page', { navigation: 3, dpr: 2, viewport: null, touch: true, elements: 3_091, images: [{ url: 'http://localhost:4173/a.jpg', natural: [2400, 1600], shown: [300, 200] }] }),
+      event('perf.shift', {
+        start: 2_900,
+        value: 0.15,
+        hadRecentInput: false,
+        sources: [{ target: { selector: 'main > div.promo' } }],
+        causes: [{ kind: 'image', target: { selector: 'main > img.banner' }, url: 'http://localhost:4173/banner.jpg' }, { kind: 'font', family: 'Inter' }],
+      }),
+    ]);
+    const vitals = await performanceText(meta, slice, { section: 'vitals', redact: redactor(true) });
+    expect(vitals).toContain('img.hero (http://localhost:4173/hero.jpg) · img · lazy-loaded · 2400×900 file shown at 849×318 · first byte 20 ms');
+    expect(vitals).toContain('  The page: 3091 elements, viewport tag missing on a touch screen; 1 image worth a look (larger than shown, far down and not lazy, or with no size)');
+    expect(vitals).toContain('  Going back reloaded it instead of restoring it from the back/forward cache: unload-listener');
+    const shifts = await performanceText(meta, slice, { section: 'shifts', redact: redactor(true) });
+    expect(shifts).toContain('main > div.promo  likely cause: image banner.jpg with no size; web font Inter');
+    const insights = await performanceText(meta, slice, { section: 'insights', redact: redactor(true) });
+    for (const rule of ['lcp-lazy', 'shift-unsized-media', 'viewport', 'bfcache-blocked']) expect(insights).toContain(`id ${rule}`);
+  });
+});
+
 describe('get_performance with sampled call stacks', () => {
   it('names the functions that took the time in a slow interaction, mapped to the app’s files', async () => {
     const { profiles } = JSON.parse(readFileSync(new URL('../../protocol/test/fixtures/perf/profiles.json', import.meta.url), 'utf8'));

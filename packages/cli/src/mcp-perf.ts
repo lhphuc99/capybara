@@ -2,6 +2,7 @@ import {
   baselineInteraction,
   baselineMetric,
   describeScript,
+  lcpElementFacts,
   looksMinified,
   overlapping,
   PERF_MAX_LOCATE,
@@ -9,6 +10,7 @@ import {
   perfInsights,
   profileFor,
   resolvedInsights,
+  shiftCauseText,
   timelineSteps,
   topComponents,
   wholePage,
@@ -189,7 +191,8 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       );
       for (const shift of shown) {
         const sources = shift.sources.map((source) => targetText(source.target, production, located)).filter(Boolean).join(', ');
-        lines.push(`seq ${shift.seq}  ${at(shift.start)}  ${shift.value.toFixed(3)}${shift.hadRecentInput ? ' (after input, not counted)' : ''}  ${sources || 'unknown element'}`);
+        const causes = shift.causes?.length ? `  likely cause: ${shift.causes.map(shiftCauseText).join('; ')}` : '';
+        lines.push(`seq ${shift.seq}  ${at(shift.start)}  ${shift.value.toFixed(3)}${shift.hadRecentInput ? ' (after input, not counted)' : ''}  ${sources || 'unknown element'}${causes}`);
       }
       break;
     }
@@ -310,6 +313,12 @@ function navigationLines(navigation: PerfNavigationView, redact: Redactor, locat
     if (metric) lines.push(`  ${metricLine(metric, redact, located, production)}`);
   }
   if (lines.length === 1) lines.push('  No Web Vitals yet.');
+  const page = navigation.page;
+  if (page) {
+    const flagged = page.images?.length ? `; ${count(page.images.length, 'image')} worth a look (larger than shown, far down and not lazy, or with no size)` : '';
+    lines.push(`  The page: ${count(page.elements, 'element')}, viewport ${page.viewport === null ? 'tag missing' : `"${page.viewport}"`}${page.touch ? ' on a touch screen' : ''}${flagged}${page.partial ? ' (read in part)' : ''}`);
+  }
+  if (navigation.notRestored?.length) lines.push(`  Going back reloaded it instead of restoring it from the back/forward cache: ${navigation.notRestored.join(', ')}`);
   return lines;
 }
 
@@ -321,7 +330,8 @@ function metricLine(metric: PerfMetricEntry, redact: Redactor, located?: Located
       const a = metric.attribution;
       // A production build's component names are a minifier's.
       const where = a ? [a.component && !(production && looksMinified(a.component)) && `in ${a.component}`, placeText(a.source, located)].filter(Boolean).join(', ') : '';
-      return a ? `${head}  ${a.target ?? 'element not known'}${where ? ` (${where})` : ''}${a.url ? ` (${redact.url(a.url)})` : ''} · first byte ${duration(a.ttfb)}, load delay ${duration(a.loadDelay)}, load ${duration(a.loadDuration)}, render delay ${duration(a.renderDelay)}` : head;
+      const facts = a?.element ? ` · ${lcpElementFacts(a.element)}` : '';
+      return a ? `${head}  ${a.target ?? 'element not known'}${where ? ` (${where})` : ''}${a.url ? ` (${redact.url(a.url)})` : ''}${facts} · first byte ${duration(a.ttfb)}, load delay ${duration(a.loadDelay)}, load ${duration(a.loadDuration)}, render delay ${duration(a.renderDelay)}` : head;
     }
     case 'INP': {
       const a = metric.attribution;

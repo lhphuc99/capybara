@@ -1,4 +1,4 @@
-import { METRIC_THRESHOLDS, baselineMetric, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
+import { METRIC_THRESHOLDS, baselineMetric, lcpElementFacts, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import {
   METRICS,
@@ -123,6 +123,7 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
   let text: ReactNode = null;
   let actions: ReactNode = null;
   let subject: string | undefined;
+  let facts: string | undefined;
   const interaction = metric.name === 'INP' && ctx.inpId !== undefined ? ctx.lists.interactions.find((entry) => entry.id === ctx.inpId) : undefined;
   // Where the app's code renders the element that painted last, or handles the press that was the slowest: class
   // names alone seldom tell.
@@ -145,6 +146,7 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
       ];
       const largest = largestPart(parts);
       const what = a.url ? fileOf(a.url) : 'the text';
+      facts = a.element ? lcpElementFacts(a.element) : undefined;
       // Load time runs from the request to the last byte, so a slow server shows up in it too.
       const resource = a.url ? ctx.lists.resources.find((entry) => entry.url === a.url) : undefined;
       const serverWait = resource?.waiting ?? 0;
@@ -157,10 +159,22 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
         ) : largest.label === 'Time to first byte' ? (
           <>The server took {formatMs(a.ttfb)} before the page began to arrive: speed up the document's response first.</>
         ) : largest.label === 'Load delay' ? (
-          <>
-            {what} began loading {formatMs(a.loadDelay)} after the first byte: the browser found it late. Preload it, or put it in the HTML rather than
-            adding it from JavaScript.
-          </>
+          a.element?.lazy ? (
+            <>
+              {what} began loading {formatMs(a.loadDelay)} after the first byte: it has loading="lazy", so the browser waited for layout to show it in view.
+              Remove that from this image.
+            </>
+          ) : a.element?.background ? (
+            <>
+              {what} began loading {formatMs(a.loadDelay)} after the first byte: it is a CSS background, which the browser finds only once the styles are in.
+              Show it with an &lt;img&gt;, or preload it.
+            </>
+          ) : (
+            <>
+              {what} began loading {formatMs(a.loadDelay)} after the first byte: the browser found it late. Give it fetchpriority="high" or preload it, and put it
+              in the HTML rather than adding it from JavaScript.
+            </>
+          )
         ) : largest.label === 'Load time' ? (
           <>Downloading {what} took {formatMs(a.loadDuration)}: send it smaller, in a modern format and at the size it is shown.</>
         ) : (
@@ -291,6 +305,7 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
           )}
         </p>
       )}
+      {facts && <p className="note pf-explain-facts">{facts}</p>}
       {parts && (
         <>
           <BigBar parts={parts} />

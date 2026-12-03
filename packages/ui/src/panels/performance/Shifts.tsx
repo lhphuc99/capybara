@@ -1,4 +1,4 @@
-import type { PerfRect, PerfShiftEntry } from '@capybara-devtools/protocol';
+import { shiftCauseText, type PerfRect, type PerfShiftCause, type PerfShiftEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { formatAt, formatScore, shiftSearchText, targetLabel, targetText } from '../../perf';
@@ -113,9 +113,27 @@ export function ShiftsView({
   return <Split list={list} detail={selected && <ShiftDetail ctx={ctx} entry={selected} onClose={() => onSelect(null)} />} />;
 }
 
+/** What to do about a likely cause, in one sentence. */
+const CAUSE_FIX: Record<PerfShiftCause['kind'], string> = {
+  image: 'Give it width and height attributes, or a CSS aspect-ratio, so its room is kept before it loads.',
+  iframe: 'Give it width and height, or a CSS aspect-ratio, so its room is kept before it loads.',
+  video: 'Give it width and height, or a CSS aspect-ratio, so its room is kept before it loads.',
+  font: 'Give the fallback font the web font’s size (size-adjust in @font-face), or use font-display: optional.',
+  animation: 'Animate transform instead: it moves pixels, not the layout.',
+};
+
+const CAUSE_WHY: Record<PerfShiftCause['kind'], string> = {
+  image: 'Finished loading just before, above what moved, by about its own height: it had no size, and took its room only then.',
+  iframe: 'Finished loading just before, above what moved, by about its own height: it had no size, and took its room only then.',
+  video: 'Finished loading just before, above what moved, by about its own height: it had no size, and took its room only then.',
+  font: 'Finished loading just before: text drawn first in a fallback font took another size.',
+  animation: 'Runs on or above what moved, and changes layout every frame.',
+};
+
 function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShiftEntry; onClose: () => void }) {
   const clock = clockOf(ctx, entry.start);
-  const places = useMemo(() => entry.sources.map((source) => source.target?.source), [entry]);
+  const causes = entry.causes ?? [];
+  const places = useMemo(() => [...entry.sources.map((source) => source.target?.source), ...(entry.causes ?? []).map((cause) => cause.target?.source)], [entry]);
   const placed = usePlaces(ctx.sessionId, places);
   return (
     <>
@@ -128,9 +146,39 @@ function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShi
           <p>
             {entry.hadRecentInput
               ? 'It came within 500 ms of a click, tap or key press, so people expect it and CLS leaves it out.'
-              : 'Content moved without input. Reserve room for what arrives late: width and height on images, a minimum height for what fills in.'}
+              : causes[0]
+                ? `Likely the ${shiftCauseText(causes[0])}. ${CAUSE_FIX[causes[0].kind]}`
+                : 'Content moved without input. Reserve room for what arrives late: width and height on images, a minimum height for what fills in.'}
           </p>
         </div>
+        {causes.length > 0 && (
+          <section className="section">
+            <h3>
+              Likely cause <span className="pf-h3note">found in the page as it moved</span>
+            </h3>
+            <div className="pf-moved">
+              {causes.map((cause, index) => (
+                <div key={index} className="pf-source pf-cause">
+                  <div className="pf-source-main">
+                    <span className="pf-sel" title={cause.url ?? cause.target?.selector}>
+                      {shiftCauseText(cause)}
+                    </span>
+                    {cause.target && <HighlightButton ctx={ctx} selector={cause.target.selector} label="Highlight" />}
+                  </div>
+                  <span className="note">
+                    {[CAUSE_WHY[cause.kind], cause.target?.component].filter(Boolean).join(' · ')}
+                    {cause.target?.source && (
+                      <>
+                        {' · '}
+                        <PlaceLink ctx={ctx} place={cause.target.source} position={placed(cause.target.source)} />
+                      </>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
         <section className="section">
           <h3>What moved</h3>
           <div className="pf-moved">

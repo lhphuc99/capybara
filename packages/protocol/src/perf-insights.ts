@@ -1,4 +1,4 @@
-import type { CodePlace, PerfMetricName, PerfScript, PerfTarget } from './index.js';
+import type { CodePlace, PerfLcpElement, PerfMetricName, PerfScript, PerfShiftCause, PerfTarget } from './index.js';
 import type {
   PerfCommitEntry,
   PerfFrameEntry,
@@ -177,6 +177,29 @@ const wasted = (natural: [number, number], shown: [number, number], dpr: number)
   const own = natural[0] * natural[1];
   return needed > 0 && own > needed ? 1 - needed / own : 0;
 };
+
+/** The LCP element as a line of facts: `img · lazy-loaded · no width and height · 2400×900 file shown at 849×318`. */
+export function lcpElementFacts(element: PerfLcpElement): string {
+  const facts = [element.background ? `CSS background of a ${element.tag}` : element.tag];
+  if (element.lazy) facts.push('lazy-loaded');
+  if (element.priority) facts.push(`fetchpriority ${element.priority}`);
+  if (element.preloaded) facts.push('preloaded');
+  if (element.sized === false) facts.push('no width and height');
+  if (element.natural) facts.push(element.shown ? `${pixels(element.natural)} file shown at ${pixels(element.shown)}` : `${pixels(element.natural)} file`);
+  return facts.join(' · ');
+}
+
+/** What likely moved the page, in a few words: `image banner.jpg with no size`, `web font Inter`, `animation of height on div#banner`. */
+export function shiftCauseText(cause: PerfShiftCause): string {
+  switch (cause.kind) {
+    case 'font':
+      return `web font ${cause.family ?? (cause.url ? fileOf(cause.url) : '')}`.trim();
+    case 'animation':
+      return `animation of ${cause.property ?? 'layout'} on ${elementName(cause.target)}`;
+    default:
+      return `${cause.kind} ${cause.url ? fileOf(cause.url) : elementName(cause.target)} with no size`;
+  }
+}
 
 function longest<T>(list: readonly T[], size: (item: T) => number): T | undefined {
   return list.reduce<T | undefined>((best, item) => (best === undefined || size(item) > size(best) ? item : best), undefined);

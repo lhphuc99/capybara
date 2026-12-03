@@ -9,7 +9,9 @@ import {
   type PerfInsightEvidence,
 } from '@capybara-devtools/protocol';
 import { useMemo, useState } from 'react';
+import { perfCommand } from '../../connection';
 import { formatMs, formatScore } from '../../perf';
+import { showToast } from '../../toast';
 import { formatBytes } from '../../format';
 import { frameKey } from './Frames';
 import { interactionKey } from './Interactions';
@@ -65,6 +67,31 @@ function evidenceLinks(insight: PerfInsight): Array<{ view: View; key?: string; 
  * place in the app's code, and the entries it was worked out from. Fixes found gone since the baseline are listed
  * once the metric they are about was measured again.
  */
+/**
+ * Reads what the page is made of again (images, fonts, elements), as it did once after it loaded: for a page that
+ * changed since, or after a fix. Only where the page sent it once, which tells the SDK can.
+ */
+function CheckAgain({ ctx }: { ctx: PerfContext }) {
+  const [busy, setBusy] = useState(false);
+  if (!ctx.connected || !ctx.slice.navigations.some((navigation) => navigation.page)) return null;
+  const check = async () => {
+    setBusy(true);
+    try {
+      const { sent } = await perfCommand(ctx.sessionId, 'inspect', undefined);
+      showToast(sent ? 'Checked the page again' : 'The page was checked a moment ago; try again in a few seconds');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button type="button" className="link-button" disabled={busy} title="Read the page’s images, fonts and elements again" onClick={() => void check()}>
+      Check the page again
+    </button>
+  );
+}
+
 export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
   const { slice, navigation, env, pageUrl, baseline, sessionId } = ctx;
   const production = env?.build === 'production';
@@ -87,6 +114,7 @@ export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
         <div className="pf-panel-head">
           <h4>What to fix</h4>
           <span className="note">Nothing found in what was measured so far</span>
+          <CheckAgain ctx={ctx} />
         </div>
       </section>
     );
@@ -98,6 +126,7 @@ export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
       <div className="pf-panel-head">
         <h4>What to fix</h4>
         <span className="note">{insights.length > 0 ? `${insights.length} found · most at stake first` : 'nothing left from the baseline'}</span>
+        <CheckAgain ctx={ctx} />
         {insights.length > 0 && (
           <button type="button" className="link-button" onClick={() => setCollapsed(!collapsed)}>
             {collapsed ? 'Show' : 'Hide'}

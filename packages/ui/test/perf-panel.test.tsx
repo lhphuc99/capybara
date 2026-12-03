@@ -830,3 +830,53 @@ describe('which functions ran', () => {
     expect(text('.pf-measured')).toContain('have the dev server send the header Document-Policy: js-profiling with the page.');
   });
 });
+
+describe('what the page told about itself', () => {
+  it('says what likely moved the page in a layout shift, with the element to highlight and its place in the code', async () => {
+    const banner = { selector: 'main.page > img.banner', component: 'Promo', source: { file: 'src/Promo.tsx', line: 8, column: 7 } };
+    await render([
+      ...pageEvents(),
+      event('perf.shift', {
+        start: 9_000,
+        value: 0.18,
+        hadRecentInput: false,
+        sources: [{ target: { selector: 'main.page > ul.perf-list' }, from: [24, 300, 900, 400], to: [24, 420, 900, 400] }],
+        causes: [{ kind: 'image', target: banner, url: 'http://localhost:5173/banner.jpg' }],
+      }),
+    ]);
+    await view('Layout shifts');
+    await click(find('.pf-body [role=option]', '9.00'));
+    expect(text('.pf-why')).toContain('Likely the image banner.jpg with no size. Give it width and height attributes, or a CSS aspect-ratio');
+    const cause = container.querySelector('.pf-cause')!;
+    expect(cause.querySelector('.pf-sel')?.textContent).toBe('image banner.jpg with no size');
+    expect(cause.textContent).toContain('it had no size, and took its room only then. · Promo · src/Promo.tsx:8:7');
+    await click(cause.querySelector('button'));
+    expect(perfCommand).toHaveBeenCalledWith('web1', 'highlight', { selector: 'main.page > img.banner' });
+  });
+
+  it('tells what the LCP element was, and why the browser asked for it late', async () => {
+    await render([
+      ...pageEvents(),
+      event('perf.metric', {
+        name: 'LCP',
+        value: 2_880,
+        rating: 'needs-improvement',
+        id: 'v3',
+        navigation: 0,
+        attribution: { target: 'img.hero', url: 'http://localhost:5173/hero.jpg', element: { tag: 'img', lazy: true, sized: false, natural: [2400, 900], shown: [849, 318] }, ttfb: 18, loadDelay: 1_400, loadDuration: 300, renderDelay: 36 },
+      }),
+    ]);
+    await click(all('.pf-vitals .pf-card')[0]);
+    expect(text('.pf-explain-facts')).toBe('img · lazy-loaded · no width and height · 2400×900 file shown at 849×318');
+    expect(text('.pf-explain')).toContain('it has loading="lazy", so the browser waited for layout to show it in view');
+  });
+
+  it('checks the page again when asked, where the page sent what it is made of', async () => {
+    await render();
+    expect(find('.pf-fix .link-button', 'Check the page again')).toBeUndefined();
+    perfCommand.mockResolvedValue({ sent: true });
+    await render([...pageEvents(), event('perf.page', { navigation: 0, dpr: 2, viewport: 'width=device-width, initial-scale=1', elements: 120 })], { id: 'page1' });
+    await click(find('.pf-fix .link-button', 'Check the page again'));
+    expect(perfCommand).toHaveBeenCalledWith('page1', 'inspect', undefined);
+  });
+});
