@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { CapybaraEvent, PerfBaseline, SessionMeta } from '@capybara-devtools/protocol';
+import type { CapybaraEvent, PerfBaseline, PerfProfilePayload, SessionMeta } from '@capybara-devtools/protocol';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { App } from '../src/App';
 import { PerformancePanel } from '../src/panels/PerformancePanel';
 import { RequestDetail } from '../src/panels/network/RequestDetail';
 import { receive, type NetworkEntry } from '../src/store';
+import profilesJson from '../../protocol/test/fixtures/perf/profiles.json?raw';
 import { BUNDLE, SAVE, event, pageEvents, perfSession, productionEvents, safariEvents } from './perf-fixture';
 
 const { send, perfCommand, locate, editSource, takeBaseline } = vi.hoisted(() => ({
@@ -716,5 +717,55 @@ describe('what to fix', () => {
   it('says it found nothing in a page without slow parts', async () => {
     await render(pageEvents().filter((entry) => !['perf.metric', 'perf.interaction', 'perf.render'].includes(entry.kind)));
     expect(text('.pf-fix .note')).toBe('Nothing found in what was measured so far');
+  });
+});
+
+describe('which functions ran', () => {
+  // A real profile of the example app's slow click, moved onto the fixture's slow click (4.24 s, 968 ms).
+  const recorded = (JSON.parse(profilesJson) as { profiles: PerfProfilePayload[] }).profiles[0]!;
+  const sampled = () => event('perf.profile', { ...recorded, start: 4_235, end: 4_235 + (recorded.end - recorded.start) });
+  const env = (profiler: { state: 'blocked' | 'unsupported' }) => event('perf.env', { source: 'sdk', build: 'development', profiler });
+  const openSave = async (events: CapybaraEvent[]) => {
+    await render(events);
+    await view('Interactions');
+    await click(find('.pf-body [role=option]', '4.24'));
+  };
+
+  it('lists the functions of a slow click by their own time, and says which one of the app took the most', async () => {
+    await openSave([...pageEvents(), sampled()]);
+    const rows = all('.pf-fn-row:not(.pf-fn-more)').map((row) => [row.querySelector('.pf-fn-name > span')?.textContent, row.querySelector('.pf-fn-ms')?.textContent, row.querySelector('.pf-fn-pct')?.textContent]);
+    // Only the samples within the click: the profile runs on 120 ms past it.
+    expect(rows.slice(0, 2)).toEqual([
+      ['slowFormat', '413 ms', '43%'],
+      ['busy', '307 ms', '32%'],
+    ]);
+    expect(text('.pf-fn-row.top .pf-fn-sub')).toContain('Performance.tsx:16');
+    expect(text('.pf-why')).toContain('Slowest function slowFormat · 413 ms');
+  });
+
+  it('keeps to one phase of the click, and shows the call tree', async () => {
+    await openSave([...pageEvents(), sampled()]);
+    await click(find('.pf-fn-phases button', 'Input delay'));
+    expect(text('.pf-funcs')).toContain('No JavaScript ran then');
+    await click(find('.pf-fn-phases button', 'Whole interaction'));
+    await click(find('.pf-fn-foot .link-button', 'Show the call tree'));
+    const nodes = all('.pf-fn-node').map((node) => node.querySelector('b')?.textContent);
+    expect(nodes.slice(0, 3)).toEqual(['react-dom', 'ProductRow', 'slowFormat']);
+    expect(text('.pf-fn-node')).toContain('27 frames');
+  });
+
+  it('says how to get samples where the page could give them', async () => {
+    await openSave([...pageEvents(), env({ state: 'blocked' })]);
+    expect(text('.pf-fn-setup')).toContain("server: { headers: { 'Document-Policy': 'js-profiling' } },");
+  });
+
+  it('says a browser that cannot sample has none, and says nothing for an SDK that does not sample', async () => {
+    await openSave([...pageEvents(), env({ state: 'unsupported' })]);
+    expect(text('.pf-fn-none')).toContain('this browser does not sample JavaScript');
+  });
+
+  it('says nothing about samples for an SDK that does not take them', async () => {
+    await openSave(pageEvents());
+    expect(container.querySelector('.pf-funcs, .pf-fn-none')).toBeNull();
   });
 });

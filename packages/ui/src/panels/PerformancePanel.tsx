@@ -183,17 +183,15 @@ function PerformanceTab({ session }: { session: SessionState }) {
           />
         )}
         {view === 'resources' && (
-          <>
-            <Chips
-              value={filters.resources}
-              onChange={(value) => set('resources', value)}
-              options={RESOURCE_FILTERS.map(({ id, label }) => [
-                id,
-                label,
-                lists.resources.filter((entry) => (filters.devModules || !entry.dev) && resourceMatches(entry, id)).length,
-              ])}
-            />
-          </>
+          <Chips
+            value={filters.resources}
+            onChange={(value) => set('resources', value)}
+            options={RESOURCE_FILTERS.map(({ id, label }) => [
+              id,
+              label,
+              lists.resources.filter((entry) => (filters.devModules || !entry.dev) && resourceMatches(entry, id)).length,
+            ])}
+          />
         )}
         {(view === 'resources' || view === 'timeline') && lists.resources.some((entry) => entry.dev) && (
           <button

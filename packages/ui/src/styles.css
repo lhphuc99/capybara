@@ -3776,6 +3776,171 @@ button.pf-loc-open:hover {
   transform: translateX(-50%);
 }
 
+/* Functions of a slow moment, from sampled call stacks: a table by own time, and the call tree. */
+.pf-fn-phases {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.pf-fn-phases button {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 11.5px var(--font-sans);
+  cursor: pointer;
+}
+
+.pf-fn-phases button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+
+.pf-fn-table,
+.pf-fn-tree {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.pf-fn-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(60px, 120px) 58px 38px;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.pf-fn-row:last-child {
+  border-bottom: 0;
+}
+
+.pf-fn-row.top {
+  background: color-mix(in srgb, var(--chart-1) 7%, transparent);
+}
+
+.pf-fn-name {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pf-fn-name > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  font: 600 12px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-fn-sub {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-fn-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--bg-subtle);
+}
+
+.pf-fn-bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+}
+
+.pf-fn-ms,
+.pf-fn-pct {
+  font: 12px var(--font-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pf-fn-pct,
+.pf-fn-more {
+  color: var(--text-muted);
+}
+
+.pf-fn-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 7px 0;
+}
+
+.pf-fn-node {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px 52px;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.pf-fn-node:last-child {
+  border-bottom: 0;
+}
+
+.pf-fn-node.hot {
+  background: color-mix(in srgb, var(--chart-1) 7%, transparent);
+}
+
+.pf-fn-node-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.pf-fn-node-name b {
+  font: 600 12px var(--font-mono);
+}
+
+.pf-fn-file {
+  overflow: hidden;
+  color: var(--text-muted);
+  font: 11px var(--font-mono);
+  text-overflow: ellipsis;
+}
+
+.pf-fn-setup {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+}
+
+.pf-fn-setup p {
+  margin: 4px 0;
+  color: var(--text-muted);
+}
+
+.pf-fn-setup .code {
+  margin: 4px 0 8px;
+  background: var(--bg);
+}
+
 /* What to fix: one row per insight, the open one with why, how and where. */
 .pf-fix {
   margin: 0 16px 10px;

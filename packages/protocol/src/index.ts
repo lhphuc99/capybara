@@ -415,6 +415,11 @@ export interface PerfEnvPayload {
   background?: true;
   /** CPU and network conditions Capybara applied through the DevTools protocol, and since when (epoch ms). */
   conditions?: { cpu?: number; network?: string; cacheDisabled?: boolean; since: number };
+  /**
+   * Sampling the page's call stacks: `blocked` when the browser has it but the page was served without the
+   * `Document-Policy: js-profiling` header, `unsupported` when the browser has none. `interval` is in ms.
+   */
+  profiler?: { state: 'on' | 'paused' | 'blocked' | 'unsupported' | 'off'; interval?: number };
 }
 
 /**

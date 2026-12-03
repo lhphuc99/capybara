@@ -20,6 +20,7 @@ import {
 import { Axis, Duration, Legend, PhaseBar, RatingPill } from './charts';
 import { usePlaces } from './locate';
 import { PerfList } from './PerfList';
+import { FunctionsSection, SlowestFunction } from './Functions';
 import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
 import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
 import { OpenSourceButton, PlaceLink } from './Source';
@@ -247,8 +248,19 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
               <PlaceLink ctx={ctx} place={target.source} position={position} />
             </p>
           )}
+          <SlowestFunction ctx={ctx} from={entry.start} to={end} />
         </InteractionWhy>
         <BaselineCompare ctx={ctx} entry={entry} />
+        <FunctionsSection
+          ctx={ctx}
+          from={entry.start}
+          to={end}
+          phases={[
+            { label: 'Input delay', from: entry.start, to: entry.start + entry.inputDelay },
+            { label: 'Processing', from: entry.start + entry.inputDelay, to: entry.start + entry.inputDelay + entry.processing },
+            { label: 'Presentation', from: entry.start + entry.inputDelay + entry.processing, to: end },
+          ]}
+        />
         <section className="section">
           <h3>
             Phases and what ran <span className="pf-h3note">0 = the {entry.type}</span>

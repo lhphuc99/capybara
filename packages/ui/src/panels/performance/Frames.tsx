@@ -6,6 +6,7 @@ import { BigBar, Duration, Legend } from './charts';
 import { PerfList } from './PerfList';
 import { ComponentsSection, ScriptsSection, useScripts } from './sections';
 import { DetailHead, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
+import { FunctionsSection } from './Functions';
 
 export type FrameOrder = 'longest' | 'time';
 
@@ -158,6 +159,7 @@ function FrameDetail({ ctx, frame, onClose }: { ctx: PerfContext; frame: PerfFra
             <Legend parts={parts.filter((part) => part.value >= 0.05)} values />
           </section>
         )}
+        <FunctionsSection ctx={ctx} from={frame.start} to={frame.start + frame.duration} />
         <ScriptsSection ctx={ctx} scripts={scripts} handler={readableName(interaction?.target?.handler, ctx.env?.build === 'production')} title="Scripts in the frame" />
         {commits.length > 0 && <ComponentsSection commits={commits} title="React rendered" />}
         <section className="section">
