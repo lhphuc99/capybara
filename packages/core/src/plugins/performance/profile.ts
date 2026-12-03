@@ -61,7 +61,7 @@ export function sampleStacks(scope: Record<string, any>, options: SamplerOptions
   const Profiler = scope.Profiler as ProfilerConstructor | undefined;
   const now = () => scope.performance.now() as number;
   let state: ProfilerState = typeof Profiler === 'function' ? 'paused' : 'unsupported';
-  let current: { profiler: BrowserProfiler; since: number } | undefined;
+  let current: BrowserProfiler | undefined;
   /** Traces of stopped profilers, newest last, as long as a span may still want them. */
   let stopped: Array<{ trace: Promise<Trace | undefined>; until: number }> = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -70,7 +70,7 @@ export function sampleStacks(scope: Record<string, any>, options: SamplerOptions
   const create = (): boolean => {
     try {
       const profiler = new Profiler!({ sampleInterval: options.interval, maxBufferSize: options.buffer });
-      current = { profiler, since: now() };
+      current = profiler;
       // Chrome still gives the whole trace once full; a browser that follows the spec to the letter would not.
       profiler.addEventListener?.('samplebufferfull', () => swap());
       state = 'on';
@@ -94,7 +94,7 @@ export function sampleStacks(scope: Record<string, any>, options: SamplerOptions
     if (old) {
       let trace: Promise<Trace | undefined>;
       try {
-        trace = old.profiler.stop().catch(() => undefined);
+        trace = old.stop().catch(() => undefined);
       } catch {
         trace = Promise.resolve(undefined);
       }
@@ -122,7 +122,7 @@ export function sampleStacks(scope: Record<string, any>, options: SamplerOptions
       // Reading means stopping: the samples so far end up in the stopped traces.
       swap(options.active());
       const traces = (await Promise.all(stopped.map((kept) => kept.trace))).filter((trace): trace is Trace => trace !== undefined);
-      const interval = current?.profiler.sampleInterval || options.interval;
+      const interval = current?.sampleInterval || options.interval;
       return spans.flatMap(([from, to]) => {
         const profile = profileOf(traces, from, to, interval);
         return profile ? [profile] : [];
@@ -151,7 +151,7 @@ export function profileOf(traces: readonly Trace[], from: number, to: number, in
   const picked: Array<{ trace: Trace; timestamp: number; stackId?: number }> = [];
   for (const trace of traces) {
     for (const sample of trace.samples) {
-      if (sample.timestamp >= from && sample.timestamp <= to) picked.push({ trace, timestamp: sample.timestamp, ...(sample.stackId !== undefined && { stackId: sample.stackId }) });
+      if (sample.timestamp >= from && sample.timestamp <= to) picked.push({ trace, timestamp: sample.timestamp, stackId: sample.stackId });
     }
   }
   picked.sort((a, b) => a.timestamp - b.timestamp);
@@ -223,8 +223,10 @@ function build(samples: Array<{ trace: Trace; timestamp: number; stackId?: numbe
   const times: number[] = [];
   const stackList: number[] = [];
   for (const sample of samples) {
-    times.push(Math.round((sample.timestamp - from) * 10) / 10);
+    times.push(tenth(sample.timestamp - from));
     stackList.push(sample.stackId === undefined ? -1 : stackOf(sample.trace, sample.stackId));
   }
-  return { start: Math.round(from * 10) / 10, end: Math.round(to * 10) / 10, interval, resources, frames, stacks, times, stackOf: stackList };
+  return { start: tenth(from), end: tenth(to), interval, resources, frames, stacks, times, stackOf: stackList };
 }
+
+const tenth = (ms: number) => Math.round(ms * 10) / 10;
