@@ -179,6 +179,17 @@ describe('observePerformance', () => {
     expect(document.querySelector(run.of('perf.interaction')[0].target.selector)).toBe(second);
   });
 
+  it('tells a row of a long list by its place among all of them, which the browser finds without a loop in script', () => {
+    const run = start();
+    document.body.innerHTML = `<ul class="rows">${'<li><button>Buy</button></li>'.repeat(150)}</ul>`;
+    const row = document.querySelectorAll('li')[120]!.querySelector('button')!;
+    FakeObserver.push('event', event('click', 1, 10, 48, 12, 40, row));
+    run.flush();
+    const { selector } = run.of('perf.interaction')[0].target;
+    expect(selector).toBe('ul.rows > li:nth-child(121) > button');
+    expect(document.querySelector(selector)).toBe(row);
+  });
+
   it('names the control around what the pointer hit, by its text, an icon’s alt or its label', () => {
     const run = start();
     document.body.innerHTML =

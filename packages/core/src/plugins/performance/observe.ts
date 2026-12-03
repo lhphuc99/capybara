@@ -85,6 +85,8 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   /** Ids a library made up (React's useId, Radix, Headless UI, MUI): they change between runs and name nothing. */
   const GENERATED_ID = /^(?:radix-|headlessui-|mui-|react-aria|rc[-_])|[:«»]|_r_\w*_?$|\d{4,}/i;
 
+  /** Siblings past which an element's place is told by `:nth-child`. */
+  const LONG_LIST = 100;
   /** Up to four levels, up to an id, with `:nth-of-type` where siblings share the tag, so it finds the element again. */
   const selectorOf = (node: any): string | undefined => {
     let element = node && node.nodeType === 1 ? node : (node?.parentElement ?? null);
@@ -106,7 +108,11 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
       const classes = [...(element.classList ?? [])].filter((name: string) => /^[a-zA-Z_][\w-]*$/.test(name)).slice(0, 2);
       if (classes.length > 0) part += `.${classes.join('.')}`;
       const parent = element.parentElement;
-      if (parent) {
+      if (parent && parent.children.length > LONG_LIST) {
+        // A long list's rows: the browser finds the place natively, where a loop over thousands of rows in script
+        // costs a frame.
+        part += `:nth-child(${Array.prototype.indexOf.call(parent.children, element) + 1})`;
+      } else if (parent) {
         let same = 0;
         let index = 0;
         for (const child of parent.children) {

@@ -83,7 +83,10 @@ export function profileFrame(profile: PerfProfilePayload, index: number): FrameI
   const place = { ...(frame?.line !== undefined && { line: frame.line }), ...(frame?.column !== undefined && { column: frame.column }) };
   if (!url) return { name, kind: 'browser', ...place };
   const view = describeScript({ url, fn: frame?.name, invokerType: '' });
-  return view.kind === 'app' ? { name, kind: 'app', url, ...place } : { name, kind: 'package', ...(view.package && { package: view.package }), url, ...place };
+  if (view.kind === 'app') return { name, kind: 'app', url, ...place };
+  // Capybara's own SDK is one package to the reader, whatever part of it ran: not code to change in the app.
+  const pkg = view.package?.startsWith('@capybara-devtools/') ? 'Capybara' : view.package;
+  return { name, kind: 'package', ...(pkg && { package: pkg }), url, ...place };
 }
 
 /** Each sample's time: until the next sample, at most two intervals so a pause between them is not counted. */

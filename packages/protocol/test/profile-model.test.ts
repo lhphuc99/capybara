@@ -35,7 +35,8 @@ describe('sampled call stacks', () => {
   it('shows what called what, a package calling itself as one node', () => {
     const [root] = callTree(click).map(rounded);
     expect(root).toMatchObject({ name: 'react-dom', kind: 'package', merged: 45, total: 851 });
-    expect(root!.children.map((node) => node.name)).toEqual(['ProductRow', 'onSlowSave', 'ProductList', '@capybara-devtools/core']);
+    // Capybara's own SDK under one name: nothing the app should change.
+    expect(root!.children.map((node) => node.name)).toEqual(['ProductRow', 'onSlowSave', 'ProductList', 'Capybara']);
     const [row, save] = root!.children;
     expect(row).toMatchObject({ kind: 'app', line: 26, self: 0 });
     expect(rounded(row!.children[0]!)).toMatchObject({ name: 'slowFormat', self: 460, total: 460, children: [] });
