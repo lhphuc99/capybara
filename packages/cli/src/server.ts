@@ -5,6 +5,7 @@ import {
   CLIENT_PATH,
   COMMAND_TIMEOUT_MS,
   PERF_MAX_LOCATE,
+  PERF_MAX_PROFILE_BYTES,
   PROTOCOL_VERSION,
   VIEWER_PATH,
   applySessionEvents,
@@ -73,6 +74,9 @@ export interface ServerOptions {
   maxPerfEvents?: number;
   /** `perf.samples` kept per session, apart again: one comes each second while someone watches. Default 600. */
   maxPerfSamples?: number;
+  /** `perf.profile` kept per session, by count and by their size as JSON. Default 200 and 6 MiB. */
+  maxPerfProfiles?: number;
+  maxPerfProfileBytes?: number;
   /** Milliseconds to wait for an app to answer a command. Default 10s. */
   commandTimeout?: number;
   version?: string;
@@ -146,9 +150,12 @@ interface Session {
     stores: Map<string, EventOf<'state.store'>>;
   };
   perf: {
-    /** All `perf.*` but samples and what is pinned. */
+    /** All `perf.*` but samples, profiles and what is pinned. */
     events: CapybaraEvent[];
     samples: CapybaraEvent[];
+    /** `perf.profile`, kept by their size: each is tens of KB where other events are a few hundred bytes. */
+    profiles: CapybaraEvent[];
+    profileBytes: number;
     /** What stays through a clear, by `pinKey`, oldest first. */
     pins: Map<string, CapybaraEvent>;
   };
@@ -198,6 +205,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const maxStateEvents = options.maxStateEvents ?? 2_000;
   const maxPerfEvents = options.maxPerfEvents ?? 3_000;
   const maxPerfSamples = options.maxPerfSamples ?? 600;
+  // At most 30 a minute come, so this is many minutes of them.
+  const maxProfiles = options.maxPerfProfiles ?? 200;
+  const maxProfileBytes = options.maxPerfProfileBytes ?? 6 * 1024 * 1024;
   const commandTimeout = options.commandTimeout ?? COMMAND_TIMEOUT_MS;
   const allowedOrigins = options.allowedOrigins ?? [];
   const sessions = new Map<string, Session>();
@@ -307,13 +317,13 @@ export function createServer(options: ServerOptions): CapybaraServer {
     info: s.info,
     connected: s.socket !== null,
     lastSeen: s.lastSeen,
-    eventCount: s.events.length + s.state.events.length + s.state.stores.size + s.perf.events.length + s.perf.samples.length + s.perf.pins.size,
+    eventCount: s.events.length + s.state.events.length + s.state.stores.size + s.perf.events.length + s.perf.samples.length + s.perf.profiles.length + s.perf.pins.size,
     ...(s.address && { address: s.address }),
   });
 
   // The UI skips events at or below the last seq it applied, so the lists must merge in seq order.
   const history = (s: Session): CapybaraEvent[] =>
-    [...s.events, ...s.state.stores.values(), ...s.state.events, ...s.perf.pins.values(), ...s.perf.events, ...s.perf.samples].sort(
+    [...s.events, ...s.state.stores.values(), ...s.state.events, ...s.perf.pins.values(), ...s.perf.events, ...s.perf.samples, ...s.perf.profiles].sort(
       (a, b) => a.seq - b.seq,
     );
 
@@ -376,7 +386,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         info,
         events: [],
         state: { events: [], stores: new Map() },
-        perf: { events: [], samples: [], pins: new Map() },
+        perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map() },
         lastSeq: 0,
         seq: 0,
         socket: ws,
@@ -417,6 +427,16 @@ export function createServer(options: ServerOptions): CapybaraServer {
       }
     } else if (event.kind === 'perf.samples') {
       session.perf.samples.push(event);
+    } else if (event.kind === 'perf.profile') {
+      const size = JSON.stringify(event.payload ?? null).length;
+      // The SDK keeps a profile to this size; a larger one is no SDK's.
+      if (size > PERF_MAX_PROFILE_BYTES) return;
+      const kept = session.perf;
+      kept.profiles.push(event);
+      kept.profileBytes += size;
+      while (kept.profiles.length > 0 && (kept.profileBytes > maxProfileBytes || kept.profiles.length > maxProfiles)) {
+        kept.profileBytes -= JSON.stringify(kept.profiles.shift()!.payload ?? null).length;
+      }
     } else {
       session.perf.events.push(event);
     }
@@ -440,7 +460,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       info: recorded.info,
       events: [],
       state: { events: [], stores: new Map() },
-      perf: { events: [], samples: [], pins: new Map() },
+      perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map() },
       lastSeq: recorded.lastSeq,
       // Servers before 0.9 stored the app's own seq.
       seq: recorded.seq ?? recorded.events.reduce((highest, event) => Math.max(highest, event.seq), recorded.lastSeq),
@@ -752,6 +772,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
             if (scope !== 'state') {
               session.perf.events = [];
               session.perf.samples = [];
+              session.perf.profiles = [];
+              session.perf.profileBytes = 0;
             }
             broadcast(scope ? { t: 'cleared', sessionId: message.sessionId, scope } : { t: 'cleared', sessionId: message.sessionId });
           };

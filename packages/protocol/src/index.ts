@@ -617,6 +617,38 @@ export interface PerfRenderPayload {
   skipped?: number;
 }
 
+/** A function of a sampled call stack, and where it is defined in the script as served (1-based). */
+export interface PerfProfileFrame {
+  name: string;
+  /** Index into `resources`; none for the browser's own functions. */
+  resource?: number;
+  line?: number;
+  column?: number;
+}
+
+/**
+ * Call stacks the page sampled while it was slow (a slow interaction, a long frame), with the browser's JS
+ * Self-Profiling API. `times` are ms after `start` (page time), one per sample; `stackOf` is each sample's stack, -1
+ * when no JavaScript ran.
+ */
+export interface PerfProfilePayload {
+  start: number;
+  end: number;
+  /** Ms between samples, as the browser took them. */
+  interval: number;
+  /** Script URLs, which frames refer to. */
+  resources: string[];
+  frames: PerfProfileFrame[];
+  /** Each frame of a stack with the one that called it, as indexes into this list. */
+  stacks: Array<{ frame: number; parent?: number }>;
+  times: number[];
+  stackOf: number[];
+  /** Samples were cut at the limit. */
+  truncated?: true;
+  /** Profiles dropped by the rate limit since the previous one sent. */
+  skipped?: number;
+}
+
 /** Numbers sampled while someone watches, e.g. `jsHeap` in bytes, `domNodes`, `fps`. Not kept with the other events. */
 export interface PerfSamplesPayload {
   source: 'page' | 'chrome' | 'hermes' | 'flutter';
@@ -656,6 +688,7 @@ export interface EventPayloads {
   'perf.timing': PerfTimingPayload;
   'perf.render': PerfRenderPayload;
   'perf.samples': PerfSamplesPayload;
+  'perf.profile': PerfProfilePayload;
 }
 
 export type EventKind = keyof EventPayloads;
@@ -891,6 +924,7 @@ export * from './limits.js';
 export * from './perf-insights.js';
 export * from './perf-model.js';
 export * from './perf-timeline.js';
+export * from './profile-model.js';
 export * from './session-model.js';
 export * from './state-model.js';
 export * from './values.js';

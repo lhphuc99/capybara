@@ -736,6 +736,28 @@ describe('performance events', () => {
     expect(meta.eventCount).toBe(88);
   });
 
+  it('keeps sampled call stacks by their size, apart from the other performance events', async () => {
+    const profile = (start: number, name = 'slowFormat') => ({ start, end: start + 50, interval: 10, resources: [], frames: [{ name }], stacks: [{ frame: 0 }], times: [0, 10], stackOf: [0, 0] });
+    const size = JSON.stringify(profile(1_000)).length;
+    await start({ maxPerfEvents: 5, maxPerfProfiles: 3, maxPerfProfileBytes: size * 2 + 1 });
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [
+      ...Array.from({ length: 4 }, (_, i) => perfEvent(i + 1, 'perf.profile', profile(1_000 + i))),
+      ...Array.from({ length: 10 }, (_, i) => interactionAt(i + 5)),
+      // Larger than the SDK ever sends one.
+      perfEvent(15, 'perf.profile', profile(2_000, 'x'.repeat(70_000))),
+    ]);
+    const { events } = await load();
+    expect(kindsOf(events)).toEqual({ 'perf.profile': 2, 'perf.interaction': 5 });
+    expect(events.filter((e: any) => e.kind === 'perf.profile').map((e: any) => e.payload.start)).toEqual([1_002, 1_003]);
+
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'perf' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === 'perf');
+    expect(kindsOf((await load()).events)).toEqual({});
+  });
+
   it('clears performance entries on their own, and keeps the pins through any clear', async () => {
     await start();
     const ui = viewer();

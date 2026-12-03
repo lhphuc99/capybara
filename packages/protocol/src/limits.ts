@@ -28,3 +28,8 @@ export const PERF_MAX_DETAIL = 1_024;
 export const PERF_MAX_LOCATE = 50;
 /** Longest `monitor` lease. */
 export const PERF_MAX_MONITOR_MS = 60_000;
+/** One `perf.profile`: about 6 s of samples at 10 ms, the frames and stacks they use, and its size as JSON. */
+export const PERF_MAX_PROFILE_SAMPLES = 600;
+export const PERF_MAX_PROFILE_FRAMES = 1_500;
+export const PERF_MAX_PROFILE_STACKS = 4_000;
+export const PERF_MAX_PROFILE_BYTES = 65_536;

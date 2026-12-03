@@ -8,6 +8,7 @@ import type {
   PerfMetricPayload,
   PerfNavigationPayload,
   PerfNavigationType,
+  PerfProfilePayload,
   PerfRating,
   PerfResource,
   PerfSamplesPayload,
@@ -30,7 +31,8 @@ export type PerfEvent =
   | EventOf<'perf.resources'>
   | EventOf<'perf.timing'>
   | EventOf<'perf.render'>
-  | EventOf<'perf.samples'>;
+  | EventOf<'perf.samples'>
+  | EventOf<'perf.profile'>;
 
 interface Recorded {
   seq: number;
@@ -45,6 +47,7 @@ export type PerfFrameEntry = PerfFramePayload & Recorded;
 export type PerfTimingEntry = PerfTimingPayload & Recorded;
 export type PerfResourceEntry = PerfResource & { seq: number };
 export type PerfCommitEntry = PerfCommit & { seq: number };
+export type PerfProfileEntry = PerfProfilePayload & { seq: number };
 export interface PerfSampleEntry {
   source: PerfSamplesPayload['source'];
   /** Epoch ms. */
@@ -65,7 +68,7 @@ export interface PerfNavigationView {
   seq: number;
 }
 
-export type PerfListKind = 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits';
+export type PerfListKind = 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles';
 
 export interface PerfSlice {
   env: Partial<Record<PerfSource, PerfEnvEntry>>;
@@ -77,6 +80,8 @@ export interface PerfSlice {
   resources: PerfResourceEntry[];
   timings: PerfTimingEntry[];
   commits: PerfCommitEntry[];
+  /** Sampled call stacks of slow moments, oldest first. */
+  profiles: PerfProfileEntry[];
   samples: PerfSampleEntry[];
   /** Entries the app dropped to its rate limits, by list. */
   skipped: Partial<Record<PerfListKind, number>>;
@@ -91,6 +96,7 @@ export interface PerfLimits {
   resources?: number;
   timings?: number;
   commits?: number;
+  profiles?: number;
   samples?: number;
 }
 
@@ -102,6 +108,7 @@ export const PERF_LIMITS: Required<PerfLimits> = {
   resources: 5_000,
   timings: 2_000,
   commits: 1_000,
+  profiles: 100,
   samples: 600,
 };
 
@@ -129,6 +136,7 @@ export function emptyPerfSlice(): PerfSlice {
     resources: [],
     timings: [],
     commits: [],
+    profiles: [],
     samples: [],
     skipped: {},
   };
@@ -231,6 +239,25 @@ export function applyPerfEvent(
       }
       countSkipped(draft, 'commits', skipped);
       trim(list, max.commits);
+      return draft;
+    }
+    case 'perf.profile': {
+      const profile = event.payload;
+      const shaped =
+        typeof profile?.start === 'number' &&
+        typeof profile.end === 'number' &&
+        Array.isArray(profile.frames) &&
+        Array.isArray(profile.stacks) &&
+        Array.isArray(profile.resources) &&
+        Array.isArray(profile.times) &&
+        Array.isArray(profile.stackOf) &&
+        profile.times.length === profile.stackOf.length;
+      if (!shaped) return slice;
+      const draft = editable(slice, owned);
+      const list = editableList(draft, 'profiles', owned);
+      list.push({ ...profile, seq: event.seq });
+      countSkipped(draft, 'profiles', profile.skipped);
+      trim(list, max.profiles);
       return draft;
     }
     case 'perf.samples': {
