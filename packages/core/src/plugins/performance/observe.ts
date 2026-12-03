@@ -418,13 +418,14 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
    * stylesheet class reads as none.
    */
   const hasSize = (element: any): boolean => {
+    if (element.hasAttribute?.('width') && element.hasAttribute?.('height')) return true;
+    if (element.style?.width && element.style?.height) return true;
+    // Last, as it can make the browser work out styles: an aspect-ratio from a stylesheet.
     try {
-      if (scope.getComputedStyle(element).aspectRatio !== 'auto') return true;
+      return scope.getComputedStyle(element).aspectRatio !== 'auto';
     } catch {
       return true;
     }
-    if (element.hasAttribute?.('width') && element.hasAttribute?.('height')) return true;
-    return Boolean(element.style?.width && element.style?.height);
   };
 
   const lazyOf = (element: any): boolean => String(element.loading || element.getAttribute?.('loading') || '').toLowerCase() === 'lazy';
