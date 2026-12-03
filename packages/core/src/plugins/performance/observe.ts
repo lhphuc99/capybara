@@ -995,7 +995,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   /** The LCP element as the page has it now, while the browser names it: read only, no layout. */
   const lcpElement = (entry: any, url: string | undefined): PerfLcpElement | undefined => {
     const element = entry?.element;
-    if (!element || element.nodeType !== 1) return undefined;
+    if (element?.nodeType !== 1) return undefined;
     const tag = String(element.localName || '').toLowerCase();
     const facts: PerfLcpElement = { tag };
     if (url && tag !== 'img' && tag !== 'image' && tag !== 'video') facts.background = true;
