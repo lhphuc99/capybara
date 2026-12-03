@@ -110,6 +110,7 @@ export {
 export type {
   CapybaraClient,
   NetworkPluginOptions,
+  PerformancePluginOptions,
   Plugin,
   QueryClientLike,
   ReduxStoreEnhancer,

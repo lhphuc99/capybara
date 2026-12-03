@@ -4,8 +4,11 @@ import { formatDuration, formatTime, toCurl } from '../../format';
 import type { NetworkEntry, SessionState } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
+import { TimingTab } from './TimingTab';
 
-type DetailTab = 'headers' | 'request' | 'response';
+type DetailTab = 'headers' | 'request' | 'response' | 'timing';
+
+const TAB_LABELS: Record<DetailTab, string> = { headers: 'Headers', request: 'Request', response: 'Response', timing: 'Timing' };
 
 export function RequestDetail({
   entry,
@@ -25,9 +28,9 @@ export function RequestDetail({
       {resize}
       <div className="detail-head">
         <div className="subtabs" role="tablist">
-          {(['headers', 'request', 'response'] as const).map((id) => (
+          {(Object.keys(TAB_LABELS) as DetailTab[]).map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-              {id === 'headers' ? 'Headers' : id === 'request' ? 'Request' : 'Response'}
+              {TAB_LABELS[id]}
             </button>
           ))}
         </div>
@@ -59,6 +62,7 @@ export function RequestDetail({
               <BodyView body={entry.responseBody} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
             </>
           ))}
+        {tab === 'timing' && <TimingTab entry={entry} session={session} />}
       </div>
     </aside>
   );

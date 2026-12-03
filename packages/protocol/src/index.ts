@@ -1,3 +1,4 @@
+import type { PerfBaseline } from './perf-model.js';
 import { isPubPackage, type LatestVersions } from './versions.js';
 
 /** Bump on breaking changes to any message shape below; the server rejects mismatched clients. */
@@ -188,6 +189,34 @@ export interface NetworkErrorPayload {
   credentials?: boolean;
 }
 
+/**
+ * How long each step of a request took, in milliseconds, from the browser's Resource Timing or Chrome's DevTools
+ * protocol. Steps the browser hides are missing: another origin's requests without `Timing-Allow-Origin` give no
+ * connection steps, and requests answered from a cache none.
+ */
+export interface NetworkTimingPayload {
+  id: string;
+  /** Waiting in the browser before the request went out (queueing, stalled). */
+  queued?: number;
+  dns?: number;
+  /** Connecting, TLS included. */
+  connect?: number;
+  tls?: number;
+  /** Sending the request. */
+  sent?: number;
+  /** Request sent to first byte of the response: the server's time plus the round trip. */
+  waiting?: number;
+  download?: number;
+  /** The browser hid the steps: another origin without `Timing-Allow-Origin`. Only the total is known. */
+  hidden?: boolean;
+  /** Milliseconds from the start to the last byte, as the browser measured it. */
+  total?: number;
+  /** e.g. `h2`, `http/1.1`. */
+  protocol?: string;
+  /** Answered from the browser's cache, or by a service worker. */
+  cached?: boolean;
+}
+
 /** A WebSocket the app created. Later `ws.*` events refer to it by `id`. */
 export interface WebSocketConnectPayload {
   id: string;
@@ -324,11 +353,425 @@ export interface StateEntriesPayload {
   reset?: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Performance
+// ---------------------------------------------------------------------------
+// Times named `start` are on the page's clock: milliseconds since `performance.timeOrigin`, which `perf.env` gives.
+
+/** Who measured: the SDK in the app, or Capybara through Chrome's DevTools protocol, Metro or the Dart VM service. */
+export type PerfSource = 'sdk' | 'chrome' | 'metro' | 'flutter';
+
+export type PerfRating = 'good' | 'needs-improvement' | 'poor';
+
+export type PerfMetricName = 'LCP' | 'INP' | 'CLS' | 'FCP' | 'TTFB';
+
+/** As web-vitals names them; `soft-navigation` is a route change in a single-page app. */
+export type PerfNavigationType =
+  | 'navigate'
+  | 'reload'
+  | 'back-forward'
+  | 'back-forward-cache'
+  | 'prerender'
+  | 'restore'
+  | 'soft-navigation';
+
+/**
+ * A place in the page's code: in a script as the dev server served it, which the server maps to its source file
+ * (`locate`), or in a source file already, as React 18 records its elements. `line` and `column` are 1-based.
+ */
+export type CodePlace = { url: string; line: number; column: number } | { file: string; line: number; column: number };
+
+/** An element someone interacted with, or one that moved. For an interaction, the control around what was hit. */
+export interface PerfTarget {
+  /** Precise enough to find it again, e.g. `section.lab > button:nth-of-type(2)`. */
+  selector: string;
+  /** Its text, shortened. */
+  text?: string;
+  /** The component of the app's own code that `source` is in; from development builds of React. */
+  component?: string;
+  /** The React event handler the interaction ran, e.g. `onSave`; left out when it is a package's own. */
+  handler?: string;
+  /**
+   * Where to look in the app's own code: where it gave the element its handler, or, when the handler is a package's
+   * or there is none, where it renders the element. From development builds of React.
+   */
+  source?: CodePlace;
+}
+
+/** What a session can measure, and under which conditions. The latest of each source is kept through `clear`. */
+export interface PerfEnvPayload {
+  source: PerfSource;
+  /** Development builds are several times slower; their numbers are for comparing before and after a change. */
+  build?: 'development' | 'production';
+  /** `performance.timeOrigin` (epoch ms): a page time plus it is a wall-clock time. */
+  timeOrigin?: number;
+  /** Entry types the runtime reports, e.g. `long-animation-frame`. A missing one explains an empty list. */
+  entryTypes?: string[];
+  /** Only development builds of React report render times. */
+  react?: { version?: string; profiling: boolean };
+  /** Why part of the measuring stopped, e.g. React internals it could not read. */
+  notes?: string[];
+  /** The page was not in view when it began loading: browsers time no paint for it, so it has no LCP and no FCP. */
+  background?: true;
+  /** CPU and network conditions Capybara applied through the DevTools protocol, and since when (epoch ms). */
+  conditions?: { cpu?: number; network?: string; cacheDisabled?: boolean; since: number };
+  /**
+   * Sampling the page's call stacks: `blocked` when the browser has it but the page was served without the
+   * `Document-Policy: js-profiling` header, `unsupported` when the browser has none. `interval` is in ms.
+   */
+  profiler?: { state: 'on' | 'paused' | 'blocked' | 'unsupported' | 'off'; interval?: number };
+}
+
+/**
+ * A page load, a restore from the back/forward cache, or a route change. Entries on the page's clock belong to the
+ * latest navigation that started before them.
+ */
+export interface PerfNavigationPayload {
+  /** web-vitals' `navigationId`, which metrics refer to. */
+  id: number;
+  type: PerfNavigationType;
+  url: string;
+  start: number;
+  /** Page loads only: when each step ended, in ms from the navigation start, from Navigation Timing. */
+  timing?: {
+    requestStart?: number;
+    /** The first byte (TTFB). */
+    responseStart?: number;
+    responseEnd?: number;
+    domInteractive?: number;
+    domContentLoaded?: number;
+    load?: number;
+    dns?: number;
+    connect?: number;
+    tls?: number;
+    /** Redirects before the page's own request, when they stayed on its origin. */
+    redirect?: number;
+    transferSize?: number;
+    protocol?: string;
+  };
+  /**
+   * A back/forward navigation the browser did not restore from its back/forward cache, and why, as it says
+   * (`notRestoredReasons`, Chrome): e.g. `unload-listener`, `response-cache-control-no-store`.
+   */
+  notRestored?: string[];
+}
+
+/** The LCP element as the page had it when the browser named it. Sizes are [width, height]. */
+export interface PerfLcpElement {
+  /** `img`, `image`, `video`, or another tag: text, or a CSS background image. */
+  tag: string;
+  /** `loading="lazy"`: the browser asks for the image only once layout shows it in view. */
+  lazy?: true;
+  /** `fetchpriority`, when set. */
+  priority?: 'high' | 'low';
+  /** A `<link rel="preload" as="image">` asks for the same file. */
+  preloaded?: true;
+  /** No width and height, nor an aspect ratio, given: it takes its room only once it has loaded. */
+  sized?: false;
+  /** The image file's own pixels. */
+  natural?: [number, number];
+  /** CSS pixels it is painted at, from the area the browser painted. */
+  shown?: [number, number];
+  /** A CSS background image, which the browser finds only after the styles that set it. */
+  background?: true;
+}
+
+interface PerfMetricBase {
+  /** Milliseconds; CLS has no unit. */
+  value: number;
+  rating: PerfRating;
+  /** web-vitals' id: one per metric and navigation. */
+  id: string;
+  /** The `PerfNavigationPayload.id` the value is for. */
+  navigation: number;
+}
+
+/** The interaction INP points at. Script fields describe where the browser called into JavaScript, not where time went. */
+export interface PerfInpAttribution {
+  target?: string;
+  type?: 'pointer' | 'keyboard';
+  /** Page time of the interaction. */
+  time?: number;
+  inputDelay: number;
+  processing: number;
+  presentation: number;
+  loadState?: string;
+  longestScript?: { invoker?: string; url?: string; fn?: string; char?: number; duration: number; subpart?: string };
+  scriptTime?: number;
+  layoutTime?: number;
+  paintTime?: number;
+}
+
+export type PerfMetricPayload =
+  | (PerfMetricBase & {
+      name: 'LCP';
+      attribution?: {
+        target?: string;
+        /** The component of the app's own code that renders the element, and where; from development builds of React. */
+        component?: string;
+        source?: CodePlace;
+        url?: string;
+        element?: PerfLcpElement;
+        ttfb: number;
+        loadDelay: number;
+        loadDuration: number;
+        renderDelay: number;
+      };
+    })
+  | (PerfMetricBase & { name: 'INP'; attribution?: PerfInpAttribution })
+  | (PerfMetricBase & { name: 'CLS'; attribution?: { target?: string; time?: number; value?: number; loadState?: string } })
+  | (PerfMetricBase & { name: 'FCP'; attribution?: { ttfb: number; toFcp: number; loadState?: string } })
+  | (PerfMetricBase & {
+      name: 'TTFB';
+      attribution?: { waiting: number; cache: number; dns: number; connection: number; request: number };
+    });
+
+/** One user interaction (a tap, click or key press), all its events taken together, as INP measures it. */
+export interface PerfInteractionPayload {
+  /** Event Timing's `interactionId`, unique within the page. */
+  id: number;
+  /** The event that names it, e.g. `click`, `keydown`. */
+  type: string;
+  target?: PerfTarget;
+  start: number;
+  /** To the next paint; the browser rounds it to 8 ms and reports none under 16 ms. */
+  duration: number;
+  inputDelay: number;
+  processing: number;
+  presentation: number;
+  /** Interactions dropped by the rate limit since the previous one sent. */
+  skipped?: number;
+}
+
+/**
+ * Each click, tap or key press, however quick, with what was pressed: the browser times none under 16 ms, and a
+ * baseline still has to know that an interaction was done again after a fix made it that fast.
+ */
+export interface PerfPressesPayload {
+  presses: Array<{ type: string; start: number; target?: PerfTarget }>;
+  skipped?: number;
+}
+
+/** x, y, width, height in CSS pixels. */
+export type PerfRect = [number, number, number, number];
+
+/**
+ * What likely moved the page: the browser tells what moved, not what pushed it. Found in the page as the shift came:
+ * media given no size that finished loading just before, above what moved, by about its own height; a web font
+ * that finished just before; an animation of a property that changes layout.
+ */
+export interface PerfShiftCause {
+  kind: 'image' | 'iframe' | 'video' | 'font' | 'animation';
+  /** The media element, or the animated one. */
+  target?: PerfTarget;
+  /** The media's or the font's file. */
+  url?: string;
+  family?: string;
+  /** The animated property, e.g. `height`. */
+  property?: string;
+}
+
+export interface PerfShiftPayload {
+  start: number;
+  value: number;
+  /** Within 500 ms of input, so it does not count toward CLS. */
+  hadRecentInput: boolean;
+  sources: Array<{ target?: PerfTarget; from?: PerfRect; to?: PerfRect }>;
+  causes?: PerfShiftCause[];
+  /**
+   * Shifts of one run taken together, frame after frame moving the same elements, as an animation does: `value` is
+   * their sum, `start` the first one's, `duration` from it to the last, and `to` where the last one left them.
+   */
+  count?: number;
+  duration?: number;
+  skipped?: number;
+}
+
+/** Where the browser called into JavaScript during a long frame. */
+export interface PerfScript {
+  /** e.g. `DIV#root.onclick`, `TimerHandler:setTimeout`, `Response.json.then`. */
+  invoker: string;
+  invokerType: string;
+  url?: string;
+  /** The function called, when the browser could tell. */
+  fn?: string;
+  /** UTF-16 offset of that function in the script as served; the server maps it to a source file (`locate`). */
+  char?: number;
+  start: number;
+  duration: number;
+  forcedLayout?: number;
+  pause?: number;
+}
+
+/** A frame or task that kept the page from responding: a long animation frame on the web, a long task in React Native. */
+export type PerfFramePayload =
+  | {
+      type: 'loaf';
+      start: number;
+      duration: number;
+      /** The part beyond 50 ms of each long task in it, render included. */
+      blocking: number;
+      renderStart?: number;
+      styleStart?: number;
+      scripts: PerfScript[];
+      skipped?: number;
+    }
+  | { type: 'longtask'; start: number; duration: number; skipped?: number };
+
+/** A resource the page loaded, from Resource Timing. Step times are missing when the server did not allow them. */
+export interface PerfResource {
+  url: string;
+  /** `initiatorType`: script, link, img, css, fetch, xmlhttprequest, other… */
+  type: string;
+  start: number;
+  duration: number;
+  dns?: number;
+  connect?: number;
+  tls?: number;
+  /** Request sent to first byte. */
+  waiting?: number;
+  download?: number;
+  /** Bytes over the network; 0 when it came from a cache. */
+  transfer?: number;
+  /** Decoded size in bytes. */
+  size?: number;
+  protocol?: string;
+  status?: number;
+  renderBlocking?: boolean;
+  /** `Content-Encoding` as the browser got it (`contentEncoding`, Chrome), e.g. `br`, `gzip`; empty when none. */
+  encoding?: string;
+  /** Where the browser took it from besides the network (`deliveryType`), e.g. `cache`. */
+  delivery?: string;
+  /** A module of the dev server (Vite, Next.js), which the UI can hide. */
+  dev?: boolean;
+}
+
+/** An image of the page worth a word: larger than it is shown, out of view and not lazy, or given no size. */
+export interface PerfPageImage {
+  target?: PerfTarget;
+  url: string;
+  /** The file's own pixels, [width, height]. */
+  natural: [number, number];
+  /** CSS pixels it is shown at. */
+  shown: [number, number];
+  lazy?: true;
+  /** Far below the first screen, or beside it. */
+  offscreen?: true;
+  /** It has `srcset` or a `<picture>`: the browser picked the file, so its size says less. */
+  responsive?: true;
+  sized?: false;
+}
+
+export interface PerfPageFont {
+  family: string;
+  /** `font-display`: `auto` and `block` hide text until the font is in, `swap` shows a fallback first. */
+  display: string;
+  status: string;
+}
+
+/** What the page is made of, read once after it loaded and when a viewer asks again (`inspect`). */
+export interface PerfPagePayload {
+  /** The `PerfNavigationPayload.id` it is about. */
+  navigation: number;
+  dpr: number;
+  /** The `<meta name="viewport">` content; null when the page has none. */
+  viewport: string | null;
+  /** A touch screen, where the viewport tag decides how the page is laid out and pressed. */
+  touch?: true;
+  /** Elements in the document. */
+  elements: number;
+  images?: PerfPageImage[];
+  fonts?: PerfPageFont[];
+  /** It stopped at its time budget or at the images it reads: the lists are of the part read. */
+  partial?: true;
+}
+
+export interface PerfResourcesPayload {
+  entries: PerfResource[];
+  skipped?: number;
+}
+
+export interface PerfTimingPayload {
+  kind: 'mark' | 'measure';
+  name: string;
+  start: number;
+  duration?: number;
+  detail?: SerializedValue;
+  skipped?: number;
+}
+
+/** Time a component took in one commit; `self` leaves out child components, not the DOM elements it renders. */
+export interface PerfComponentTime {
+  name: string;
+  self: number;
+  total: number;
+  /** Instances that rendered, e.g. one per row of a list. */
+  count: number;
+  /** How many of them mounted rather than updated. */
+  mounts?: number;
+}
+
+export interface PerfCommit {
+  start: number;
+  /** How long React took to render the tree for this commit. */
+  duration: number;
+  /** The slowest ones, by `self`. */
+  components: PerfComponentTime[];
+  /** The walk of a large tree stopped early, so components further down are missing. */
+  truncated?: boolean;
+}
+
+export interface PerfRenderPayload {
+  commits: PerfCommit[];
+  skipped?: number;
+}
+
+/** A function of a sampled call stack, and where it is defined in the script as served (1-based). */
+export interface PerfProfileFrame {
+  name: string;
+  /** Index into `resources`; none for the browser's own functions. */
+  resource?: number;
+  line?: number;
+  column?: number;
+}
+
+/**
+ * Call stacks the page sampled while it was slow (a slow interaction, a long frame), with the browser's JS
+ * Self-Profiling API. `times` are ms after `start` (page time), one per sample; `stackOf` is each sample's stack, -1
+ * when no JavaScript ran.
+ */
+export interface PerfProfilePayload {
+  start: number;
+  end: number;
+  /** Ms between samples, as the browser took them. */
+  interval: number;
+  /** Script URLs, which frames refer to. */
+  resources: string[];
+  frames: PerfProfileFrame[];
+  /** Each frame of a stack with the one that called it, as indexes into this list. */
+  stacks: Array<{ frame: number; parent?: number }>;
+  times: number[];
+  stackOf: number[];
+  /** Samples were cut at the limit. */
+  truncated?: true;
+  /** Profiles dropped by the rate limit since the previous one sent. */
+  skipped?: number;
+}
+
+/** Numbers sampled while someone watches, e.g. `jsHeap` in bytes, `domNodes`, `fps`. Not kept with the other events. */
+export interface PerfSamplesPayload {
+  source: 'page' | 'chrome' | 'hermes' | 'flutter';
+  /** `t` is epoch ms. */
+  samples: Array<{ t: number; values: Record<string, number> }>;
+}
+
 export interface EventPayloads {
   log: LogPayload;
   'network.request': NetworkRequestPayload;
   'network.response': NetworkResponsePayload;
   'network.error': NetworkErrorPayload;
+  /** Often after the request's last `network.response`: the browser reports timing once the body is in. */
+  'network.timing': NetworkTimingPayload;
   'ws.connect': WebSocketConnectPayload;
   'ws.open': WebSocketOpenPayload;
   'ws.message': WebSocketMessagePayload;
@@ -339,6 +782,24 @@ export interface EventPayloads {
   'state.store': { store: StateStoreInfo };
   'state.change': StateChangePayload;
   'state.entries': StateEntriesPayload;
+  /**
+   * The server keeps `perf.*` apart from the other events, so a busy page cannot push out logs and requests. The
+   * latest `perf.env` of each source, `perf.navigation` of each navigation and `perf.metric` of each navigation and
+   * metric stay through `clear`; `perf.samples` are kept apart again, and fewer.
+   */
+  'perf.env': PerfEnvPayload;
+  'perf.navigation': PerfNavigationPayload;
+  'perf.metric': PerfMetricPayload;
+  'perf.interaction': PerfInteractionPayload;
+  'perf.shift': PerfShiftPayload;
+  'perf.frame': PerfFramePayload;
+  'perf.resources': PerfResourcesPayload;
+  'perf.timing': PerfTimingPayload;
+  'perf.render': PerfRenderPayload;
+  'perf.samples': PerfSamplesPayload;
+  'perf.profile': PerfProfilePayload;
+  'perf.page': PerfPagePayload;
+  'perf.presses': PerfPressesPayload;
 }
 
 export type EventKind = keyof EventPayloads;
@@ -413,6 +874,41 @@ export interface StateCommands {
 }
 
 // ---------------------------------------------------------------------------
+// Performance commands
+// ---------------------------------------------------------------------------
+
+/** `plugin: 'performance'` commands, keyed by method. */
+export interface PerformanceCommands {
+  status: { params: undefined; result: { env: PerfEnvPayload; monitoring: boolean } };
+  /**
+   * Sample `perf.samples` until `ttl` ms from now, at most 60 s. The app cannot tell who is watching, so a viewer
+   * that wants more asks again before it runs out.
+   */
+  monitor: { params: { ttl: number }; result: { until: number } };
+  /** Outline the element in the page for a moment. */
+  highlight: { params: { selector: string }; result: { found: boolean } };
+  /** Read what the page is made of again (`perf.page`), as after it loaded; at most once every 10 s. */
+  inspect: { params: undefined; result: { sent: boolean } };
+  /** Stop sampling call stacks while `hold` is true, e.g. while the DevTools protocol records a trace of the page. */
+  profile: { params: { hold: boolean }; result: { state: NonNullable<PerfEnvPayload['profiler']>['state'] } };
+}
+
+/** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */
+export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number };
+
+/** `line` and `column` are 1-based. */
+export interface SourcePosition {
+  file: string;
+  line: number;
+  column: number;
+  name?: string;
+  /** A production build put the function into its caller: the place is where the caller calls it. */
+  inlined?: boolean;
+  /** The npm package the file is of, when its path does not say: one linked in from elsewhere, as in a monorepo. */
+  package?: string;
+}
+
+// ---------------------------------------------------------------------------
 // Messages
 // ---------------------------------------------------------------------------
 
@@ -470,6 +966,8 @@ export interface ServerInfo {
    * computer are told, e.g. a second `npx capybara-devtools`, so it can say where the first one runs.
    */
   log?: string;
+  /** This viewer may have source files opened in the editor (`edit`): only viewers on this computer may. Missing from older servers. */
+  edit?: boolean;
 }
 
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
@@ -494,8 +992,27 @@ export type ViewerToServer =
   | { t: 'command'; id: string; sessionId: string; plugin: string; method: string; params?: unknown }
   /** Answered with a CommandResult whose `result` is a NetworkDiagnosis. */
   | { t: 'diagnose'; id: string; sessionId: string; requestId: string }
-  /** `scope: 'state'` clears only the state timeline; servers before 0.3.0 ignore it and clear everything. */
-  | { t: 'clear'; sessionId: string; scope?: 'state' }
+  /**
+   * `scope: 'state'` clears only the state timeline, `'perf'` only performance entries (not the Web Vitals of each
+   * navigation). Servers that do not know a scope clear everything.
+   */
+  | { t: 'clear'; sessionId: string; scope?: 'state' | 'perf' }
+  /**
+   * Map script positions of a web session to its source files, through the source maps of the page's dev server on
+   * this computer. Answered with a CommandResult whose `result` is `Array<SourcePosition | null>`, in order.
+   */
+  | { t: 'locate'; id: string; sessionId: string; positions: ScriptPosition[] }
+  /**
+   * Open a source file of a web session in the editor, at a 1-based line and column, through the page's dev server
+   * on this computer, which knows the project and the editor (Vite, Next.js). The server takes it only from a viewer
+   * on this computer and answers with a CommandResult.
+   */
+  | { t: 'edit'; id: string; sessionId: string; file: string; line: number; column: number }
+  /**
+   * Keep what the session measures now as the baseline of its app (`perfAppKey`), to compare with after a change, or
+   * forget it (`clear`). Answered with a CommandResult, and every viewer is told with a `baseline` message.
+   */
+  | { t: 'baseline'; id: string; sessionId: string; clear?: true }
   | { t: 'remove'; sessionId: string }
   /**
    * Read the Flutter app at this Dart VM service address, e.g. `http://127.0.0.1:50300/abc=/`. The address grants
@@ -507,7 +1024,10 @@ export type ViewerToServer =
   | { t: 'stop'; id: string };
 
 export type ServerToViewer =
-  | { t: 'init'; server: ServerInfo; sessions: SessionMeta[] }
+  /** `baselines` are the performance baselines kept, by `perfAppKey`; missing from older servers. */
+  | { t: 'init'; server: ServerInfo; sessions: SessionMeta[]; baselines?: Record<string, PerfBaseline> }
+  /** The baseline of an app was set, or cleared (null). */
+  | { t: 'baseline'; app: string; baseline: PerfBaseline | null }
   /** Sent when the server info changes after `init`, e.g. once the npm lookup is done. */
   | { t: 'server'; server: ServerInfo }
   | { t: 'session'; session: SessionMeta }
@@ -515,11 +1035,15 @@ export type ServerToViewer =
   /** Every part but the last has `more`. */
   | { t: 'history'; sessionId: string; events: CapybaraEvent[]; more?: true }
   | { t: 'events'; sessionId: string; events: CapybaraEvent[] }
-  | { t: 'cleared'; sessionId: string; scope?: 'state' }
+  | { t: 'cleared'; sessionId: string; scope?: 'state' | 'perf' }
   | CommandResult;
 
 export * from './dart-stack.js';
 export * from './limits.js';
+export * from './perf-insights.js';
+export * from './perf-model.js';
+export * from './perf-timeline.js';
+export * from './profile-model.js';
 export * from './session-model.js';
 export * from './state-model.js';
 export * from './values.js';

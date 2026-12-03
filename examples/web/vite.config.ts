@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { deflateSync } from 'node:zlib';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { WebSocketServer } from 'ws';
@@ -28,6 +29,12 @@ function mockApi(): Plugin {
       // Vite's own HMR socket handles its upgrades separately, by subprotocol.
       server.httpServer?.on('upgrade', (req, socket, head) => {
         if (req.url?.startsWith('/api/socket')) sockets.handleUpgrade(req, socket, head, (ws) => sockets.emit('connection', ws, req));
+      });
+    },
+    // `vite build` then `vite preview` measures the production build against the same API.
+    configurePreviewServer(server) {
+      server.middlewares.use('/api', (req, res) => {
+        void handle(req, res);
       });
     },
   };
@@ -63,6 +70,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(200, { ok: true, waitedMs: 1_500 });
   }
   if (url.pathname === '/error') return json(500, { error: 'Internal Server Error', code: 'E_DB_TIMEOUT' });
+  if (url.pathname === '/slow-image') {
+    // A large picture that arrives late: with ?perf=lcp, the page's Largest Contentful Paint, which then needs improvement.
+    await new Promise((resolve) => setTimeout(resolve, 2_600));
+    res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+    return res.end(heroSvg());
+  }
+  if (url.pathname === '/photo') {
+    // A photo of a given size, which the Performance tab's "what to fix" can find too large for where it is shown.
+    const clamp = (value: string | null, fallback: number, max: number) => Math.min(Math.max(Number(value) || fallback, 16), max);
+    const wait = Math.min(Math.max(Number(url.searchParams.get('delay')) || 0, 0), 5_000);
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+    return res.end(photo(clamp(url.searchParams.get('w'), 400, 1_600), clamp(url.searchParams.get('h'), 300, 1_200)));
+  }
   if (url.pathname === '/stream') {
     // One line every 300 ms, as AI APIs stream an answer.
     res.writeHead(200, { 'content-type': 'application/x-ndjson' });
@@ -74,6 +95,88 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end();
   }
   return json(404, { error: `No mock for ${req.method} ${url.pathname}` });
+}
+
+/**
+ * Tea bushes in rows, detailed enough to weigh about 45 KB: Chrome leaves images under 0.05 bits per pixel out of
+ * LCP, taking them for placeholders, and a few shapes over 960 by 360 pixels would be one. Not more detailed than
+ * that: thousands of shapes take long to draw without a GPU, as in headless Chrome.
+ */
+const photos = new Map<string, Buffer>();
+const CRC = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(data: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of data) crc = CRC[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** A PNG of noise, which no compression shrinks: its weight is what its size says. Made once for each size. */
+function photo(width: number, height: number): Buffer {
+  const key = `${width}x${height}`;
+  const made = photos.get(key);
+  if (made) return made;
+  // Rows of RGB, each led by a filter byte of 0.
+  const row = width * 3 + 1;
+  const raw = Buffer.alloc(row * height);
+  let seed = 7;
+  for (let i = 0; i < raw.length; i++) {
+    if (i % row === 0) continue;
+    seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+    raw[i] = seed >>> 24;
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  photos.set(key, png);
+  return png;
+}
+
+/**
+ * `?perf=nostore` sends the page with `Cache-Control: no-store`, which keeps the browser from restoring it from the
+ * back/forward cache: go elsewhere and back, and the Performance tab says why the page loaded again.
+ */
+function noStore(): Plugin {
+  const handle = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    if (/[?&]perf=[^&#]*\bnostore\b/.test(req.url ?? '')) {
+      const set = res.setHeader.bind(res);
+      // The dev server sets its own caching for the page later; this one stays.
+      res.setHeader = ((name: string, value: number | string | readonly string[]) => set(name, name.toLowerCase() === 'cache-control' ? 'no-store' : value)) as typeof res.setHeader;
+      set('Cache-Control', 'no-store');
+    }
+    next();
+  };
+  return {
+    name: 'no-store',
+    configureServer: (server) => void server.middlewares.use(handle),
+    configurePreviewServer: (server) => void server.middlewares.use(handle),
+  };
+}
+
+function heroSvg(): string {
+  let seed = 7;
+  const random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const leaves: string[] = [];
+  for (let i = 0; i < 600; i++) {
+    const x = (random() * 960).toFixed(1);
+    const y = (120 + random() * 240).toFixed(1);
+    leaves.push(`<ellipse cx="${x}" cy="${y}" rx="${(6 + random() * 12).toFixed(1)}" ry="${(4 + random() * 6).toFixed(1)}" fill="hsl(${Math.round(90 + random() * 50)} ${Math.round(35 + random() * 30)}% ${Math.round(28 + random() * 30)}%)"/>`);
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360"><rect width="960" height="360" fill="#f6d9a8"/><circle cx="760" cy="80" r="50" fill="#f4a259"/>${leaves.join('')}</svg>`;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -93,6 +196,12 @@ function safeParse(text: string): unknown {
   }
 }
 
+// Lets Chrome sample the page's JavaScript, so the Performance tab says which functions ran in a slow interaction.
+// VITE_CAPYBARA_PROFILE=0 serves the page without it, to measure without sampling.
+const profiling = process.env.VITE_CAPYBARA_PROFILE === '0' ? {} : { 'Document-Policy': 'js-profiling' };
+
 export default defineConfig({
-  plugins: [react(), mockApi()],
+  plugins: [react(), mockApi(), noStore()],
+  server: { headers: profiling },
+  preview: { headers: profiling },
 });

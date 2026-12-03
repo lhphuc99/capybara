@@ -1,9 +1,10 @@
 'use client';
 
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import useSWR, { useSWRConfig } from 'swr';
+import { Performance, PerformanceTop } from './performance';
 import { useAuth } from './providers';
 import {
   addItem,
@@ -65,6 +66,9 @@ const SWR_KEY = '/api/hello?via=swr';
 
 export default function Page() {
   const [result, setResult] = useState('Start Capybara, then try an action.');
+  // Read after hydration, so the server's HTML and the first render agree.
+  const [hero, setHero] = useState(false);
+  useEffect(() => setHero(new URLSearchParams(location.search).get('perf') === 'lcp'), []);
   const dispatch = useDispatch<AppDispatch>();
   const cart = useSelector((state: RootState) => state.cart);
   const theme = useUiStore((state) => state.theme);
@@ -135,6 +139,7 @@ export default function Page() {
 
   return (
     <main style={{ fontFamily: 'system-ui, sans-serif', padding: 24, maxWidth: 640 }}>
+      <PerformanceTop hero={hero} />
       <h1>Capybara Next.js example</h1>
       <p>
         The SDK starts in <code>instrumentation-client.ts</code>, before the page code runs.
@@ -161,6 +166,7 @@ export default function Page() {
       <p id="result" aria-live="polite">
         {result}
       </p>
+      <Performance />
     </main>
   );
 }

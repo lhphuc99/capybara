@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { SessionInfo } from '@capybara-devtools/protocol';
+import { emptyPerfSlice, type SessionInfo } from '@capybara-devtools/protocol';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,7 @@ function session(info: Partial<SessionInfo>): SessionState {
     network: [],
     storageVersions: {},
     state: {} as SessionState['state'],
+    perf: emptyPerfSlice(),
   };
 }
 

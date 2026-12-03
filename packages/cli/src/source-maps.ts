@@ -1,4 +1,8 @@
-import { AnyMap, originalPositionFor, type TraceMap } from '@jridgewell/trace-mapping';
+import { sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { ScriptPosition, SourcePosition } from '@capybara-devtools/protocol';
+import { AnyMap, originalPositionFor, sourceContentFor, type TraceMap } from '@jridgewell/trace-mapping';
+import { functionNameAt, lineOf } from './function-names.js';
 import { formatFrame, parseFrame, type Frame } from './stack-frames.js';
 
 /** Scripts and the source maps they point to are skipped past this size. */
@@ -12,7 +16,13 @@ const CACHE_SIZE = 50;
  */
 const SCRIPT = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 
-const maps = new Map<string, { at: number; map: Promise<TraceMap | undefined> }>();
+/** A script's map, with where each of its lines starts, so an offset into it (a long frame's script) finds its line. */
+interface Loaded {
+  map: TraceMap;
+  lines: Uint32Array;
+}
+
+const maps = new Map<string, { at: number; map: Promise<Loaded | undefined> }>();
 
 /**
  * Web stacks point into what the dev server served: Vite's transformed modules, Next.js chunks. This maps
@@ -32,14 +42,66 @@ export async function mapWebStacks(stacks: Array<{ stack: string }>, origin: str
   if (frames.length === 0) return;
   await Promise.all(
     frames.map(async (frame) => {
-      const map = await mapOf(frame.url, origin, signal);
-      if (!map) return;
-      const position = originalPositionFor(map, { line: frame.line, column: frame.column - 1 });
+      const loaded = await mapOf(frame.url, origin, signal);
+      if (!loaded) return;
+      const position = originalPositionFor(loaded.map, { line: frame.line, column: frame.column - 1 });
       if (position.source === null || position.line === null || position.column === null) return;
       frame.lines[frame.index] = formatFrame(frame, displayPath(position.source, origin), position.line, position.column + 1, position.name ?? frame.name);
     }),
   );
   for (const { error, lines } of rewritten) error.stack = lines.join('\n');
+}
+
+/**
+ * Maps places in scripts of the page's dev server, such as where a long animation frame called in (a UTF-16 offset),
+ * to source files, through the same source maps as stacks. A place nothing maps gives null.
+ */
+export async function mapScriptPositions(positions: readonly ScriptPosition[], origin: string, signal: AbortSignal): Promise<Array<SourcePosition | null>> {
+  return Promise.all(
+    positions.map(async (position) => {
+      if (!position || typeof position.url !== 'string' || !fetchable(position.url, origin)) return null;
+      const loaded = await mapOf(position.url, origin, signal);
+      if (!loaded) return null;
+      const generated = 'offset' in position ? lineAndColumn(loaded.lines, position.offset) : { line: position.line, column: position.column - 1 };
+      if (!generated || !Number.isInteger(generated.line) || !Number.isInteger(generated.column) || generated.column < 0) return null;
+      const found = originalPositionFor(loaded.map, generated);
+      if (found.source === null || found.line === null || found.column === null) return null;
+      const file = displayPath(found.source, origin);
+      const sdk = ownPackage(file);
+      return { file, line: found.line, column: found.column + 1, ...nameAt(loaded.map, found.source, found.line, found.column, found.name), ...(sdk && { package: sdk }) };
+    }),
+  );
+}
+
+/**
+ * The original name of the function that starts at a mapped place. The source, when the map carries it, says best:
+ * a map's name can be the one of the token before the place, and production maps often have none.
+ */
+function nameAt(map: TraceMap, file: string, line: number, column: number, mapped: string | null): { name?: string; inlined?: true } {
+  const source = sourceContentFor(map, file);
+  if (source === null) return mapped ? { name: mapped } : {};
+  const read = functionNameAt(source, line, column);
+  if (read) return read;
+  return mapped && lineOf(source, line)?.startsWith(mapped, column) ? { name: mapped } : {};
+}
+
+/** 1-based line and 0-based column of a UTF-16 offset, as source maps count them. */
+function lineAndColumn(lines: Uint32Array, offset: unknown): { line: number; column: number } | undefined {
+  if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0 || lines.length === 0) return undefined;
+  let low = 0;
+  let high = lines.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (lines[middle]! <= offset) low = middle;
+    else high = middle - 1;
+  }
+  return { line: low + 1, column: offset - lines[low]! };
+}
+
+function lineStarts(text: string): Uint32Array {
+  const starts = [0];
+  for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) starts.push(index + 1);
+  return Uint32Array.from(starts);
 }
 
 function fetchable(url: string, origin: string): boolean {
@@ -51,7 +113,7 @@ function fetchable(url: string, origin: string): boolean {
   }
 }
 
-function mapOf(url: string, origin: string, signal: AbortSignal): Promise<TraceMap | undefined> {
+function mapOf(url: string, origin: string, signal: AbortSignal): Promise<Loaded | undefined> {
   const now = Date.now();
   const cached = maps.get(url);
   if (cached && now - cached.at < CACHE_MS) return cached.map;
@@ -63,18 +125,39 @@ function mapOf(url: string, origin: string, signal: AbortSignal): Promise<TraceM
   return map;
 }
 
-async function loadMap(url: string, origin: string, signal: AbortSignal): Promise<TraceMap | undefined> {
-  const script = await fetchText(url, signal);
+/** Android emulators (and Genymotion) reach this computer's loopback at these addresses. */
+export const EMULATOR_HOSTS = ['10.0.2.2', '10.0.3.2'];
+const EMULATOR_URL = new RegExp(`^(https?://)(?:${EMULATOR_HOSTS.map((host) => host.replace(/\./g, '\\.')).join('|')})(?=[:/]|$)`);
+
+/**
+ * Where this computer finds the dev server of a page. A page in an Android emulator (a WebView, Chrome) is loaded
+ * from an alias of this computer's loopback, which leads nowhere from here.
+ */
+export function reachable(url: string): string {
+  return url.replace(EMULATOR_URL, '$1127.0.0.1');
+}
+
+async function loadMap(url: string, origin: string, signal: AbortSignal): Promise<Loaded | undefined> {
+  const script = await fetchText(reachable(url), signal);
   if (script === undefined) return undefined;
   const reference = [...script.text.matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] ?? script.header;
   if (!reference) return undefined;
-  if (reference.startsWith('data:')) return new AnyMap(decodeDataUrl(reference), url);
+  const lines = lineStarts(script.text);
+  if (reference.startsWith('data:')) return { map: new AnyMap(decodeDataUrl(reference), resolvable(url)), lines };
   const mapUrl = new URL(reference, url);
   // A map elsewhere would be a request Capybara makes for the page; it stays on the page's dev server.
   if (mapUrl.origin !== origin) return undefined;
-  const map = await fetchText(mapUrl.href, signal);
-  return map === undefined ? undefined : new AnyMap(map.text, mapUrl.href);
+  const map = await fetchText(reachable(mapUrl.href), signal);
+  return map === undefined ? undefined : { map: new AnyMap(map.text, resolvable(mapUrl.href)), lines };
 }
+
+/**
+ * trace-mapping resolves a map's sources against the map's URL, and its resolver does not read an IPv6 host: with
+ * `http://[::1]:5173/src/App.tsx` a source came out as `http://[/App.tsx`. The host is swapped for a name it reads;
+ * `displayPath` strips the same.
+ */
+const IPV6_HOST = /^([a-z][a-z\d+.-]*:\/\/)\[[^\]]*\]/i;
+const resolvable = (url: string) => url.replace(IPV6_HOST, '$1ipv6.invalid');
 
 async function fetchText(url: string, signal: AbortSignal): Promise<{ text: string; header?: string } | undefined> {
   const response = await fetch(url, { signal, redirect: 'error' });
@@ -92,9 +175,25 @@ function decodeDataUrl(url: string): string {
   return meta.includes(';base64') ? Buffer.from(data, 'base64').toString('utf8') : decodeURIComponent(data);
 }
 
+/**
+ * Capybara's own SDK packages, when this server runs from the repo: its example apps link them in, and a dev server
+ * then serves them from where they are, not from `node_modules`. Their code is Capybara's, not the app's.
+ */
+const SDK_PACKAGES = (() => {
+  const repo = /^(.*)[\\/]packages[\\/]cli[\\/](?:dist|src)[\\/]?$/.exec(fileURLToPath(new URL('.', import.meta.url)))?.[1];
+  return repo ? ['core', 'web', 'protocol', 'react-native'].map((name) => ({ dir: `${repo}${sep}packages${sep}${name}${sep}`, name: `@capybara-devtools/${name}` })) : [];
+})();
+
+function ownPackage(file: string): string | undefined {
+  return SDK_PACKAGES.find((sdk) => file.startsWith(sdk.dir))?.name;
+}
+
 /** A source as people read it: `src/App.tsx` on the dev server, a file path, or the project path of a bundler URL. */
 function displayPath(source: string, origin: string): string {
-  if (source.startsWith(`${origin}/`)) return source.slice(origin.length + 1).replace(/[?#].*$/, '');
+  const base = resolvable(origin);
+  // Vite serves a file outside the project, such as a linked package, at `/@fs/` and its absolute path.
+  if (source.startsWith(`${base}/@fs/`)) return decodeURIComponent(source.slice(base.length + 4).replace(/[?#].*$/, ''));
+  if (source.startsWith(`${base}/`)) return source.slice(base.length + 1).replace(/[?#].*$/, '');
   if (source.startsWith('file://')) {
     try {
       return decodeURIComponent(new URL(source).pathname);

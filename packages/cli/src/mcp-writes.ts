@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ViewerConnection } from './mcp-connection.js';
 import type { StateHistory, StoreEntry } from './mcp-history.js';
 import { isCache, listStores, storeTitle } from './mcp-state.js';
-import { count, pickSession, sessionHeader } from './mcp-text.js';
+import { count, duration, pickSession, sessionHeader } from './mcp-text.js';
 
 /** What the tools that change things share with the ones that read. */
 export interface WriteToolContext {
@@ -21,7 +21,7 @@ export interface WriteToolContext {
   ) => Promise<{ store: StoreEntry; result: { summary: StateEntrySummary } }>;
 }
 
-export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on.`;
+export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on. set_performance_baseline changes nothing in the app: it keeps what a page measures now, so that get_performance says how each number changed after a fix; take it before changing code that is slow.`;
 
 const session = z.string().optional().describe('Session id from list_sessions. Defaults to the newest connected app, one on this computer first.');
 const adapter = z.string().describe('Store id from get_storage, e.g. localStorage or async-storage.');
@@ -165,10 +165,10 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
     {
       title: "Clear a session's records",
       description:
-        "Clears what Capybara recorded for an app, as the Clear button does: its logs, requests, WebSocket messages and state changes, or with scope state only the state changes. The app keeps running and what it does next is recorded as before.",
+        "Clears what Capybara recorded for an app, as the Clear button does: its logs, requests, WebSocket messages, state changes and performance entries, or with scope state only the state changes, with scope perf only the performance entries (each page load's Web Vitals stay). The app keeps running and what it does next is recorded as before.",
       inputSchema: {
         session,
-        scope: z.enum(['all', 'state']).optional().describe('all (the default) or state.'),
+        scope: z.enum(['all', 'state', 'perf']).optional().describe('all (the default), state or perf.'),
       },
       annotations: changes,
     },
@@ -176,10 +176,40 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
       run(async () => {
         const { sessions } = await connection.listSessions();
         const meta = pickSession(sessions, args.session);
-        await connection.clear(meta.info.id, args.scope === 'state' ? 'state' : undefined);
-        return args.scope === 'state'
-          ? `Cleared the state changes recorded for ${sessionHeader(meta)}.`
-          : `Cleared the logs, requests, WebSocket messages and state changes recorded for ${sessionHeader(meta)}.`;
+        const scope = args.scope === 'state' || args.scope === 'perf' ? args.scope : undefined;
+        await connection.clear(meta.info.id, scope);
+        if (scope === 'state') return `Cleared the state changes recorded for ${sessionHeader(meta)}.`;
+        if (scope === 'perf') return `Cleared the performance entries recorded for ${sessionHeader(meta)}; the Web Vitals of each page load stay.`;
+        return `Cleared the logs, requests, WebSocket messages, state changes and performance entries recorded for ${sessionHeader(meta)}.`;
+      }),
+  );
+
+  server.registerTool(
+    'set_performance_baseline',
+    {
+      title: 'Set the performance baseline',
+      description:
+        'Keeps what a web page measures now (its Web Vitals and the slowest interaction with each element) as the baseline of its app, so that get_performance afterwards says how each changed. Take it before changing the code, have the same interactions done again after, then read get_performance. It stays through page reloads and clear_session until Capybara restarts. With clear, forgets the baseline.',
+      inputSchema: {
+        session,
+        clear: z.boolean().optional().describe('Forget the baseline instead of taking one.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) =>
+      run(async () => {
+        const { sessions } = await connection.listSessions();
+        const meta = pickSession(sessions, args.session);
+        const baseline = await connection.takeBaseline(meta.info.id, args.clear === true);
+        if (!baseline) return `Forgot the performance baseline of ${sessionHeader(meta)}.`;
+        const vitals = Object.entries(baseline.metrics)
+          .map(([name, value]) => `${name} ${name === 'CLS' ? value.toFixed(3) : duration(value)}`)
+          .join(', ');
+        const slowest = baseline.interactions[0];
+        return [
+          `Took the performance baseline of ${sessionHeader(meta)}: ${vitals || 'no Web Vitals yet'}; ${count(baseline.interactions.length, 'interaction')}${slowest ? `, the slowest ${duration(slowest.duration)}` : ''}${baseline.insights ? `; ${count(baseline.insights.length, 'thing')} to fix (get_performance section insights)` : ''}.`,
+          'After the change, have the same interactions done again, then call get_performance: it says how each changed, and section insights lists what is gone since. The Web Vitals compare after the page was reloaded, since they count everything since it loaded.',
+        ].join('\n');
       }),
   );
 

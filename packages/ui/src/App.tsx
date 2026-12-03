@@ -11,16 +11,18 @@ import type { ConnectionStatus } from './connection';
 import { statusTone } from './format';
 import { LogsPanel } from './panels/LogsPanel';
 import { NetworkPanel } from './panels/NetworkPanel';
+import { PerformancePanel } from './panels/PerformancePanel';
 import { StatePanel } from './panels/StatePanel';
 import { StoragePanel } from './panels/StoragePanel';
+import { perfBadge } from './perf';
 import { stateBadge } from './state';
 import { readPref, writePref } from './prefs';
 import { useStore, type SessionState } from './store';
 
-type Tab = 'logs' | 'network' | 'storage' | 'state';
+type Tab = 'logs' | 'network' | 'storage' | 'state' | 'performance';
 const TAB_KEY = 'capybara:tab';
-/** Pressed outside a text field, 1 to 4 open the tabs in this order. */
-const TABS: Tab[] = ['logs', 'network', 'storage', 'state'];
+/** Pressed outside a text field, 1 to 5 open the tabs in this order. */
+const TABS: Tab[] = ['logs', 'network', 'storage', 'state', 'performance'];
 
 /** Whether a key press belongs to the field it was typed in. */
 function typing(target: EventTarget | null): boolean {
@@ -30,7 +32,7 @@ function typing(target: EventTarget | null): boolean {
 
 function initialTab(): Tab {
   const saved = readPref(TAB_KEY);
-  return saved === 'network' || saved === 'storage' || saved === 'state' ? saved : 'logs';
+  return TABS.includes(saved as Tab) ? (saved as Tab) : 'logs';
 }
 
 export function App() {
@@ -43,7 +45,7 @@ export function App() {
 
   useEffect(() => writePref(TAB_KEY, tab), [tab]);
 
-  // `/` and Cmd/Ctrl+F go to the filter of the tab shown; 1 to 4 switch tabs.
+  // `/` and Cmd/Ctrl+F go to the filter of the tab shown; 1 to 5 switch tabs.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey) return;
@@ -58,7 +60,7 @@ export function App() {
         return;
       }
       const next = TABS[Number(event.key) - 1];
-      if (next && /^[1-4]$/.test(event.key) && session) {
+      if (next && /^[1-5]$/.test(event.key) && session) {
         event.preventDefault();
         setTab(next);
       }
@@ -70,9 +72,11 @@ export function App() {
   const logs = session?.logs;
   const network = session?.network;
   const stateSlice = session?.state;
+  const perfSlice = session?.perf;
   const errorCount = useMemo(() => logs?.filter((entry) => entry.level === 'error').length ?? 0, [logs]);
   const failedCount = useMemo(() => network?.filter((entry) => statusTone(entry) === 'error').length ?? 0, [network]);
   const stateCount = useMemo(() => (stateSlice ? stateBadge(stateSlice) : { stores: 0, errors: 0 }), [stateSlice]);
+  const perfCount = useMemo(() => (perfSlice ? perfBadge(perfSlice) : { total: 0, alerts: 0 }), [perfSlice]);
 
   return (
     <div className="app">
@@ -96,6 +100,9 @@ export function App() {
             <TabButton active={tab === 'state'} shortcut="4" onClick={() => setTab('state')}>
               State <Count total={stateCount.stores} alerts={stateCount.errors} />
             </TabButton>
+            <TabButton active={tab === 'performance'} shortcut="5" onClick={() => setTab('performance')}>
+              Performance <Count total={perfCount.total} alerts={perfCount.alerts} />
+            </TabButton>
           </div>
         )}
         <ConnectionBadge status={status} session={session} />
@@ -116,8 +123,10 @@ export function App() {
           <NetworkPanel session={session} />
         ) : tab === 'storage' ? (
           <StoragePanel session={session} />
-        ) : (
+        ) : tab === 'state' ? (
           <StatePanel session={session} />
+        ) : (
+          <PerformancePanel session={session} />
         )}
       </main>
       <Toaster />

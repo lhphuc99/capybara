@@ -1,4 +1,5 @@
-import type { BodyPreview, CapybaraEvent, LogPayload, NetworkErrorPayload, NetworkInitiator } from './index.js';
+import type { BodyPreview, CapybaraEvent, LogPayload, NetworkErrorPayload, NetworkInitiator, NetworkTimingPayload } from './index.js';
+import { applyPerfEvent, emptyPerfSlice, type PerfLimits, type PerfSlice } from './perf-model.js';
 import { applyStateEvent, emptyStateSlice, type StateLimits, type StateSlice } from './state-model.js';
 
 // What a session's events add up to, as the UI shows it and `capybara mcp` reports it.
@@ -30,6 +31,8 @@ export interface NetworkEntry {
   error?: string;
   /** What the app could tell about why the request failed. */
   failure?: Pick<NetworkErrorPayload, 'cause' | 'credentials' | 'aborted' | 'timeout'>;
+  /** How long each step took, when the app or Chrome reported it. */
+  timing?: Omit<NetworkTimingPayload, 'id'>;
   socket?: SocketInfo;
 }
 
@@ -66,10 +69,11 @@ export interface SessionModel {
   /** Bumped per storage adapter whenever the app reports a write. */
   storageVersions: Record<string, number>;
   state: StateSlice;
+  perf: PerfSlice;
 }
 
 /** How much is kept, oldest dropped first: the UI's defaults bound its memory. */
-export interface SessionLimits extends StateLimits {
+export interface SessionLimits extends StateLimits, PerfLimits {
   logs?: number;
   requests?: number;
   socketMessages?: number;
@@ -80,14 +84,15 @@ export const MAX_REQUESTS = 5_000;
 export const MAX_SOCKET_MESSAGES = 2_000;
 
 export function emptySessionModel(): SessionModel {
-  return { lastSeq: 0, logs: [], network: [], storageVersions: {}, state: emptyStateSlice() };
+  return { lastSeq: 0, logs: [], network: [], storageVersions: {}, state: emptyStateSlice(), perf: emptyPerfSlice() };
 }
 
 /** Returns `model` with `events` applied; `model` itself is left as it was, and each list is copied once per call. */
 export function applySessionEvents<T extends SessionModel>(model: T, events: CapybaraEvent[], limits: SessionLimits = {}): T {
-  let { logs, network, storageVersions, lastSeq, state: stateSlice } = model;
+  let { logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice } = model;
   const maxSocketMessages = limits.socketMessages ?? MAX_SOCKET_MESSAGES;
   const stateOwned = new WeakSet<object>();
+  const perfOwned = new WeakSet<object>();
   let logsCopied = false;
   let networkCopied = false;
   let versionsCopied = false;
@@ -177,6 +182,14 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         };
         break;
       }
+      case 'network.timing': {
+        const { id, ...timing } = event.payload;
+        const index = findRequest(network, id);
+        if (index < 0) break;
+        const list = editableNetwork();
+        list[index] = { ...list[index]!, timing };
+        break;
+      }
       case 'ws.connect': {
         const p = event.payload;
         editableNetwork().push({
@@ -254,6 +267,21 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
       case 'state.entries':
         stateSlice = applyStateEvent(stateSlice, event, stateOwned, limits);
         break;
+      case 'perf.env':
+      case 'perf.navigation':
+      case 'perf.metric':
+      case 'perf.interaction':
+      case 'perf.shift':
+      case 'perf.frame':
+      case 'perf.resources':
+      case 'perf.timing':
+      case 'perf.render':
+      case 'perf.samples':
+      case 'perf.profile':
+      case 'perf.page':
+      case 'perf.presses':
+        perfSlice = applyPerfEvent(perfSlice, event, perfOwned, limits);
+        break;
     }
   }
 
@@ -261,7 +289,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
   const maxRequests = limits.requests ?? MAX_REQUESTS;
   if (logs.length > maxLogs) logs = logs.slice(-maxLogs);
   if (network.length > maxRequests) network = network.slice(-maxRequests);
-  return { ...model, logs, network, storageVersions, lastSeq, state: stateSlice };
+  return { ...model, logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice };
 }
 
 /** Responses usually belong to recent requests, so search from the end. */

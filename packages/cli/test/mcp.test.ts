@@ -292,6 +292,7 @@ describe('capybara mcp', () => {
       'diagnose_request',
       'get_logs',
       'get_network',
+      'get_performance',
       'get_queries',
       'get_request',
       'get_setup_guide',
@@ -302,7 +303,9 @@ describe('capybara mcp', () => {
       'list_sessions',
     ];
     const writes = ['act_on_query', 'clear_session', 'clear_storage', 'remove_session', 'remove_storage', 'set_storage'];
-    expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes].sort());
+    // Keeps something in Capybara, and takes nothing away from the app or its records.
+    const keeps = ['set_performance_baseline'];
+    expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBe(reads.includes(tool.name));
       expect(tool.annotations?.destructiveHint ?? false).toBe(writes.includes(tool.name));
@@ -652,6 +655,122 @@ describe('capybara mcp', () => {
     expect(result.text).toContain('--remote-ui');
   });
 
+  it('tells why a page is slow: Web Vitals with their causes, slow interactions with what ran, and the rest', async () => {
+    const page = {
+      id: 'perf-1',
+      appName: 'Perf page',
+      platform: 'web',
+      sdk: { name: '@capybara-devtools/web', version: '0.9.0' },
+      startedAt: Date.now(),
+      url: 'http://localhost:1/',
+      plugins: ['console', 'network', 'performance'],
+    };
+    const event = (seq: number, kind: string, payload: object) => ({ seq, ts: Date.now(), kind, payload });
+    const socket = await otherApp(page, [
+      event(1, 'perf.env', { source: 'sdk', build: 'development', entryTypes: ['event', 'largest-contentful-paint', 'layout-shift', 'long-animation-frame'], react: { profiling: true } }),
+      event(2, 'perf.navigation', { id: 578, type: 'navigate', url: 'http://localhost:1/?token=abc123', start: 0 }),
+      event(3, 'perf.metric', { name: 'LCP', value: 2900, rating: 'needs-improvement', id: 'v1', navigation: 578, attribution: { target: 'img.hero', ttfb: 300, loadDelay: 420, loadDuration: 1900, renderDelay: 280 } }),
+      event(4, 'perf.metric', { name: 'INP', value: 420, rating: 'needs-improvement', id: 'v2', navigation: 578, attribution: { target: 'button#save', type: 'pointer', inputDelay: 12, processing: 360, presentation: 48 } }),
+      event(5, 'perf.interaction', { id: 9, type: 'click', target: { selector: 'button#save', text: 'Save', component: 'PerfLab', handler: 'onSave' }, start: 8410, duration: 420, inputDelay: 12, processing: 360, presentation: 48 }),
+      event(6, 'perf.frame', {
+        type: 'loaf',
+        start: 8412,
+        duration: 410,
+        blocking: 360,
+        scripts: [
+          { invoker: 'DIV#root.onclick', invokerType: 'event-listener', url: 'http://localhost:1/node_modules/.vite/deps/react-dom_client.js', fn: 'dispatchDiscreteEvent', char: 674341, start: 8414, duration: 288 },
+          { invoker: 'Response.json.then', invokerType: 'resolve-promise', url: 'http://localhost:1/src/App.tsx', fn: 'onLoaded', char: 120, start: 8700, duration: 64 },
+        ],
+      }),
+      event(7, 'perf.render', { commits: [{ start: 8420, duration: 236, components: [{ name: 'ProductList', self: 180, total: 228, count: 1 }, { name: 'ProductRow', self: 36, total: 48, count: 1200 }] }] }),
+      event(8, 'perf.shift', { start: 2950, value: 0.12, hadRecentInput: false, sources: [{ target: { selector: 'div.promo-banner' } }] }),
+      event(9, 'perf.resources', {
+        entries: [
+          { url: 'http://localhost:1/src/main.tsx', type: 'script', start: 20, duration: 30, dev: true },
+          { url: 'http://localhost:1/images/hero.jpg', type: 'img', start: 720, duration: 1900, size: 1_468_006, transfer: 1_468_300, waiting: 420, download: 1480 },
+        ],
+      }),
+      event(10, 'perf.timing', { kind: 'mark', name: 'app:boot', start: 410 }),
+    ]);
+    const { call } = await connect();
+    const summary = await until(
+      () => call('get_performance', { session: 'perf-1' }),
+      (result) => result.text.includes('Slowest resources'),
+    );
+    expect(summary.isError).toBe(false);
+    expect(summary.text).toContain('Measured on a development build');
+    expect(summary.text).toContain('Page load http://localhost:1/?token=');
+    expect(summary.text).not.toContain('abc123');
+    expect(summary.text).toContain('LCP 2.90 s  needs improvement  img.hero · first byte 300 ms, load delay 420 ms, load 1.90 s, render delay 280 ms');
+    expect(summary.text).toContain('click on button#save ("Save", in PerfLab, handler onSave)  420 ms = input delay 12 ms + processing 360 ms + presentation 48 ms');
+    expect(summary.text).toContain('React rendered: ProductList 180 ms, ProductRow 36 ms (1200 renders)');
+    expect(summary.text).toContain('dispatchDiscreteEvent 288 ms  DIV#root.onclick');
+    expect(summary.text).toContain('React event dispatch');
+    // The dev server is gone, so the app's script keeps its URL.
+    expect(summary.text).toContain('onLoaded 64 ms  Response.json.then · http://localhost:1/src/App.tsx');
+    expect(summary.text).toContain('1 dev-server modules left out');
+    expect(summary.text).toContain('Most React render time: ProductList 180 ms in 1 commit');
+
+    const resources = await call('get_performance', { session: 'perf-1', section: 'resources', search: 'main' });
+    expect(resources.text).toContain('http://localhost:1/src/main.tsx  script  30 ms');
+    const timings = await call('get_performance', { session: 'perf-1', section: 'timings' });
+    expect(timings.text).toContain('mark  app:boot');
+
+    // The fix loop: take a baseline, have the click done again after the change, read what changed.
+    const taken = await call('set_performance_baseline', { session: 'perf-1' });
+    expect(taken.text).toMatch(/^Took the performance baseline of Perf page \(session perf-1\): LCP 2\.90 s, INP 420 ms; 1 interaction, the slowest 420 ms; \d+ things? to fix \(get_performance section insights\)\./);
+    const same = await call('get_performance', { session: 'perf-1' });
+    expect(same.text).toContain('Against the baseline taken at');
+    // Nothing to compare yet, and what has to happen for each.
+    expect(same.text).toContain('  LCP (2.90 s then): to compare, reload the page to measure it again.');
+    expect(same.text).toContain('  INP (420 ms then): to compare, reload the page, then do the interaction that was the slowest again (button#save).');
+    expect(same.text).toContain('None of its interactions was done again since');
+    socket.send(
+      JSON.stringify({
+        t: 'events',
+        events: [event(11, 'perf.interaction', { id: 12, type: 'click', target: { selector: 'button#save', text: 'Save', component: 'PerfLab', handler: 'onSave' }, start: 20_000, duration: 96, inputDelay: 2, processing: 60, presentation: 34 })],
+      }),
+    );
+    const after = await until(
+      () => call('get_performance', { session: 'perf-1', section: 'interactions' }),
+      (result) => result.text.includes('96 ms ='),
+    );
+    expect(after.text).toContain('96 ms = input delay 2 ms + processing 60 ms + presentation 34 ms  (baseline 420 ms: 77% faster)');
+    // The click the baseline was taken of is not compared with itself.
+    expect(after.text.match(/\(baseline /g)).toHaveLength(1);
+    expect((await call('get_performance', { session: 'perf-1' })).text).toContain('  click on button#save ("Save", in PerfLab, handler onSave): 420 ms → 96 ms (77% faster)');
+    // A reload is a new session of the same app: its Web Vitals compare with the baseline's.
+    const reloaded = await otherApp({ ...page, id: 'perf-3' }, [
+      event(1, 'perf.env', { source: 'sdk', build: 'development' }),
+      event(2, 'perf.navigation', { id: 1, type: 'reload', url: 'http://localhost:1/', start: 0 }),
+      event(3, 'perf.metric', { name: 'LCP', value: 1450, rating: 'good', id: 'r1', navigation: 1 }),
+    ]);
+    const fresh = await until(
+      () => call('get_performance', { session: 'perf-3' }),
+      (result) => result.text.includes('LCP 1.45 s'),
+    );
+    expect(fresh.text).toContain('  LCP 2.90 s → 1.45 s (50% faster)');
+    reloaded.terminate();
+    expect((await call('set_performance_baseline', { session: 'perf-1', clear: true })).text).toBe('Forgot the performance baseline of Perf page (session perf-1).');
+    expect((await call('get_performance', { session: 'perf-1' })).text).not.toContain('Against the baseline');
+
+    const older = await otherApp({ ...page, id: 'perf-2', plugins: ['console', 'network'] }, [
+      { seq: 1, ts: Date.now(), kind: 'log', payload: { level: 'log', source: 'console', args: ['hi'] } },
+    ]);
+    const none = await until(
+      () => call('get_performance', { session: 'perf-2' }),
+      (result) => !result.isError,
+    );
+    expect(none.text).toContain('without the performance plugin');
+    // Connected, these would be the newest apps, which the other tests read without a session id.
+    socket.terminate();
+    older.terminate();
+    await until(
+      () => call('list_sessions'),
+      (result) => !/perf-\d: .*· connected/.test(result.text),
+    );
+  });
+
   it('leaves out the tools that change things when read-only', async () => {
     const { client } = await connect({ readOnly: true });
     const { tools } = await client.listTools();
@@ -712,7 +831,7 @@ describe('capybara mcp', () => {
     expect((await call('get_state_actions', { session: 'web-4' })).text).toBe('Temp (session web-4): no state changes recorded.');
     expect((await call('get_logs', { session: 'web-4' })).text).toContain('1 of 1 log entries match.');
     expect((await call('clear_session', { session: 'web-4' })).text).toBe(
-      'Cleared the logs, requests, WebSocket messages and state changes recorded for Temp (session web-4).',
+      'Cleared the logs, requests, WebSocket messages, state changes and performance entries recorded for Temp (session web-4).',
     );
     expect((await call('get_logs', { session: 'web-4' })).text).toContain('0 of 0 log entries match.');
     expect(await call('remove_session', { session: 'web-4' })).toEqual({

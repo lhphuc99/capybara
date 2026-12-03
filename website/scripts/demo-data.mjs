@@ -333,16 +333,191 @@ function answerState(method, params) {
   }
 }
 
+// What the Performance tab shows for the web app: a development build of the shop, a slow hero image, a slow
+// "Add to cart" and a promo banner that pushes the page down. Times named `start` are ms after the page began to load.
+function perfEvents() {
+  const site = 'http://localhost:5173';
+  const events = [];
+  const at = (start, kind, payload) => events.push({ ts: START + Math.round(start) + 40, kind, payload });
+  const interaction = (id, start, type, target, [inputDelay, processing, presentation]) =>
+    at(start + inputDelay + processing + presentation, 'perf.interaction', { id, type, target, start, duration: inputDelay + processing + presentation, inputDelay, processing, presentation });
+  const script = (fn, url, invoker, start, duration, extra = {}) => ({ invoker, invokerType: 'event-listener', fn, url, start, duration, ...extra });
+  const reactDom = `${site}/node_modules/.vite/deps/react-dom_client.js?v=8c1f2a`;
+
+  at(0, 'perf.env', {
+    source: 'sdk',
+    build: 'development',
+    timeOrigin: START,
+    entryTypes: ['event', 'first-input', 'largest-contentful-paint', 'layout-shift', 'long-animation-frame', 'longtask', 'mark', 'measure', 'navigation', 'paint', 'resource'],
+    react: { version: '19.2.3', profiling: true },
+    profiler: { state: 'on', interval: 10 },
+  });
+  at(310, 'perf.navigation', { id: 0, type: 'navigate', url: `${site}/`, start: 0, timing: { requestStart: 4, responseStart: 300, responseEnd: 306, domInteractive: 690, domContentLoaded: 1_020, load: 3_060, transferSize: 1_840, protocol: 'http/1.1' } });
+  at(310, 'perf.metric', { name: 'TTFB', value: 300, rating: 'good', id: 'v5-ttfb', navigation: 0, attribution: { waiting: 2, cache: 0, dns: 0, connection: 1, request: 297 } });
+  at(1_200, 'perf.metric', { name: 'FCP', value: 1_200, rating: 'good', id: 'v5-fcp', navigation: 0, attribution: { ttfb: 300, toFcp: 900 } });
+  at(2_900, 'perf.metric', {
+    name: 'LCP',
+    value: 2_900,
+    rating: 'needs-improvement',
+    id: 'v5-lcp',
+    navigation: 0,
+    attribution: {
+      target: 'main.home > img.hero',
+      component: 'Hero',
+      source: { file: 'src/home/Hero.tsx', line: 12, column: 7 },
+      url: `${site}/images/hero.jpg`,
+      element: { tag: 'img', natural: [2400, 1350], shown: [1200, 675] },
+      ttfb: 300,
+      loadDelay: 420,
+      loadDuration: 1_900,
+      renderDelay: 280,
+    },
+  });
+  at(4_100, 'perf.page', { navigation: 0, dpr: 2, viewport: 'width=device-width, initial-scale=1', elements: 1_184 });
+
+  const modules = ['@vite/client', 'src/main.tsx', 'node_modules/.vite/deps/react.js', 'node_modules/.vite/deps/react-dom_client.js', 'src/App.tsx', 'src/routes.tsx'];
+  for (let i = 0; modules.length < 118; i++) modules.push(`src/${['components', 'cart', 'catalog', 'hooks', 'styles'][i % 5]}/module-${i}.tsx`);
+  const dev = modules.map((path, i) => ({ url: `${site}/${path}`, type: 'script', start: 40 + i * 6, duration: 8 + (i % 7) * 3, dev: true }));
+  at(1_000, 'perf.resources', {
+    entries: [
+      ...dev,
+      { url: `${site}/fonts/inter-var.woff2`, type: 'css', start: 360, duration: 128, dns: 0, connect: 0, waiting: 22, download: 106, transfer: 90_200, size: 90_112, protocol: 'http/1.1', status: 200 },
+      { url: `${site}/images/hero.jpg`, type: 'img', start: 720, duration: 1_900, dns: 0, connect: 0, waiting: 180, download: 1_720, transfer: 1_468_006, size: 1_467_700, protocol: 'http/1.1', status: 200 },
+      { url: `${site}/api/me`, type: 'fetch', start: 1_300, duration: 31, dns: 0, connect: 0, waiting: 26, download: 5, transfer: 412, size: 128, protocol: 'http/1.1', status: 200 },
+      { url: 'https://api.example.dev/v1/products?category=tea', type: 'fetch', start: 1_320, duration: 648, dns: 18, connect: 67, tls: 36, waiting: 486, download: 74, transfer: 3_480, size: 9_210, protocol: 'h2', status: 200 },
+      { url: `${site}/images/products/tea-01.webp`, type: 'img', start: 1_980, duration: 122, dns: 0, connect: 0, waiting: 30, download: 92, transfer: 47_100, size: 46_800, protocol: 'http/1.1', status: 200 },
+    ],
+  });
+  at(9_000, 'perf.resources', {
+    entries: [{ url: `${site}/api/save`, type: 'fetch', start: 8_790, duration: 1_210, dns: 0, connect: 0, waiting: 1_190, download: 20, transfer: 230, size: 64, protocol: 'http/1.1', status: 200 }],
+  });
+
+  at(412, 'perf.timing', { kind: 'mark', name: 'app:boot', start: 412 });
+  at(1_960, 'perf.timing', { kind: 'measure', name: 'products:load', start: 1_320, duration: 640 });
+  at(9_630, 'perf.timing', { kind: 'measure', name: 'save', start: 8_410, duration: 1_220, detail: { items: 3 } });
+
+  const banner = { selector: 'main.home > div.promo-banner', component: 'PromoBanner' };
+  at(2_951, 'perf.shift', { start: 2_951, value: 0.12, hadRecentInput: false, sources: [{ target: banner, from: [0, 64, 1280, 0], to: [0, 64, 1280, 96] }, { target: { selector: 'main.home > section.list', component: 'ProductList' }, from: [0, 64, 1280, 900], to: [0, 160, 1280, 900] }] });
+  const thumb = { selector: 'section.list > img.product-thumb:nth-of-type(2)', component: 'ProductCard', source: { file: 'src/catalog/ProductCard.tsx', line: 22, column: 9 } };
+  at(3_402, 'perf.shift', {
+    start: 3_402,
+    value: 0.05,
+    hadRecentInput: false,
+    sources: [{ target: { selector: 'section.list > div.product-card:nth-of-type(3)' }, from: [0, 400, 1_280, 200], to: [0, 610, 1_280, 200] }],
+    causes: [{ kind: 'image', target: thumb, url: `${site}/images/products/tea-02.webp` }],
+  });
+  at(3_918, 'perf.shift', { start: 3_918, value: 0.01, hadRecentInput: false, sources: [{ target: { selector: 'footer.site-footer' }, from: [0, 1_400, 1_280, 120], to: [0, 1_412, 1_280, 120] }] });
+  at(6_140, 'perf.shift', { start: 6_140, value: 0.03, hadRecentInput: true, sources: [{ target: { selector: 'section.list', component: 'ProductList' }, from: [0, 160, 1_280, 900], to: [0, 220, 1_280, 900] }] });
+  at(3_920, 'perf.metric', { name: 'CLS', value: 0.18, rating: 'needs-improvement', id: 'v5-cls', navigation: 0, attribution: { target: 'main.home > div.promo-banner', time: 2_951, value: 0.12, loadState: 'complete' } });
+
+  // Where the handler was given to the button: a file and line, as React's development build knows them.
+  const save = { selector: 'button#save', text: 'Add to cart', component: 'ProductCard', handler: 'onAddToCart', source: { file: 'src/catalog/ProductCard.tsx', line: 48, column: 11 } };
+  const search = { selector: 'input#search', text: 'Search teas', component: 'SearchBox', handler: 'onChange' };
+  const cart = { selector: 'nav.top > a.nav-link:nth-of-type(3)', text: 'Cart', component: 'NavBar', handler: 'onClick' };
+  const products = { selector: 'nav.top > a.nav-link:nth-of-type(2)', text: 'Products', component: 'NavBar', handler: 'onClick' };
+  interaction(41, 8_412, 'click', save, [12, 360, 48]);
+  interaction(23, 6_130, 'keydown', search, [6, 178, 48]);
+  interaction(52, 10_611, 'click', cart, [5, 121, 42]);
+  interaction(14, 3_512, 'click', products, [4, 92, 32]);
+  interaction(60, 12_288, 'click', { selector: 'button#checkout', text: 'Checkout', component: 'CartPanel', handler: 'onCheckout' }, [3, 79, 30]);
+  interaction(17, 4_215, 'click', { selector: 'section.filters > button.filter-chip:nth-of-type(2)', text: 'Green tea', component: 'FilterChips', handler: 'onToggle' }, [3, 61, 32]);
+  interaction(20, 5_311, 'keydown', search, [2, 54, 32]);
+  interaction(56, 11_230, 'click', { selector: 'div.qty > button.qty-plus', text: '+', component: 'Quantity', handler: 'onIncrement' }, [2, 50, 28]);
+  interaction(19, 5_020, 'keydown', search, [2, 44, 26]);
+  interaction(58, 11_902, 'click', { selector: 'div.qty > button.qty-plus', text: '+', component: 'Quantity', handler: 'onIncrement' }, [3, 42, 27]);
+  interaction(30, 6_874, 'click', { selector: 'section.list > div.product-card:nth-of-type(1)', component: 'ProductCard', handler: 'onOpen' }, [2, 36, 26]);
+  interaction(9, 2_104, 'click', { selector: 'button.menu-toggle', text: 'Menu', component: 'NavBar', handler: 'onToggle' }, [6, 34, 16]);
+  interaction(47, 9_840, 'click', { selector: 'div.toast > button.toast-close', text: 'Close', component: 'Toast', handler: 'onClose' }, [2, 22, 24]);
+  interaction(33, 7_402, 'click', { selector: 'input#qty', text: 'Quantity', component: 'Quantity' }, [1, 18, 21]);
+  // The page's sampled call stacks during "Add to cart": totals worked out the slow way, then React's render.
+  const app = (file) => `${site}/src/${file}`;
+  const resources = [reactDom, app('cart/useCart.ts'), app('cart/totals.ts'), app('catalog/price.ts'), app('catalog/ProductList.tsx'), app('catalog/ProductRow.tsx')];
+  const frames = [
+    { name: 'dispatchDiscreteEvent', resource: 0, line: 6_602, column: 30 },
+    { name: 'onAddToCart', resource: 1, line: 31, column: 24 },
+    { name: 'recalculateTotals', resource: 2, line: 8, column: 26 },
+    { name: 'formatPrice', resource: 3, line: 5, column: 20 },
+    { name: 'renderWithHooks', resource: 0, line: 4_120, column: 25 },
+    { name: 'ProductList', resource: 4, line: 14, column: 21 },
+    { name: 'ProductRow', resource: 5, line: 9, column: 20 },
+    { name: 'performWorkUntilDeadline', resource: 0, line: 412, column: 40 },
+  ];
+  const stacks = [{ frame: 0 }, { frame: 1, parent: 0 }, { frame: 2, parent: 1 }, { frame: 3, parent: 2 }, { frame: 7 }, { frame: 4, parent: 4 }, { frame: 5, parent: 5 }, { frame: 6, parent: 6 }];
+  const ran = [-1, -1, 1, 2, 2, 3, 2, 2, 3, 2, 2, 3, 2, 3, 2, 0, 4, 5, 7, 7, 6, 7, 7, 7, 6, 7, 7, 7, 6, 7, 7, 7, 6, 7, 7, 5, 4, 7, -1, -1, -1, -1];
+  at(9_400, 'perf.profile', { start: 8_392, end: 8_852, interval: 10, resources, frames, stacks, times: ran.map((_, i) => 12 + i * 10), stackOf: ran });
+
+  at(9_000, 'perf.metric', {
+    name: 'INP',
+    value: 420,
+    rating: 'needs-improvement',
+    id: 'v5-inp',
+    navigation: 0,
+    attribution: { target: 'button#save', type: 'pointer', time: 8_412, inputDelay: 12, processing: 360, presentation: 48, loadState: 'complete' },
+  });
+
+  const frame = (start, duration, blocking, scripts, render = 40) =>
+    at(start + duration, 'perf.frame', { type: 'loaf', start, duration, blocking, renderStart: start + duration - render, styleStart: start + duration - render + 6, scripts });
+  frame(8_422, 410, 360, [
+    script('dispatchDiscreteEvent', reactDom, 'DIV#root.onclick', 8_424, 288, { char: 412_330, forcedLayout: 14 }),
+    script('onAddToCart', `${site}/src/cart/useCart.ts`, 'Promise.then', 8_714, 64, { invokerType: 'resolve-promise', char: 1_288 }),
+  ]);
+  frame(212, 260, 210, [script('', `${site}/src/main.tsx`, 'SCRIPT[type=module]', 214, 236, { invokerType: 'classic-script' })]);
+  frame(6_134, 228, 178, [script('dispatchDiscreteEvent', reactDom, 'INPUT#search.onkeydown', 6_136, 182, { char: 412_330 })]);
+  frame(10_615, 158, 108, [script('dispatchDiscreteEvent', reactDom, 'A.onclick', 10_616, 124, { char: 412_330 })]);
+  frame(1_960, 132, 82, [script('', `${site}/src/catalog/api.ts`, 'Response.json.then', 1_961, 90, { invokerType: 'resolve-promise', char: 640 })]);
+  frame(3_520, 118, 68, [script('dispatchDiscreteEvent', reactDom, 'A.onclick', 3_521, 94, { char: 412_330 })]);
+  frame(1_402, 96, 46, [script('loadCategories', `${site}/src/catalog/api.ts`, 'TimerHandler:setTimeout', 1_403, 60, { invokerType: 'user-callback', char: 2_112 })]);
+  frame(12_296, 96, 46, [script('dispatchDiscreteEvent', reactDom, 'BUTTON#checkout.onclick', 12_297, 80, { char: 412_330 })]);
+  frame(4_220, 82, 32, [script('dispatchDiscreteEvent', reactDom, 'BUTTON.onclick', 4_221, 64, { char: 412_330 })]);
+
+  const commit = (start, duration, components) => at(start + duration + 400, 'perf.render', { commits: [{ start, duration, components }] });
+  const time = (name, self, total, count, mounts) => ({ name, self, total, count, ...(mounts && { mounts }) });
+  commit(640, 48, [time('App', 6, 48, 1, 1), time('ProductList', 22, 30, 1, 1), time('ProductCard', 12, 14, 24, 24), time('NavBar', 4, 4, 1, 1)]);
+  commit(1_990, 64, [time('ProductList', 28, 58, 1), time('ProductRow', 16, 24, 1_200, 1_200), time('PriceTag', 4, 4, 1_200, 1_200), time('App', 2, 64, 1)]);
+  commit(3_530, 70, [time('ProductList', 28, 66, 1), time('FilterChips', 6, 6, 1), time('App', 3, 70, 1)]);
+  commit(4_230, 46, [time('FilterChips', 9, 9, 1), time('ProductList', 22, 34, 1), time('App', 2, 46, 1)]);
+  for (const [start, duration] of [[5_026, 30], [5_316, 38], [6_142, 152]]) commit(start, duration, [time('SearchBox', 7, 7, 1), time('ProductList', duration - 14, duration - 9, 1), time('App', 2, duration, 1)]);
+  commit(8_452, 236, [time('ProductList', 180, 228, 1), time('ProductRow', 36, 48, 1_200), time('PriceTag', 12, 12, 1_200), time('Toolbar', 4, 4, 1), time('App', 2, 236, 1)]);
+  commit(10_630, 96, [time('CartPanel', 58, 84, 1, 1), time('CartLine', 22, 26, 3, 3), time('App', 2, 96, 1)]);
+  commit(11_236, 44, [time('Quantity', 6, 6, 1), time('CartPanel', 30, 38, 1), time('App', 1, 44, 1)]);
+  commit(11_908, 40, [time('Quantity', 5, 5, 1), time('CartPanel', 28, 35, 1), time('App', 1, 40, 1)]);
+  commit(12_300, 70, [time('Checkout', 44, 66, 1, 1), time('App', 2, 70, 1)]);
+
+  // A minute of samples while the monitor was open: the heap steps up when the cart opens.
+  const samples = [];
+  for (let i = 0; i < 60; i++) {
+    const t = START + 13_000 + i * 1_000;
+    const wobble = Math.sin(i * 1.7) * 0.4;
+    samples.push({
+      t,
+      values: {
+        jsHeap: Math.round((i < 41 ? 47 + i * 0.07 + wobble : 51.4 + (i - 41) * 0.05 + wobble) * 1_048_576),
+        jsHeapTotal: 64 * 1_048_576,
+        domNodes: i < 41 ? 4_820 : 9_640,
+        fps: i === 41 ? 3 : i === 42 ? 22 : Math.round(58 + Math.sin(i) * 1.5),
+      },
+    });
+  }
+  events.push({ ts: START + 74_000, kind: 'perf.samples', payload: { source: 'page', samples } });
+  return events;
+}
+
+function answerPerformance(method) {
+  if (method === 'monitor') return { until: Date.now() + 15_000 };
+  if (method === 'highlight') return { found: true };
+  return null;
+}
+
 export const apps = {
   // One web app across the screenshots, so its State tab is filled in on every one of them.
   web: {
     session: {
       ...webApp,
       sdk: { name: '@capybara-devtools/web', version: '0.3.0' },
-      plugins: ['console', 'errors', 'network', 'websocket', 'storage', 'state'],
+      plugins: ['console', 'errors', 'network', 'websocket', 'storage', 'state', 'performance'],
     },
-    events: [...webEvents(), ...stateEvents()].sort((a, b) => a.ts - b.ts).map((event, index) => ({ ...event, seq: index + 1 })),
-    answer: (method, params, plugin) => (plugin === 'state' ? answerState(method, params) : null),
+    events: [...webEvents(), ...stateEvents(), ...perfEvents()].sort((a, b) => a.ts - b.ts).map((event, index) => ({ ...event, seq: index + 1 })),
+    answer: (method, params, plugin) => (plugin === 'state' ? answerState(method, params) : plugin === 'performance' ? answerPerformance(method) : null),
   },
   native: { session: nativeApp, events: nativeEvents() },
   nativeWithSdk: {

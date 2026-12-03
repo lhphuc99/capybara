@@ -193,5 +193,20 @@ describe('platformLabel and describeSession', () => {
       ),
     ).toBe('Chrome 156 · localhost:5173');
   });
+
+  it('says when a page runs in a phone’s browser or in an app’s WebView', () => {
+    const page = (userAgent: string) => describeSession(session({ platform: 'web', url: 'http://10.0.2.2:5173/', userAgent }));
+    // As an Android 14 emulator's WebView and Chrome, and iOS 27's Safari, report themselves.
+    expect(page('Mozilla/5.0 (Linux; Android 14; sdk_gphone64_arm64 Build/UE1A.230829.036.A4; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/155.0.8059.43 Safari/537.36')).toBe(
+      'Android WebView 155 · 10.0.2.2:5173',
+    );
+    expect(page('Mozilla/5.0 (Linux; Android 14; sdk_gphone64_arm64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36')).toBe('Chrome 113 on Android · 10.0.2.2:5173');
+    // Safari 27 in an iOS 27.1 simulator: the iOS version in a user agent stopped counting at 18.
+    expect(page('Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1')).toBe('Safari 27 on iPhone · 10.0.2.2:5173');
+    expect(page('Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/156.0.7000.1 Mobile/15E148 Safari/604.1')).toBe('Chrome 156 on iPhone · 10.0.2.2:5173');
+    // A WKWebView names no browser.
+    expect(page('Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148')).toBe('iOS WebView · 10.0.2.2:5173');
+    expect(page('Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148')).toBe('iOS WebView · 10.0.2.2:5173');
+  });
 });
 

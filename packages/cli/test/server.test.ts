@@ -704,3 +704,219 @@ describe('static UI', () => {
     }
   });
 });
+
+const perfEvent = (seq: number, kind: string, payload: Record<string, unknown>) => ({ seq, ts: seq, kind, payload });
+const interactionAt = (seq: number) =>
+  perfEvent(seq, 'perf.interaction', { id: seq, type: 'click', start: seq, duration: 48, inputDelay: 1, processing: 40, presentation: 7 });
+function kindsOf(events: Array<{ kind: string }>) {
+  const counts: Record<string, number> = {};
+  for (const event of events) counts[event.kind] = (counts[event.kind] ?? 0) + 1;
+  return counts;
+}
+
+describe('performance events', () => {
+  it('keeps them apart from logs, and pins what each source measures and each navigation\'s Web Vitals', async () => {
+    await start({ maxEventsPerSession: 50, maxPerfEvents: 30, maxPerfSamples: 5 });
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [
+      perfEvent(1, 'perf.env', { source: 'sdk', build: 'development' }),
+      perfEvent(2, 'perf.navigation', { id: 7, type: 'navigate', url: 'http://localhost:5173/', start: 0 }),
+      perfEvent(3, 'perf.metric', { name: 'LCP', value: 300, rating: 'good', id: 'a', navigation: 7 }),
+      ...Array.from({ length: 100 }, (_, i) => (i % 2 ? log(i + 4) : interactionAt(i + 4))),
+      perfEvent(104, 'perf.metric', { name: 'LCP', value: 280, rating: 'good', id: 'a', navigation: 7 }),
+      ...Array.from({ length: 8 }, (_, i) => perfEvent(105 + i, 'perf.samples', { source: 'page', samples: [{ t: i, values: { domNodes: i } }] })),
+    ]);
+
+    const { meta, events } = await load();
+    expect(kindsOf(events)).toEqual({ log: 50, 'perf.interaction': 30, 'perf.samples': 5, 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1 });
+    expect(events.find((e: any) => e.kind === 'perf.metric').payload.value).toBe(280);
+    expect(events.map((e: any) => e.seq)).toEqual([...events.map((e: any) => e.seq)].sort((a, b) => a - b));
+    expect(meta.eventCount).toBe(88);
+  });
+
+  it('keeps sampled call stacks by their size, apart from the other performance events', async () => {
+    const profile = (start: number, name = 'slowFormat') => ({ start, end: start + 50, interval: 10, resources: [], frames: [{ name }], stacks: [{ frame: 0 }], times: [0, 10], stackOf: [0, 0] });
+    const size = JSON.stringify(profile(1_000)).length;
+    await start({ maxPerfEvents: 5, maxPerfProfiles: 3, maxPerfProfileBytes: size * 2 + 1 });
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [
+      ...Array.from({ length: 4 }, (_, i) => perfEvent(i + 1, 'perf.profile', profile(1_000 + i))),
+      ...Array.from({ length: 10 }, (_, i) => interactionAt(i + 5)),
+      // Larger than the SDK ever sends one.
+      perfEvent(15, 'perf.profile', profile(2_000, 'x'.repeat(70_000))),
+    ]);
+    const { events } = await load();
+    expect(kindsOf(events)).toEqual({ 'perf.profile': 2, 'perf.interaction': 5 });
+    expect(events.filter((e: any) => e.kind === 'perf.profile').map((e: any) => e.payload.start)).toEqual([1_002, 1_003]);
+
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'perf' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === 'perf');
+    expect(kindsOf((await load()).events)).toEqual({});
+  });
+
+  it('clears performance entries on their own, and keeps the pins through any clear', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [
+      perfEvent(1, 'perf.env', { source: 'sdk' }),
+      perfEvent(2, 'perf.navigation', { id: 7, type: 'navigate', url: 'http://localhost:5173/', start: 0 }),
+      perfEvent(3, 'perf.metric', { name: 'INP', value: 176, rating: 'good', id: 'b', navigation: 7 }),
+      interactionAt(4),
+      log(5),
+      stateChange(6),
+      // What the page is made of, read after load and again when a viewer asked: one per navigation.
+      perfEvent(7, 'perf.page', { navigation: 7, dpr: 1, viewport: null, elements: 90 }),
+      perfEvent(8, 'perf.page', { navigation: 7, dpr: 1, viewport: null, elements: 95 }),
+    ]);
+
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'perf' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === 'perf');
+    expect(kindsOf((await load()).events)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1, 'perf.page': 1, log: 1, 'state.change': 1 });
+
+    ui.send({ t: 'clear', sessionId: 'app-1' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === undefined);
+    const kept = (await load()).events;
+    expect(kindsOf(kept)).toEqual({ 'perf.env': 1, 'perf.navigation': 1, 'perf.metric': 1, 'perf.page': 1 });
+    expect(kept.find((event: { kind: string }) => event.kind === 'perf.page')).toMatchObject({ payload: { elements: 95 } });
+  });
+
+  it('numbers what a bridge in this process adds after the app\'s events, and still takes the app\'s next ones', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [log(1), log(2)]);
+
+    const sink = server!.join('app-1')!;
+    sink.emit('perf.env', { source: 'chrome' });
+    sink.emit('perf.samples', { source: 'chrome', samples: [{ t: 1, values: { jsHeap: 1 } }] });
+    const batch = await ui.next((m) => m.t === 'events' && m.events.some((e: any) => e.kind === 'perf.env'));
+    expect(batch.events.map((e: any) => [e.seq, e.kind])).toEqual([
+      [3, 'perf.env'],
+      [4, 'perf.samples'],
+    ]);
+
+    app.send({ t: 'events', events: [log(3)] });
+    await ui.next((m) => m.t === 'events' && m.events.some((e: any) => e.payload?.args?.[0] === '#3'));
+    expect((await load()).events.map((e: any) => [e.seq, e.kind])).toEqual([
+      [1, 'log'],
+      [2, 'log'],
+      [3, 'perf.env'],
+      [4, 'perf.samples'],
+      [5, 'log'],
+    ]);
+
+    // A reconnecting app resumes from its own numbering.
+    app.ws.terminate();
+    const again = await connectApp();
+    expect(again.welcome.lastSeq).toBe(3);
+
+    sink.close();
+    sink.emit('perf.env', { source: 'chrome' });
+    expect(server!.join('no-such-session')).toBeUndefined();
+  });
+
+  it('hands its numbering to a server that takes over', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [log(1)]);
+    server!.join('app-1')!.emit('perf.env', { source: 'chrome' });
+    await ui.next((m) => m.t === 'events' && m.events.some((e: any) => e.kind === 'perf.env'));
+    const recorded = server!.recorded();
+    expect(recorded[0]).toMatchObject({ lastSeq: 1, seq: 2 });
+    for (const ws of sockets.splice(0)) ws.terminate();
+    await server!.close();
+
+    await start({ sessions: recorded });
+    const next = viewer();
+    await next.opened;
+    const { app: resumed, welcome } = await connectApp();
+    expect(welcome.lastSeq).toBe(1);
+    resumed.send({ t: 'events', events: [log(2)] });
+    await next.next((m) => m.t === 'events');
+    expect((await load()).events.map((e: any) => [e.seq, e.kind])).toEqual([
+      [1, 'log'],
+      [2, 'perf.env'],
+      [3, 'log'],
+    ]);
+  });
+});
+
+describe('a performance baseline', () => {
+  const page = (id: string, url: string) => ({ ...session(id), platform: 'web', url });
+  const press = (seq: number, duration: number, selector = 'button#save') =>
+    perfEvent(seq, 'perf.interaction', { id: seq, type: 'click', target: { selector, text: 'Save' }, start: seq * 100, duration, inputDelay: 1, processing: duration - 20, presentation: 19 });
+  async function connectPage(id: string, url: string) {
+    const app = connect('/client');
+    await app.opened;
+    app.send({ t: 'hello', protocol: 1, session: page(id, url) });
+    await app.next((m) => m.t === 'welcome');
+    return app;
+  }
+
+  it('keeps what an app measured, for every viewer and for the page after it reloads, until it is cleared', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    expect((await ui.next((m) => m.t === 'init')).baselines).toBeUndefined();
+    const before = await connectPage('load-1', 'http://localhost:5173/cart');
+    await deliver(before, ui, [
+      perfEvent(1, 'perf.env', { source: 'sdk', build: 'development' }),
+      perfEvent(2, 'perf.navigation', { id: 7, type: 'navigate', url: 'http://localhost:5173/cart', start: 0 }),
+      perfEvent(3, 'perf.metric', { name: 'INP', value: 968, rating: 'poor', id: 'a', navigation: 7 }),
+      press(4, 640),
+      press(5, 968),
+      press(6, 48, 'button#other'),
+    ]);
+
+    ui.send({ t: 'baseline', id: 'b1', sessionId: 'load-1' });
+    const told = await ui.next((m) => m.t === 'baseline');
+    expect(told.app).toBe('Shop http://localhost:5173');
+    expect(told.baseline).toMatchObject({
+      session: 'load-1',
+      seq: 6,
+      url: 'http://localhost:5173/cart',
+      build: 'development',
+      metrics: { INP: 968 },
+      interactions: [
+        { key: 'pointer button#save', duration: 968 },
+        { key: 'pointer button#other', duration: 48 },
+      ],
+      // What there was to fix then, to say what is gone once it was fixed.
+      insights: ['inp-processing:button#save'],
+    });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'b1')).toMatchObject({ ok: true, result: { metrics: { INP: 968 } } });
+
+    // Clearing the lists to measure again keeps it, and so does the reload that starts a new session.
+    ui.send({ t: 'clear', sessionId: 'load-1', scope: 'perf' });
+    await ui.next((m) => m.t === 'cleared');
+    await connectPage('load-2', 'http://localhost:5173/');
+    const late = viewer();
+    await late.opened;
+    expect(Object.keys((await late.next((m) => m.t === 'init')).baselines)).toEqual(['Shop http://localhost:5173']);
+
+    late.send({ t: 'baseline', id: 'b2', sessionId: 'load-2', clear: true });
+    expect(await ui.next((m) => m.t === 'baseline' && m.baseline === null)).toEqual({ t: 'baseline', app: 'Shop http://localhost:5173', baseline: null });
+    expect(await late.next((m) => m.t === 'result' && m.id === 'b2')).toEqual({ t: 'result', id: 'b2', ok: true });
+  });
+
+  it('is not taken of nothing, nor for a session that is gone', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectPage('load-1', 'http://localhost:5173/');
+    ui.send({ t: 'baseline', id: 'b1', sessionId: 'load-1' });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'b1')).toMatchObject({ ok: false, error: 'Nothing is measured yet to take a baseline of' });
+    ui.send({ t: 'baseline', id: 'b2', sessionId: 'nope' });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'b2')).toMatchObject({ ok: false, error: 'This session is gone' });
+    expect(ui.messages.some((m) => m.t === 'baseline')).toBe(false);
+  });
+});

@@ -735,6 +735,12 @@ html.lightbox-open {
   text-align: center;
 }
 
+/* Numbers you can check: the cards follow the section's head, not a showcase. */
+
+.feature-grid.numbers-grid {
+  margin-top: 0;
+}
+
 /* How it works */
 
 .flow {

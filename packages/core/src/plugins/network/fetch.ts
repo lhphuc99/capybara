@@ -45,6 +45,7 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
       headers: settings.redact(request.headers),
       body: request.body,
     });
+    settings.timing?.track(id, request.url, start);
 
     let promise: Promise<Response>;
     try {

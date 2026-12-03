@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Performance, PerformanceTop } from './Performance';
 import { mutate } from 'swr';
 import { useAuth } from './state/auth';
 import { LiveState } from './state/LiveState';
@@ -313,6 +314,7 @@ export function App() {
 
   return (
     <main className="page">
+      <PerformanceTop />
       <header>
         <h1>Capybara example</h1>
         <p>
@@ -335,6 +337,7 @@ export function App() {
           </div>
         </section>
       ))}
+      <Performance />
       <LiveState />
       <p className="status" role="status">
         {status}

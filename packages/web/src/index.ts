@@ -1,5 +1,6 @@
 import { initClient, type CapybaraClient, type CommonInitOptions, type StorageAdapter } from '@capybara-devtools/core';
 import { windowErrorsPlugin } from './errors.js';
+import { webPerformance } from './performance.js';
 import { cookieStorage, webStorage } from './storage.js';
 
 export const SDK_VERSION = '0.8.0';
@@ -40,7 +41,8 @@ function isProductionBuild(): boolean {
 export function init(options: InitOptions = {}): CapybaraClient | undefined {
   // The window check makes this a no-op during server rendering, so the same entry works in Next.js.
   if (typeof window === 'undefined') return undefined;
-  return initClient(options, isProductionBuild(), () => ({
+  const production = isProductionBuild();
+  return initClient(options, production, () => ({
     host: window.location.hostname || 'localhost',
     session: {
       appName: options.appName ?? (document.title || window.location.host || 'Web app'),
@@ -53,6 +55,7 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     consoleNoise: CONSOLE_NOISE,
     networkNoise: [...DEV_SERVER_NOISE, ...metroSockets()],
     storage: options.storage === false ? undefined : [...defaultStorages(), ...(Array.isArray(options.storage) ? options.storage : [])],
+    performance: webPerformance(production, [...DEV_SERVER_NOISE, ...metroSockets()]),
   }));
 }
 
@@ -94,6 +97,7 @@ export {
 export type {
   CapybaraClient,
   NetworkPluginOptions,
+  PerformancePluginOptions,
   Plugin,
   QueryClientLike,
   ReduxStoreEnhancer,

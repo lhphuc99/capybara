@@ -13,3 +13,29 @@ export const STORAGE_PREVIEW_LENGTH = 2_000;
 export const STORAGE_VALUE_LENGTH = 1_000_000;
 /** How long the server waits for an app to answer a command. The UI and `capybara mcp` wait longer, so its answer comes first. */
 export const COMMAND_TIMEOUT_MS = 10_000;
+
+/** Scripts kept per long frame, the longest first. */
+export const PERF_MAX_SCRIPTS = 10;
+/** Components kept per React commit, the slowest first. */
+export const PERF_MAX_COMPONENTS = 10;
+/** Resource entries per `perf.resources` event. */
+export const PERF_MAX_RESOURCES = 100;
+/** URLs in performance entries are cut after this many characters. */
+export const PERF_MAX_URL = 512;
+/** Characters of a mark's or measure's `detail`, serialized. */
+export const PERF_MAX_DETAIL = 1_024;
+/** Script positions per `locate` request. */
+export const PERF_MAX_LOCATE = 50;
+/** Longest `monitor` lease. */
+export const PERF_MAX_MONITOR_MS = 60_000;
+/** One `perf.profile`: about 6 s of samples at 10 ms, the frames and stacks they use, and its size as JSON. */
+export const PERF_MAX_PROFILE_SAMPLES = 600;
+export const PERF_MAX_PROFILE_FRAMES = 1_500;
+export const PERF_MAX_PROFILE_STACKS = 4_000;
+export const PERF_MAX_PROFILE_BYTES = 65_536;
+/** `perf.page`: the images and fonts worth a word, and the likely causes of one layout shift. */
+export const PERF_MAX_PAGE_IMAGES = 10;
+export const PERF_MAX_PAGE_FONTS = 20;
+export const PERF_MAX_SHIFT_CAUSES = 3;
+/** Reasons a back/forward navigation was not restored from the cache. */
+export const PERF_MAX_NOT_RESTORED = 10;

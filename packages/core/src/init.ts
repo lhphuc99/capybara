@@ -2,6 +2,7 @@ import { CLIENT_PATH, DEFAULT_PORT } from '@capybara-devtools/protocol';
 import { createClient, getActiveClient, type CapybaraClient, type ClientOptions, type Plugin } from './client.js';
 import { consolePlugin } from './plugins/console.js';
 import { networkPlugin, type NetworkPluginOptions } from './plugins/network.js';
+import { performancePlugin, type PerformancePlatform, type PerformancePluginOptions } from './plugins/performance/index.js';
 import { statePlugin, type StatePluginOptions } from './plugins/state/index.js';
 import { storagePlugin, type StorageAdapter } from './plugins/storage.js';
 
@@ -22,6 +23,8 @@ export interface CommonInitOptions {
   network?: boolean | NetworkPluginOptions;
   /** Show the app's Redux, Zustand, TanStack Query and SWR stores, and its React Context values. Default true. */
   state?: boolean | StatePluginOptions;
+  /** Measure Web Vitals, slow interactions, long frames, resources and React render times. Default true where the platform can. */
+  performance?: boolean | PerformancePluginOptions;
   plugins?: Plugin[];
 }
 
@@ -38,6 +41,8 @@ export interface PlatformSetup {
   networkNoise: RegExp[];
   /** Without adapters, the Storage tab is off. */
   storage?: StorageAdapter[];
+  /** What the platform measures performance with; without it there is no performance plugin. */
+  performance?: PerformancePlatform;
 }
 
 /** The part of `init()` the SDKs share: whether to run, the plugins to turn on, and the connection. */
@@ -57,6 +62,9 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
   }
   if (setup.storage) plugins.push(storagePlugin(setup.storage));
   if (options.state !== false) plugins.push(statePlugin(typeof options.state === 'object' ? options.state : {}));
+  if (options.performance !== false && setup.performance) {
+    plugins.push(performancePlugin(typeof options.performance === 'object' ? options.performance : {}, setup.performance));
+  }
   plugins.push(...(options.plugins ?? []));
 
   const host = options.host ?? setup.host;

@@ -6,7 +6,7 @@
     <title>Capybara · Debug React Native, Flutter and web apps from one place</title>
     <meta
       name="description"
-      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod and Bloc, streamed live to a local UI. Free and open source for macOS, Windows and Linux."
+      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage, state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod and Bloc, and what makes a web page slow, streamed live to a local UI. Free and open source for macOS, Windows and Linux."
     />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="./src/assets/logo.svg" />
@@ -16,7 +16,7 @@
     <meta property="og:title" content="Capybara" />
     <meta
       property="og:description"
-      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and app state, streamed live to a local UI."
+      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage, app state and web performance, streamed live to a local UI."
     />
     <meta property="og:image" content="https://capybara.lhphuc.com/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -51,9 +51,9 @@
             <p class="eyebrow">Free and open source · macOS, Windows, Linux</p>
             <h1>Debug React Native, Flutter and web apps from one place</h1>
             <p class="lead">
-              Logs, network (including WebSockets), storage, and state from Redux, Zustand, TanStack Query, SWR, React Context,
-              Riverpod and Bloc, streamed live from your app to a local UI. React Native 0.85 and later needs no SDK for logs, network
-              and storage, and Flutter none for logs and network.
+              Logs, network (including WebSockets), storage, state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod
+              and Bloc, and what makes a web page slow and what to fix, streamed live from your app to a local UI. React Native 0.85 and later needs
+              no SDK for logs, network and storage, and Flutter none for logs and network.
             </p>
             <div class="actions">
               <a class="button primary" id="hero-download" href="#download">Download</a>
@@ -114,6 +114,95 @@
                     height="620"
                     loading="lazy"
                     alt="A failed request explained: blocked by CORS because the response has no Access-Control-Allow-Origin header."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>Find what makes a page slow, and what to fix</h3>
+                <p>
+                  LCP, INP, CLS, FCP and TTFB for each page load and route, each with what caused it: the image that painted last
+                  and whether it waited on the server, the click behind INP, the element that moved. Below them, what to fix,
+                  the most at stake first, each with why, what to do and the line of your code: an LCP image found late or
+                  lazy-loaded, a handler that keeps a click busy, an image with no size that moves the page, images larger than
+                  they are shown. The Web Vitals are measured by Google's <code>web-vitals</code> library, the way Chrome
+                  measures them, and rated against Google's thresholds; interactions, frames and resources are the browser's
+                  own timings, and render times React's. A page on a phone, or inside a mobile app's WebView, is measured the
+                  same way, on the phone itself.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-dark.webp 1x, ./src/assets/screenshots/performance-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-light.webp"
+                    srcset="./src/assets/screenshots/performance-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="The Performance tab: a page's Web Vitals with what caused each, and what to fix first: a click that spends 360 ms in JavaScript, with why, what to do and the line of code."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>See why a click was slow</h3>
+                <p>
+                  Each click, tap or key press split into input delay, processing and paint: the handler that ran and the line
+                  where you wired it, one click from your editor, the React components that rendered and for how long, and
+                  with <a href="https://github.com/lhphuc99/capybara#which-functions-ran">one header on your dev server</a>,
+                  the functions that took the time and the call tree. Set a baseline, change the code, do the same again, and
+                  see how much faster it got. Numbers from a development build say so; you can also
+                  <a href="https://github.com/lhphuc99/capybara#why-a-page-is-slow-web">measure a production build</a>.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-interaction-dark.webp 1x, ./src/assets/screenshots/performance-interaction-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-interaction-light.webp"
+                    srcset="./src/assets/screenshots/performance-interaction-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="A slow click explained: 420 ms to the next paint, 236 ms of it React rendering, and the functions that took the time, ProductRow first."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>Follow the page load, step by step</h3>
+                <p>
+                  The page load and what ran after it on one time axis: the document, each kind of resource, long frames,
+                  interactions, layout shifts and React renders, with the first paint, the LCP and route changes marked. Drag
+                  across it to zoom in, and click a box for what it was.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-timeline-dark.webp 1x, ./src/assets/screenshots/performance-timeline-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-timeline-light.webp"
+                    srcset="./src/assets/screenshots/performance-timeline-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="The timeline of a page load: the document, fonts, images, requests, long frames, a layout shift, an interaction and React renders, with TTFB, FCP, LCP and load marked."
                   />
                 </picture>
               </figure>
@@ -262,7 +351,7 @@
               <h3>Ask your AI assistant</h3>
               <p>
                 Capybara's MCP server lets Claude Code, Cursor and other MCP clients add Capybara to your app, then read and filter
-                its logs, requests, storage and state, with credentials hidden.
+                its logs, requests, storage, state and performance, with credentials hidden.
               </p>
             </article>
           </div>
@@ -381,7 +470,7 @@ if (import.meta.env.DEV) init({ appName: 'My web app' });</code></pre>
                       <button type="button" class="copy-button" data-copy>Copy</button>
                     </div>
                   </li>
-                  <li>Then ask it about your app: its logs, failed requests, storage and state.</li>
+                  <li>Then ask it about your app: its logs, failed requests, storage and state, or why a page is slow.</li>
                 </ol>
               </div>
             </article>
@@ -416,6 +505,47 @@ if (import.meta.env.DEV) init({ appName: 'My web app' });</code></pre>
             </li>
           </ol>
           <p class="note centered">Everything runs on your computer: no account, no cloud service, no telemetry.</p>
+        </div>
+      </section>
+
+      <section id="numbers" class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <h2>Numbers you can check</h2>
+            <p class="section-lead">
+              The Performance tab's timings come from your browser, Google's Web Vitals library and React, measured in your page.
+              Capybara adds what caused each one and where it is in your code.
+            </p>
+          </div>
+          <div class="feature-grid numbers-grid">
+            <article class="feature">
+              <h3>Measured by the browser</h3>
+              <p>
+                LCP, INP, CLS, FCP and TTFB come from Google's <code>web-vitals</code> library, which measures them the way Chrome does
+                for Google's own reports. Interactions, long frames, layout shifts and resources are the browser's own entries, as their
+                published specifications define them; render times are React's.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Checked against known work</h3>
+              <p>
+                In the example app, a handler that spins for 300 ms shows as 283 to 312 ms from samples, a timer that spins for 120 ms
+                as a 120 ms script, and an image the server holds back for 2.6 s as a 2.60 to 2.61 s load. Before this release, these
+                flows ran on Chrome and Safari, and each suggestion was checked on a real app.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Open about its own cost</h3>
+              <p>
+                Sampling call stacks adds under 2% to a long click and nothing measurable to a quick one; reading the page takes 0.1 to
+                1.5 ms at a time. A number worked out from samples says it is an estimate.
+              </p>
+            </article>
+          </div>
+          <p class="note centered">
+            Each number's source, how it was checked, and the code that collects it:
+            <a href="https://github.com/lhphuc99/capybara#where-the-numbers-come-from">where the numbers come from</a>.
+          </p>
         </div>
       </section>
 

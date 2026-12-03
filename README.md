@@ -2,7 +2,7 @@
 
 # Capybara
 
-Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state (Redux, Zustand, XState, MobX, TanStack Query, SWR, React Context), streamed live to a local UI.
+Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state (Redux, Zustand, XState, MobX, TanStack Query, SWR, React Context), and what makes a web page slow and what to fix, streamed live to a local UI.
 
 **[Website](https://capybara.lhphuc.com)** · [Download](https://capybara.lhphuc.com/#download)
 
@@ -151,6 +151,25 @@ On older versions, call it at the top of a client component rendered from the ro
 - Cookie writes refresh the Storage tab automatically where the Cookie Store API exists (such as Chrome); elsewhere use Refresh.
 - `react-native-mmkv` on the web keeps values as text in localStorage under `<id>\<key>`, so they appear in **Local Storage** with their exact values. Edits made there are read by MMKV, but listeners from `addOnValueChangedListener` (and hooks built on them) are not notified. Instances that fall back to memory because localStorage is blocked are not visible.
 
+#### A page on a phone, or inside an app's WebView
+
+A page in a phone's browser, or in the WebView of a mobile app, is a web page like any other: with `init()` in it, Capybara records its logs, requests, state and [performance](#why-a-page-is-slow-web), measured on the phone itself, which is slower than your computer. The SDK looks for Capybara at the host the page was loaded from, so open the page from this computer's dev server and there is nothing to configure:
+
+| Where the page runs | Open it at |
+|---|---|
+| Android emulator | `http://10.0.2.2:5173` |
+| iOS simulator | `http://localhost:5173` |
+| Android phone on USB | `http://localhost:5173`, after `adb reverse tcp:5173 tcp:5173` for the dev server (Capybara forwards its own port itself) |
+| Any phone on the same Wi-Fi | `http://<this computer's address>:5173` |
+
+- The dev server has to listen where the device looks for it. Vite listens on `localhost` alone, which on some computers is IPv6 only, while an emulator's `10.0.2.2` is this computer's `127.0.0.1`: start it with `vite --host 127.0.0.1` for emulators, and with `vite --host` (`next dev -H 0.0.0.0`) for phones on Wi-Fi.
+- A page that is not served from this computer (bundled into the app, or on a staging server) needs `init({ host: "<this computer's address>" })`, and `allowProduction: true` when it is a production build. A page served over `https` is held to the browser's mixed-content rule, which blocks a plain connection to another computer: serve it over `http` while you measure, or reach Capybara at `localhost`.
+- The app has to let its WebView use plain `http` to that address: `android:usesCleartextTraffic="true"` or a network security config on Android, an App Transport Security exception such as `NSAllowsLocalNetworking` on iOS. Development builds usually have it.
+- Android's WebView and Chrome report everything, long frames from version 123. On iOS every browser and every WebView runs Safari's engine: no layout shifts and no long frames.
+- Source files and **Open in editor** work as they do for a page on this computer, also when an emulator loaded the page from `10.0.2.2`.
+- The app menu says where such a page runs: *Android WebView 155*, *Chrome 113 on Android*, *Safari 27 on iPhone*.
+- A page without the SDK, such as someone else's site shown in a WebView, is not recorded.
+
 ### State (Redux, Zustand, TanStack Query, SWR, React Context)
 
 With the web or React Native SDK, the **State** tab shows the app's stores, grouped by library. Redux, Zustand, XState, MobX and React Context have a timeline of changes with their diffs, and the current state as a tree; Redux stores, zustand's `devtools()` stores and MobX stores also name the action behind each change, and XState actors the event behind each transition. TanStack Query and SWR list their entries by status with each one's data, and buttons to refetch, invalidate, reset, cancel or remove a query, or to revalidate, clear or reset an SWR key. Apart from those buttons the tab only reads: no dispatching, editing or time travel yet. Update the CLI or the desktop app together with the SDK; an older one keeps state events in the same history as logs, which can push logs out.
@@ -247,6 +266,85 @@ Capybara never sends the app's `Authorization` header or cookies. It does not se
 
 React Native has no CORS. With the SDK, failed XHR and axios requests (and `fetch` in bare React Native, which runs on XHR) show the error text from the native networking layer instead of "Network request failed".
 
+### Why a page is slow (web)
+
+With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, and [`get_performance`](#ai-assistants-mcp) tells an AI assistant the same. Its timings come from the browser, Google's Web Vitals library and React, measured in your page ([where the numbers come from](#where-the-numbers-come-from)):
+
+- **Web Vitals** (LCP, INP, CLS, FCP, TTFB) of each page load, and of each route of a single-page app where Chrome reports soft navigations, rated against Google's thresholds, each with what caused it. Click one for its parts: for LCP, the wait for the first byte, how late the image started loading, how long it took to arrive (and how much of that was the server) and to paint. The tab shows everything since the page loaded, so a slow click that changes the route stays in view; pick a route to see it alone.
+- **Interactions**: every click, tap or key press of 16 ms or more, split into input delay, processing and presentation. Their details say what took the time, with the handler that ran, the React components that rendered and for how long, and the scripts the browser ran, on one time axis. The app's own scripts point to their line in your source files, read from the dev server's source maps as stack traces are; a package's scripts are named by the package, and React's handling of an event is called that.
+- **Where it is in your code**: with a development build of React, an interaction names your own component, not the UI library's inside it, and the file and line where you gave the control its handler, or where you use it when the handler is the library's (a router's link, a menu's item). The image behind LCP and the elements that shifted say which of your components renders them, and where. **Open in editor** opens that line through the dev server of Vite or Next.js, from the Capybara on the same computer.
+- **Long frames** with their scripts, **layout shifts** with the elements that moved and how far, a **waterfall** of what the page loaded (the dev server's own modules hidden until you ask for them), `performance.mark()` and `measure()`, and **React render times** by commit and by component.
+- **What to fix**: the overview lists what to change, the most at stake first, each with why, what to do, and where: the element (**Highlight in page**), the line of your code, and the entries it was worked out from. It reads what the page measured and, while the page loads, a few facts the page itself has: whether the LCP image is lazy-loaded, asked for first or a CSS background, and how large its file is for where it is shown; what likely moved the page in a layout shift (an image or iframe with no size given, a web font that just arrived, an animation of a property that changes layout); images larger than shown or far down the page and loaded with the first screen; web fonts that hide text while they load; the number of elements when laying them out is slow; the viewport tag on a touch screen; and why going back reloaded the page instead of restoring it. **Check the page again** reads those facts once more after a change.
+- **Which functions ran** in a slow interaction or long frame, from the page's call stacks: [one header](#which-functions-ran) on the dev server turns it on.
+- **Timeline**: the page load and what ran after it on one time axis: the steps of the navigation, the resources by kind, long frames, interactions, layout shifts and React commits, with the first paint, the LCP and each route change marked. Drag to zoom, click a box for its details.
+- While the overview is open, a monitor samples the JS heap (Chrome and Edge), the number of DOM nodes and the frame rate once a second. **Highlight in page** outlines an element in the page for a moment.
+- In the Network tab, a request's **Timing** shows its steps (queueing, DNS, connecting, waiting for the server, download) and the server's own `Server-Timing`.
+
+**Set baseline** keeps what the page measures now. Change the code, do the same again, and each interaction says how much faster or slower it is than before, phase by phase. The Web Vitals say so after a reload, because they count everything since the page loaded: LCP, FCP and TTFB at once, INP once the interaction that was the slowest was done again, CLS once the page has had as long to shift. Until then the card says what has to happen first: *reload to compare*, or which button to press again. Take the baseline on a page you have reloaded once, so that both loads find the dev server's files cached. The baseline stays through **Clear** and reloads until you press the button again or Capybara restarts; an assistant takes one with `set_performance_baseline`, and `get_performance` then tells it what changed.
+
+Numbers from a development build run higher than in production: Vite serves every module on its own, and React's development build does more work. The tab says so. Compare before and after a change rather than against the thresholds, or measure a production build: pass `allowProduction: true` to `init()`, then run `vite build && vite preview` (`next build && next start` in Next.js). A production build has the real numbers but minified names, so Capybara leaves out component and handler names a minifier made, and React gives no render times. Scripts still point to your source files when the build serves source maps (`vite build --sourcemap`). **Clear** empties the lists to measure again; each page load's Web Vitals stay until it reloads. Hot updates don't reload the page, so INP and CLS keep adding up until you do.
+
+- React render times come from React's development build, and only when `init()` runs before react-dom loads, as shown [for the web](#web-react-vite-nextjs-client).
+- Chrome and Edge report everything. Safari and Firefox report no layout shifts or long frames, so CLS stays empty and slow interactions come without the scripts that ran. In Safari, an element that is all a component returns has no line of its own: Capybara names its component and handler, and for the image behind LCP points to where that component is used.
+- A page that loads out of view (a tab opened or reloaded behind another, a window fully covered) has no LCP and no FCP: browsers time no paint for it. The cards say so; reload it where you can see it.
+- An interaction is named by the control that was pressed (the button, not the icon inside it): a selector precise enough to find it again, its text or a field's label, and the React component and handler behind it; never by what is typed into a field. It keeps its name when the press takes it off the page, as with a menu's item or a link that changes the route.
+- An interaction is measured as INP measures it: its slowest event, with the events painted in the same frame. The time a key or mouse button is held down is not part of it.
+- `init({ performance: false })` turns it off. It adds about 17 KB (brotli) to a bundle with the SDK, a third of it the `web-vitals` library.
+- The facts read from the page take a millisecond or two while it loads and when it moves; what to fix is worked out in Capybara, not in the page.
+- React Native and Flutter apps are not measured yet.
+
+#### Which functions ran
+
+Chrome, Edge and Android WebView can sample the page's JavaScript while it runs, when the page is served with the header `Document-Policy: js-profiling`. With it, a slow interaction or long frame lists the functions that took its time by their own time, with the file and line of each of your own (**Open in editor**), a package's functions under its name, and the call tree; the interaction's phases filter it. Add the header to the dev server:
+
+```ts
+// vite.config.ts
+export default defineConfig({
+  server: { headers: { 'Document-Policy': 'js-profiling' } },
+});
+```
+
+```ts
+// next.config.ts
+const nextConfig = {
+  async headers() {
+    return [{ source: '/:path*', headers: [{ key: 'Document-Policy', value: 'js-profiling' }] }];
+  },
+};
+```
+
+Then reload the page. Without the header the details show what to add for the dev server they find; Safari and Firefox do not sample. The page samples every 10 ms while Capybara is connected and the page is in view, and sends the samples of slow moments only (100 ms or more). Measured on Chrome, that adds under 2% to a long click (16 ms to a second of work) and nothing measurable to a quick one, and the header does not slow the page's load; `init({ performance: { profile: false } })` turns sampling off. Times are estimates from samples. In a production build with source maps, functions get the names they have in your code back; one the minifier put into its caller says so and points to the call. Send the header from the dev server only: it lets any script on the page sample it.
+
+#### Where the numbers come from
+
+The Web Vitals, interactions, long frames, layout shifts, resources and render times are measurements that the browser, Google's Web Vitals library and React already make in your page; Capybara adds what caused them and where they are in your code.
+
+| What you see | Measured by | Defined in |
+| --- | --- | --- |
+| LCP, INP, CLS, FCP and TTFB, and whether each is good | Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library (6.2), in your page: the code Google publishes to measure them the way Chrome does for its own reports (the Chrome User Experience Report, PageSpeed Insights, Search Console), rated against Google's thresholds | [Web Vitals](https://web.dev/articles/vitals) |
+| Interactions and their input delay, processing and presentation | The browser's Event Timing | [Event Timing](https://w3c.github.io/event-timing/) |
+| Long frames and the scripts in them | The browser's Long Animation Frames (Chrome, Edge) | [Long Animation Frames](https://w3c.github.io/long-animation-frames/) |
+| Layout shifts | The browser's Layout Instability (Chrome, Edge) | [Layout Instability](https://wicg.github.io/layout-instability/) |
+| Resources, the steps of a page load and of a request | The browser's Resource and Navigation Timing, and the server's own `Server-Timing` | [Resource Timing](https://w3c.github.io/resource-timing/), [Navigation Timing](https://w3c.github.io/navigation-timing/), [Server Timing](https://w3c.github.io/server-timing/) |
+| Marks and measures | The browser's User Timing | [User Timing](https://w3c.github.io/user-timing/) |
+| Which functions ran | The browser's sampling profiler, every 10 ms | [JS Self-Profiling](https://wicg.github.io/js-self-profiling/) |
+| React render times | React's development build, the times it records for its profiler | [`<Profiler>`](https://react.dev/reference/react/Profiler) |
+
+The few numbers Capybara works out itself say how. A function's time is counted from the samples, so it is an estimate. **What to fix** is worked out from the measurements above by fixed rules: each suggestion links to the entries it was worked out from, and says when a number is an estimate (bytes from a file's size and the share of its pixels no screen shows). On a development build, rules whose numbers would describe the dev server rather than your app are left out. The monitor counts the page's elements and frames once a second. The code that collects each entry is [`observe.ts`](packages/core/src/plugins/performance/observe.ts), and the rules are [`perf-insights.ts`](packages/protocol/src/perf-insights.ts).
+
+**Checked against work of known length.** The web example has controls whose cost is known. Before this release they ran on Chrome 158, in a development and in a production build: ten clicks of each kind (the browser's own input events, the button held 70 ms as a person holds it), five timers and three page loads, read back through `capybara mcp`:
+
+| The example does | Capybara shows |
+| --- | --- |
+| A click handler that spins for 300 ms | `busy`, 283 to 312 ms, from samples every 10 ms |
+| A timer that spins for 120 ms | A long frame whose timer ran 120 ms, every time; `busy`, 110 to 125 ms from samples |
+| The same click with "Fast version": 20 ms in the handler | Processing 20 to 24 ms, 24 ms in all (the browser gives an interaction's length to the nearest 8 ms) |
+| An image its server holds back for 2.6 s | A load time of 2.60 to 2.61 s |
+
+These flows, with the rest of the tab, also ran with mouse and keyboard input on Next.js (development and production builds) and on Safari 27. The example's page with nothing slow switched on gets no suggestion, in a development and a production build, and each of its eleven `?perf=` switches brings the suggestion it was made for. On a real app, each suggestion was checked against its code, and the one that was wrong (images made for 2x screens, measured on a 1x screen) was fixed. The web example (`npm run example:web`) lets you check the same on your computer.
+
+**What measuring costs the page**, measured on Chrome 158 on an M3 Pro Mac: sampling call stacks adds under 2% to a long click (the same page with and without the header, 30 clicks each: medians 984 and 968 ms) and nothing measurable to a quick one (24 and 24 ms); reading the page's facts takes 0.1 to 1.5 ms at a time, while it loads and when something on it moves; the performance part of the SDK adds about 17 KB (brotli) to a bundle, a third of it the `web-vitals` library.
+
 ### Optional React Native SDK (storage editing)
 
 As on [the web](#web-react-vite-nextjs-client), call `init()` in a file of its own and import it on the first line of the app's entry file:
@@ -314,7 +412,7 @@ Packages land in `apps/desktop/release/`, named like `Capybara-0.1.0-win-x64.exe
 
 ## AI assistants (MCP)
 
-`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage and state. When you ask it to, the assistant can also change the app's storage, refetch or reset its queries, and clear what Capybara recorded. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
+`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and the performance of web pages. When you ask it to, the assistant can also change the app's storage, refetch or reset its queries, clear what Capybara recorded, and keep a performance baseline to check its fix against. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
 
 ```bash
 claude mcp add capybara -- npx capybara-devtools mcp    # Claude Code
@@ -349,9 +447,11 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_state` | The app's state stores with their ids and latest change, or one store's current state, whole or at a `path` such as `cart.items[0]` |
 | `get_state_actions` | Changes to the stores, newest last: the action and the paths it changed, with skipped and missed changes marked; one change in full by `seq`. Works after the app disconnects |
 | `get_queries` | TanStack Query and SWR entries, filtered by status (`error`, `pending`, `success`, `fetching`, `stale`) or key; one entry's data by `key` |
+| `get_performance` | Why a web page is slow: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, React render times and marks; with a baseline, how each changed since and what is fixed. `section` picks one list and `search` filters it |
+| `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
 | `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on |
 | `act_on_query` | Refetch, invalidate, reset, cancel or remove a TanStack Query query, or revalidate, clear or reset an SWR key, as the State tab's buttons do |
-| `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its state changes), or remove a disconnected app from the list |
+| `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its state changes or its performance entries), or remove a disconnected app from the list |
 
 - The tools that change things are marked as such, so clients that confirm such tools ask you first, and the server tells the assistant to use them only when you ask. `capybara mcp --read-only` leaves them out. The others only read; `diagnose_request` sends the request's preflight and, for GET and HEAD, the request itself again from this computer, without the app's credentials.
 - What the tools return goes to the AI model. Values that look like credentials are replaced with `[hidden]`: Authorization and cookie headers, JSON keys and query parameters such as `token`, `password`, `jwt` or `privateKey`, and storage keys such as `authToken`. In state, so are values at a path through such a key, the rest of an action whose type names one (`auth/setToken`), and the data of a query or SWR key named like one. JWTs, `Bearer …` values and Stripe, GitHub, Slack and AWS keys are hidden in the keys and errors of queries and SWR entries. Empty values (`null`, `undefined`, `false`, `''`) are shown as they are, so a signed-out app reads differently from a signed-in one. A credential under an ordinary name still reaches the model, as in storage. Pass `--show-secrets` to turn that off.
@@ -366,7 +466,7 @@ npm run example:nextjs  # Next.js App Router with a route handler, http://localh
 npm run example:expo    # Expo Go; no Capybara SDK unless EXPO_PUBLIC_CAPYBARA_SDK=1
 ```
 
-Each example has a store of each state library and a React Context, with buttons that change them. The Flutter example app is in [`dart/example`](dart/README.md), with a mock API (`node dart/example/tool/mock_server.mjs`) and a script that presses its buttons through the Dart VM service. The Expo example loads no Capybara SDK by default, so it shows what Capybara reads through Metro, AsyncStorage included. Start it with `EXPO_PUBLIC_CAPYBARA_SDK=1 npm run example:expo` to load the SDK, for the State tab and storage that updates as the app writes it.
+Each example has a store of each state library and a React Context, with buttons that change them. The web and Next.js examples also have a Performance section, with one kind of slowness per control: a slow click, a filter that renders 3,000 rows again on each key, a banner that shifts the layout, a slow timer, marks and measures, and with `?perf=lcp` a large image that arrives late; "Fast version" does the same work the cheap way, to compare before and after. In the web example, more `?perf=` switches each make one thing the Performance tab says to fix, e.g. `?perf=lazy,unsized` (the page lists them). `VITE_CAPYBARA=1` (`NEXT_PUBLIC_CAPYBARA=1` in Next.js) keeps the SDK in a production build to measure it. The Flutter example app is in [`dart/example`](dart/README.md), with a mock API (`node dart/example/tool/mock_server.mjs`) and a script that presses its buttons through the Dart VM service. The Expo example loads no Capybara SDK by default, so it shows what Capybara reads through Metro, AsyncStorage included. Start it with `EXPO_PUBLIC_CAPYBARA_SDK=1 npm run example:expo` to load the SDK, for the State tab and storage that updates as the app writes it.
 
 ## Packages
 

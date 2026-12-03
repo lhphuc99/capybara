@@ -4,13 +4,27 @@ import {
   type CapybaraEvent,
   type LogEntry,
   type NetworkEntry,
+  type PerfSlice,
   type SessionLimits,
   type StateRecord,
   type StateStoreInfo,
 } from '@capybara-devtools/protocol';
 
 /** The server keeps a bounded history already; the UI's own limits would hide part of it. */
-const EVERYTHING: SessionLimits = { logs: Infinity, requests: Infinity, socketMessages: Infinity, records: Infinity };
+const EVERYTHING: SessionLimits = {
+  logs: Infinity,
+  requests: Infinity,
+  socketMessages: Infinity,
+  records: Infinity,
+  navigations: Infinity,
+  interactions: Infinity,
+  shifts: Infinity,
+  frames: Infinity,
+  resources: Infinity,
+  timings: Infinity,
+  commits: Infinity,
+  samples: Infinity,
+};
 
 /** Rebuilds logs, requests and sockets from a session's events, with the UI's reducer. */
 export function readEvents(events: CapybaraEvent[]): { logs: LogEntry[]; requests: NetworkEntry[] } {
@@ -42,4 +56,9 @@ export function readStateEvents(events: CapybaraEvent[]): StateHistory {
     stores: new Map(views.map((view) => [view.info.id, { info: view.info, changes: view.records.length, last: view.records.at(-1) }])),
     changes: views.flatMap((view) => view.records).sort((a, b) => a.seq - b.seq),
   };
+}
+
+/** Rebuilds the performance entries from a session's events, with the UI's reducer. */
+export function readPerf(events: CapybaraEvent[]): PerfSlice {
+  return applySessionEvents(emptySessionModel(), events, EVERYTHING).perf;
 }

@@ -1,9 +1,11 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import type { CapybaraEvent } from '@capybara-devtools/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createServer } from '../src/server.js';
+import { mapScriptPositions } from '../src/source-maps.js';
 import { localWebOrigin, needsSymbolication, symbolicateEvents } from '../src/symbolicate.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -179,9 +181,62 @@ function segment(...fields: number[]): string {
     .join('');
 }
 
+/** Segments of one generated line from absolute fields, `[column, source, line, column, name?]`: a map keeps deltas. */
+function mappingLine(segments: number[][]): string {
+  const last = [0, 0, 0, 0, 0];
+  return segments
+    .map((fields) =>
+      segment(
+        ...fields.map((value, index) => {
+          const delta = value - last[index]!;
+          last[index] = value;
+          return delta;
+        }),
+      ),
+    )
+    .join(',');
+}
+
+/** The source of a production bundle, which its map carries; the map has no names but a wrong one. */
+const SHOP_SOURCE = [
+  'function busy(ms) {',
+  '  while (ms-- > 0) {}',
+  '}',
+  'function slowFormat(price) {',
+  '  return price.toFixed(2);',
+  '}',
+  'export function ProductRow({ price }) {',
+  '  return <li>{slowFormat(price)}</li>;',
+  '}',
+  'const onSave = useCallback(() => busy(500), []);',
+].join('\n');
+const SHOP_BUNDLE = 'function a(n){for(;n-- >0;);}function b(n){return n.toFixed(2)}function c({price:n}){return x("li",{children:(()=>n.toFixed(2))()})}const d=y(()=>a(500),[]);';
+/** Where things start in the bundle (0-based), and where in the source they come from (0-based line, column). */
+const SHOP = {
+  busy: { at: SHOP_BUNDLE.indexOf('a('), line: 0, column: 9 },
+  slowFormat: { at: SHOP_BUNDLE.indexOf('b('), line: 3, column: 9 },
+  inlined: { at: SHOP_BUNDLE.indexOf('(()=>n'), line: 7, column: '  return <li>{'.length },
+  onSave: { at: SHOP_BUNDLE.indexOf('()=>a'), line: 9, column: 'const onSave = useCallback('.length },
+};
+
+const REPO = fileURLToPath(new URL('../../../', import.meta.url));
+
 /** A dev server with a Vite-style module (inline map) and a Next.js-style chunk (sectioned map in a file). */
-async function fakeDevServer() {
+async function fakeDevServer(host = '127.0.0.1') {
   const requested: string[] = [];
+  const shopMap = {
+    version: 3,
+    sources: ['../src/Shop.tsx'],
+    sourcesContent: [SHOP_SOURCE],
+    names: ['useCallback'],
+    mappings: mappingLine([
+      [SHOP.busy.at, 0, SHOP.busy.line, SHOP.busy.column],
+      [SHOP.slowFormat.at, 0, SHOP.slowFormat.line, SHOP.slowFormat.column],
+      [SHOP.inlined.at, 0, SHOP.inlined.line, SHOP.inlined.column],
+      // A name a map gives the arrow function, though the source has none there.
+      [SHOP.onSave.at, 0, SHOP.onSave.line, SHOP.onSave.column, 0],
+    ]),
+  };
   const appMap = { version: 3, sources: ['App.tsx'], names: [], mappings: `;;${segment(4, 0, 48, 42)}` };
   const pageMap = {
     version: 3,
@@ -192,6 +247,10 @@ async function fakeDevServer() {
     '/_next/static/chunks/page.js': 'var x;\nfunction handle() {}\n//# sourceMappingURL=page.js.map',
     '/_next/static/chunks/page.js.map': JSON.stringify(pageMap),
     '/src/elsewhere.js': 'x();\n//# sourceMappingURL=http://cdn.example.test/elsewhere.js.map',
+    '/assets/index-3f9a.js': `${SHOP_BUNDLE}\n//# sourceMappingURL=index-3f9a.js.map`,
+    // Capybara's SDK as an example app of the repo gets it: linked in, served by Vite from where it is.
+    [`/@fs${REPO}packages/core/dist/renders.js`]: `function walk() {}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify({ version: 3, sources: ['../src/renders.ts'], names: [], mappings: segment(0, 0, 4, 2) })).toString('base64')}`,
+    '/assets/index-3f9a.js.map': JSON.stringify(shopMap),
   };
   const server = http.createServer((req, res) => {
     requested.push(req.url ?? '');
@@ -199,9 +258,12 @@ async function fakeDevServer() {
     if (file === undefined) return void res.writeHead(404).end();
     res.writeHead(200, { 'content-type': req.url?.endsWith('.map') ? 'application/json' : 'text/javascript' }).end(file);
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, host, resolve);
+  });
   cleanups.push(() => new Promise((resolve) => server.close(resolve)));
-  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requested };
+  return { origin: `http://${host.includes(':') ? `[${host}]` : host}:${(server.address() as AddressInfo).port}`, requested };
 }
 
 describe('web stacks through the source maps of the dev server', () => {
@@ -284,5 +346,123 @@ describe('server: stacks of React Native errors', () => {
     expect(viewer.messages.filter((m) => m.t === 'events' || m.t === 'cleared').map((m) => m.t)).toEqual(['events', 'cleared']);
     viewer.ws.send(JSON.stringify({ t: 'history', sessionId: 'app-1' }));
     await vi.waitFor(() => expect(viewer.messages.find((m) => m.t === 'history')?.events).toEqual([]));
+  });
+});
+
+describe('script positions of long frames', () => {
+  // `export function run` starts on the third line of the fake Vite module, which its map points at App.tsx:49:43.
+  const RUN = 'const a = 1;\nconst b = 2;\n'.length + 4;
+
+  it('maps UTF-16 offsets and lines of the dev server\'s scripts to their sources, and nothing else', async () => {
+    const dev = await fakeDevServer();
+    const signal = AbortSignal.timeout(5_000);
+    const mapped = await mapScriptPositions(
+      [
+        { url: `${dev.origin}/src/App.tsx`, offset: RUN },
+        { url: `${dev.origin}/_next/static/chunks/page.js`, line: 2, column: 11 },
+        { url: 'http://cdn.example.test/lib.js', offset: 10 },
+        { url: `${dev.origin}/src/App.tsx`, offset: -1 },
+        { url: `${dev.origin}/admin/delete`, offset: 0 },
+      ],
+      dev.origin,
+      signal,
+    );
+    expect(mapped).toEqual([
+      { file: 'src/App.tsx', line: 49, column: 43 },
+      { file: '/Users/dev/shop/app/page.tsx', line: 31, column: 71, name: 'onClick' },
+      null,
+      null,
+      null,
+    ]);
+    // The module and the chunk once each, though App.tsx was asked for twice.
+    expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
+  });
+
+  it('names the functions of a production bundle from the source its map carries, and tells one put into its caller', async () => {
+    const dev = await fakeDevServer();
+    // A profile gives where a function starts, 1-based: `busy` is asked for at its parameters, as V8 gives it.
+    const at = (index: number) => ({ url: `${dev.origin}/assets/index-3f9a.js`, line: 1, column: index + 1 });
+    const mapped = await mapScriptPositions(
+      [at(SHOP.busy.at + 1), at(SHOP.slowFormat.at), at(SHOP.inlined.at), at(SHOP.onSave.at)],
+      dev.origin,
+      AbortSignal.timeout(5_000),
+    );
+    expect(mapped).toEqual([
+      { file: 'src/Shop.tsx', line: 1, column: 10, name: 'busy' },
+      { file: 'src/Shop.tsx', line: 4, column: 10, name: 'slowFormat' },
+      { file: 'src/Shop.tsx', line: 8, column: SHOP.inlined.column + 1, name: 'slowFormat', inlined: true },
+      { file: 'src/Shop.tsx', line: 10, column: SHOP.onSave.column + 1 },
+    ]);
+  });
+
+  it('gives a file Vite serves from outside the project its own path, and knows Capybara’s own SDK by it', async () => {
+    const dev = await fakeDevServer();
+    const [mapped] = await mapScriptPositions([{ url: `${dev.origin}/@fs${REPO}packages/core/dist/renders.js`, line: 1, column: 1 }], dev.origin, AbortSignal.timeout(5_000));
+    expect(mapped).toEqual({ file: `${REPO}packages/core/src/renders.ts`, line: 5, column: 3, package: '@capybara-devtools/core' });
+  });
+
+  it('maps the scripts of a page in an Android emulator, which loads them from 10.0.2.2', async () => {
+    const dev = await fakeDevServer();
+    // The page's origin as the WebView or Chrome in the emulator has it; this computer reaches the same server on its loopback.
+    const origin = `http://10.0.2.2:${new URL(dev.origin).port}`;
+    const mapped = await mapScriptPositions(
+      [
+        { url: `${origin}/src/App.tsx`, offset: RUN },
+        { url: `${origin}/_next/static/chunks/page.js`, line: 2, column: 11 },
+      ],
+      origin,
+      AbortSignal.timeout(5_000),
+    );
+    expect(mapped).toEqual([
+      { file: 'src/App.tsx', line: 49, column: 43 },
+      { file: '/Users/dev/shop/app/page.tsx', line: 31, column: 71, name: 'onClick' },
+    ]);
+    expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
+  });
+
+  it('maps the scripts of a page opened by an IPv6 address', async ({ skip }) => {
+    // A computer without IPv6 has no ::1 to listen on.
+    const dev = await fakeDevServer('::1').catch(() => undefined);
+    if (!dev) return skip();
+    expect(dev.origin).toMatch(/^http:\/\/\[::1\]:\d+$/);
+    const mapped = await mapScriptPositions([{ url: `${dev.origin}/src/App.tsx`, offset: RUN }], dev.origin, AbortSignal.timeout(5_000));
+    // The resolver of source maps does not read such a host: the file came out as `http://[/App.tsx`.
+    expect(mapped).toEqual([{ file: 'src/App.tsx', line: 49, column: 43 }]);
+    const event = logOf(1, 'Payment failed', error(`Error: Card declined\n    at run (${dev.origin}/src/App.tsx:3:5)`));
+    await symbolicateEvents([event], { webOrigin: dev.origin });
+    expect((event.payload as { args: Array<{ stack?: string }> }).args[1]!.stack).toBe('Error: Card declined\n    at run (src/App.tsx:49:43)');
+  });
+
+  it('answers a viewer\'s locate for a page on this computer, and refuses other sessions', async () => {
+    const dev = await fakeDevServer();
+    const server = createServer({ port: 0, host: '127.0.0.1', version: 'test' });
+    const { port } = await server.start();
+    cleanups.push(() => server.close());
+    const open = (path: string, headers: Record<string, string> = {}) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
+      cleanups.push(() => ws.terminate());
+      const messages: any[] = [];
+      ws.on('message', (data) => messages.push(JSON.parse(data.toString())));
+      return { ws, messages, opened: new Promise((resolve) => ws.once('open', resolve)) };
+    };
+    const hello = (id: string, url?: string) => ({
+      t: 'hello',
+      protocol: 1,
+      session: { id, appName: 'Shop', platform: url ? 'web' : 'ios', sdk: { name: 'test', version: '0' }, startedAt: 1, ...(url && { url }) },
+    });
+    const page = open('/client');
+    const phone = open('/client');
+    const viewer = open('/viewer', { origin: `http://127.0.0.1:${port}` });
+    await Promise.all([page.opened, phone.opened, viewer.opened]);
+    page.ws.send(JSON.stringify(hello('web-1', `${dev.origin}/`)));
+    phone.ws.send(JSON.stringify(hello('app-1')));
+    await vi.waitFor(() => expect(page.messages.some((m) => m.t === 'welcome') && phone.messages.some((m) => m.t === 'welcome')).toBe(true));
+
+    viewer.ws.send(JSON.stringify({ t: 'locate', id: 'l1', sessionId: 'web-1', positions: [{ url: `${dev.origin}/src/App.tsx`, offset: RUN }] }));
+    viewer.ws.send(JSON.stringify({ t: 'locate', id: 'l2', sessionId: 'app-1', positions: [{ url: `${dev.origin}/src/App.tsx`, offset: RUN }] }));
+    await vi.waitFor(() => expect(viewer.messages.filter((m) => m.t === 'result')).toHaveLength(2), { timeout: 3_000 });
+    const result = (id: string) => viewer.messages.find((m) => m.t === 'result' && m.id === id);
+    expect(result('l1')).toEqual({ t: 'result', id: 'l1', ok: true, result: [{ file: 'src/App.tsx', line: 49, column: 43 }] });
+    expect(result('l2')).toMatchObject({ ok: false, error: expect.stringContaining('served from this computer') });
   });
 });

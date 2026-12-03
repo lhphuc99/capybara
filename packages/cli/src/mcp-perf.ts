@@ -1,0 +1,664 @@
+import {
+  baselineInteraction,
+  baselineMetric,
+  describeScript,
+  lcpElementFacts,
+  looksMinified,
+  overlapping,
+  PERF_MAX_LOCATE,
+  topFunctions,
+  perfInsights,
+  profileFor,
+  resolvedInsights,
+  shiftCauseText,
+  timelineSteps,
+  topComponents,
+  wholePage,
+  type CodePlace,
+  type PerfBaseline,
+  type PerfFrameEntry,
+  type PerfInsight,
+  type PerfInteractionEntry,
+  type PerfMetricEntry,
+  type PerfMetricName,
+  type PerfNavigationView,
+  type PerfResourceEntry,
+  type PerfScript,
+  type PerfSlice,
+  type PerfTarget,
+  type ScriptPosition,
+  type SessionMeta,
+  type SourcePosition,
+  type TimelineResourceGroup,
+  type TimelineStep,
+} from '@capybara-devtools/protocol';
+import type { Redactor } from './mcp-redact.js';
+import { clock, count, duration, newest, searchMatcher, sessionHeader } from './mcp-text.js';
+
+export const PERF_SECTIONS = ['summary', 'insights', 'vitals', 'timeline', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples'] as const;
+export type PerfSection = (typeof PERF_SECTIONS)[number];
+
+export interface PerfTextOptions {
+  section: PerfSection;
+  limit?: number;
+  after?: number;
+  before?: number;
+  search?: string;
+  redact: Redactor;
+  /** Maps script positions to source files; what it cannot map stays a URL. */
+  locate?: (positions: ScriptPosition[]) => Promise<Array<SourcePosition | null>>;
+  /** What the app measured before a change, to say how each measurement changed since. */
+  baseline?: PerfBaseline;
+}
+
+const METRICS: PerfMetricName[] = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB'];
+/** Scripts located per answer: each may cost the server a fetch of the script and its map. */
+const MAX_LOCATED = 20;
+const RATING: Record<string, string> = { good: 'good', 'needs-improvement': 'needs improvement', poor: 'poor' };
+
+type Located = Map<string, SourcePosition>;
+type ScriptPlace = Extract<CodePlace, { url: string }>;
+
+/** What a session measured about its performance, for an AI assistant. */
+export async function performanceText(meta: SessionMeta, slice: PerfSlice, options: PerfTextOptions): Promise<string> {
+  const lines = [...introLines(meta, slice)];
+  if (isEmpty(slice)) {
+    lines.push(emptyText(meta));
+    return lines.join('\n');
+  }
+  const { section, redact } = options;
+  const production = envOf(slice)?.build === 'production';
+  const matcher = searchMatcher(options.search);
+  const page = <T extends { seq: number }>(items: T[], fallback: number) => {
+    const ranged = items.filter((item) => (options.after === undefined || item.seq > options.after) && (options.before === undefined || item.seq < options.before));
+    return newest(ranged, options.limit ?? fallback);
+  };
+
+  switch (section) {
+    case 'summary': {
+      const navigations = slice.navigations.slice(-5);
+      const slowest = [...slice.interactions].sort((a, b) => b.duration - a.duration).slice(0, options.limit ?? 3);
+      const located = await locateAll(
+        slowest.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames),
+        [
+          ...slowest.map((entry) => entry.target),
+          ...navigations.map((navigation) => navigation.metrics.LCP?.attribution),
+        ],
+        options,
+        slowest.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
+      );
+      for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
+      const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: meta.info.url });
+      if (insights.length > 0) {
+        lines.push('', 'What to fix first (section insights says why, how, and where in the code):', ...insights.slice(0, 3).map((insight, index) => `${index + 1}. ${insightHead(insight)}`));
+      }
+      if (options.baseline) lines.push('', ...baselineLines(meta, slice, options.baseline, redact, production));
+      if (slowest.length > 0) {
+        lines.push('', `Slowest interactions (${count(slice.interactions.length, 'interaction')}, ${slice.interactions.filter((entry) => entry.duration >= 200).length} at 200 ms or more):`);
+        for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
+      }
+      lines.push(...overviewLines(slice, redact, production));
+      lines.push('', 'Pass section (insights, vitals, timeline, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
+      break;
+    }
+    case 'insights': {
+      const { insights, skipped } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: meta.info.url });
+      const shown = insights.filter((insight) => !matcher || matcher.test(`${insight.title} ${insight.why} ${insight.target ?? ''}`)).slice(0, options.limit ?? 20);
+      const located = await locateAll(
+        [],
+        shown.map((insight) => ({ source: insight.source })),
+        options,
+      );
+      lines.push(
+        shown.length === 0
+          ? 'Nothing to fix in what was measured so far.'
+          : `${count(insights.length, 'thing')} to fix, the most at stake first. Each is worked out from what this page measured: the time it costs now is the most a fix can win.`,
+      );
+      for (const [index, insight] of shown.entries()) lines.push('', ...insightLines(insight, index, located));
+      if (skipped.length > 0) lines.push('', `Left out on a development build, where they would only describe the dev server: ${skipped.join(', ')}.`);
+      const fixed = resolvedInsights(options.baseline?.insights, insights);
+      if (fixed.length > 0) lines.push('', `Gone since the baseline (fixed once the page was measured again): ${fixed.join(', ')}.`);
+      break;
+    }
+    case 'timeline': {
+      const navigation = slice.navigations.at(-1);
+      if (!navigation) {
+        lines.push('No page load measured yet: the timeline starts with one.');
+        break;
+      }
+      const { steps, omitted } = timelineSteps(slice, navigation, { limit: options.limit ?? 40 });
+      const located = await locateAll(
+        steps.flatMap((step) => (step.kind === 'frame' ? [step.entry] : [])),
+        [],
+        options,
+      );
+      const what = navigation.type === 'soft-navigation' ? 'the route change to' : 'the load of';
+      const shown = steps.map((step) => timelineLine(step, located, redact, production)).filter((line, index) => !matcher || steps[index]!.kind === 'mark' || matcher.test(line));
+      lines.push(
+        `What happened during ${what} ${redact.url(navigation.url)}, in order. Times are page time: 0 is when the page began loading.${omitted > 0 ? ` The ${steps.length} steps that took longest; ${omitted} more left out, pass limit for more.` : ''}`,
+        ...shown,
+      );
+      break;
+    }
+    case 'vitals': {
+      if (slice.navigations.length === 0) lines.push('No Web Vitals yet: they come as the page loads and is used.');
+      const located = await locateAll(
+        [],
+        slice.navigations.map((navigation) => navigation.metrics.LCP?.attribution),
+        options,
+      );
+      for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
+      break;
+    }
+    case 'interactions': {
+      const matched = slice.interactions.filter((entry) => !matcher || matcher.test(`${entry.type} ${targetText(entry.target, production)}`));
+      const { shown, omitted } = page(matched, 20);
+      const frames = shown.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames);
+      const located = await locateAll(
+        frames,
+        shown.map((entry) => entry.target),
+        options,
+        [...shown].sort((a, b) => b.duration - a.duration).flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
+      );
+      lines.push(`${count(matched.length, 'interaction')} at 16 ms or more${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
+      for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
+      break;
+    }
+    case 'frames': {
+      const matched = slice.frames.filter((frame) => !matcher || (frame.type === 'loaf' && frame.scripts.some((script) => matcher.test(`${script.invoker} ${script.url ?? ''} ${script.fn ?? ''}`))));
+      const { shown, omitted } = page(matched, 20);
+      const located = await locateAll(
+        shown,
+        [],
+        options,
+        [...shown].sort((a, b) => b.duration - a.duration).flatMap((frame) => functionPlaces(slice, frame.start, frame.start + frame.duration)),
+      );
+      lines.push(`${count(matched.length, 'long frame')} (50 ms or more)${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
+      for (const frame of shown) {
+        lines.push(...frameLines(frame, located, redact, '', production));
+        const functions = functionsLine(slice, frame.start, frame.start + frame.duration, located, production);
+        if (functions) lines.push(`  ${functions}`);
+      }
+      break;
+    }
+    case 'shifts': {
+      const { shown, omitted } = page(slice.shifts, 50);
+      lines.push(`${count(slice.shifts.length, 'layout shift')}${omitted > 0 ? `; showing the newest ${shown.length}` : ''}. Shifts within 500 ms of input do not count toward CLS.`);
+      const located = await locateAll(
+        [],
+        shown.flatMap((shift) => shift.sources.map((source) => source.target)),
+        options,
+      );
+      for (const shift of shown) {
+        const sources = shift.sources.map((source) => targetText(source.target, production, located)).filter(Boolean).join(', ');
+        const causes = shift.causes?.length ? `  likely cause: ${shift.causes.map(shiftCauseText).join('; ')}` : '';
+        const run = shift.count !== undefined && shift.count > 1 ? ` (${shift.count} frames over ${duration(shift.duration ?? 0)})` : '';
+        lines.push(`seq ${shift.seq}  ${at(shift.start)}  ${shift.value.toFixed(3)}${run}${shift.hadRecentInput ? ' (after input, not counted)' : ''}  ${sources || 'unknown element'}${causes}`);
+      }
+      break;
+    }
+    case 'resources': {
+      const visible = slice.resources.filter((entry) => (matcher ? matcher.test(entry.url) : !entry.dev));
+      const hidden = slice.resources.length - visible.length;
+      const sorted = [...visible].sort((a, b) => b.duration - a.duration).slice(0, options.limit ?? 30);
+      lines.push(
+        `${count(visible.length, 'resource')}${!matcher && hidden > 0 ? ` (${hidden} dev-server modules left out; search for them by URL)` : ''}, slowest first:`,
+        ...sorted.map((entry) => resourceLine(entry, redact)),
+      );
+      break;
+    }
+    case 'timings': {
+      const matched = slice.timings.filter((entry) => !matcher || matcher.test(entry.name));
+      const { shown, omitted } = page(matched, 50);
+      lines.push(`${count(matched.length, 'mark or measure', 'marks and measures')}${omitted > 0 ? `; showing the newest ${shown.length}` : ''}:`);
+      for (const timing of shown) {
+        const detail = timing.detail === undefined ? '' : `  ${JSON.stringify(redact.value(timing.detail))}`;
+        lines.push(`seq ${timing.seq}  ${at(timing.start)}  ${timing.kind}  ${timing.name}${timing.duration === undefined ? '' : `  ${duration(timing.duration)}`}${detail}`);
+      }
+      break;
+    }
+    case 'renders': {
+      const components = topComponents(slice.commits, options.limit ?? 20).filter((component) => !matcher || matcher.test(component.name));
+      const truncated = slice.commits.filter((commit) => commit.truncated).length;
+      lines.push(
+        `${count(slice.commits.length, 'React commit')}; components by their own render time, child components left out${truncated > 0 ? `; ${count(truncated, 'commit')} had a tree too large to walk whole` : ''}:`,
+      );
+      for (const component of components) {
+        lines.push(`${component.name}  ${duration(component.self)} self  ${duration(component.total)} with children  ${count(component.count, 'render')} in ${count(component.commits, 'commit')}${component.mounts ? `, ${count(component.mounts, 'mount')}` : ''}`);
+      }
+      const slowest = [...slice.commits].sort((a, b) => b.duration - a.duration).slice(0, 5);
+      if (slowest.length > 0) lines.push('Slowest commits:', ...slowest.map((commit) => `  ${at(commit.start)}  ${duration(commit.duration)}  ${commit.components.slice(0, 3).map((c) => `${c.name} ${duration(c.self)}`).join(', ')}`));
+      break;
+    }
+    case 'samples': {
+      const names = new Set(slice.samples.flatMap((sample) => Object.keys(sample.values)));
+      if (names.size === 0) lines.push('No samples: they are taken only while someone watches the Performance tab.');
+      for (const name of names) {
+        const values = slice.samples.map((sample) => sample.values[name]).filter((value): value is number => typeof value === 'number');
+        lines.push(`${name}: latest ${formatSample(name, values.at(-1)!)}, lowest ${formatSample(name, Math.min(...values))}, highest ${formatSample(name, Math.max(...values))}, ${count(values.length, 'sample')}`);
+      }
+      break;
+    }
+  }
+  return lines.join('\n');
+}
+
+function envOf(slice: PerfSlice) {
+  return slice.env.sdk ?? slice.env.chrome ?? Object.values(slice.env)[0];
+}
+
+function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
+  const env = envOf(slice);
+  const lines = [`${sessionHeader(meta)}: performance.`];
+  if (env?.build === 'development') {
+    lines.push(
+      'Measured on a development build: load metrics often run several times higher, and interactions somewhat higher, than in a production build. Use them to compare before and after a change, or measure a production build.',
+    );
+  }
+  if (env?.conditions) {
+    const { cpu, network } = env.conditions;
+    lines.push(`Measured while Capybara slowed the page down:${cpu && cpu > 1 ? ` CPU ${cpu}x` : ''}${network ? ` network ${network}` : ''}.`);
+  }
+  const missing = ['largest-contentful-paint', 'event', 'layout-shift', 'long-animation-frame'].filter((type) => env?.entryTypes && !env.entryTypes.includes(type));
+  if (missing.length > 0) lines.push(`This browser does not report ${missing.join(', ')}, so those lists stay empty.`);
+  if (env?.background && !wholePage(slice)?.metrics.LCP) {
+    lines.push('The page loaded in the background, where browsers time no paint: it has no LCP and no FCP. Have it reloaded in a tab that is in view to measure them.');
+  }
+  if (env?.react && !env.react.profiling) lines.push('React render times need a development build of React.');
+  const sampling = env?.profiler?.state;
+  if (sampling === 'on' || sampling === 'paused') lines.push('Slow interactions and long frames of 100 ms or more list the functions that ran, from the page’s call stacks sampled every 10 ms.');
+  if (sampling === 'blocked') {
+    lines.push(
+      'Which functions ran is not sampled: the page is served without the header Document-Policy: js-profiling. Add it to the dev server (get_setup_guide shows how) and reload, and slow interactions and long frames list their functions.',
+    );
+  }
+  if (sampling === 'unsupported') lines.push('This browser does not sample JavaScript, so there are no function lists (Chrome, Edge and Android WebView do).');
+  if (env?.build === 'production') {
+    lines.push(
+      'A production build: its numbers are the real ones, but functions carry the names its minifier gave them unless the page serves source maps, and component and handler names that short are left out. The development build names them.',
+    );
+  }
+  const skipped = Object.entries(slice.skipped).filter(([, n]) => n && n > 0);
+  if (skipped.length > 0) lines.push(`The app dropped some entries to stay light: ${skipped.map(([kind, n]) => `${n} ${kind}`).join(', ')}.`);
+  if (meta.info.attachedLate) lines.push('Capybara started reading this page after it had loaded; reload it to measure the load.');
+  return lines;
+}
+
+function isEmpty(slice: PerfSlice): boolean {
+  return (
+    slice.navigations.length === 0 &&
+    slice.interactions.length === 0 &&
+    slice.frames.length === 0 &&
+    slice.resources.length === 0 &&
+    slice.commits.length === 0 &&
+    slice.timings.length === 0 &&
+    slice.samples.length === 0
+  );
+}
+
+function emptyText(meta: SessionMeta): string {
+  const { info } = meta;
+  if (info.platform !== 'web') return 'No performance data: Capybara measures web pages for now; React Native and Flutter come later.';
+  if (info.plugins && !info.plugins.includes('performance')) {
+    return 'No performance data: this app runs an SDK without the performance plugin, or turns it off with performance: false. Update @capybara-devtools/web.';
+  }
+  return 'No performance data yet: it comes as the page loads and is used.';
+}
+
+function navigationLines(navigation: PerfNavigationView, redact: Redactor, located?: Located, production = false): string[] {
+  const kind = navigation.type === 'soft-navigation' ? 'Route change' : navigation.type === 'back-forward-cache' ? 'Restored from the back/forward cache' : 'Page load';
+  const head = [kind, navigation.url && redact.url(navigation.url), navigation.start !== undefined && navigation.start > 0 && `at ${at(navigation.start)}`];
+  const lines = [`${head.filter(Boolean).join(' ')}:`];
+  for (const name of METRICS) {
+    const metric = navigation.metrics[name];
+    if (metric) lines.push(`  ${metricLine(metric, redact, located, production)}`);
+  }
+  if (lines.length === 1) lines.push('  No Web Vitals yet.');
+  const page = navigation.page;
+  if (page) {
+    const flagged = page.images?.length ? `; ${count(page.images.length, 'image')} worth a look (larger than shown, far down and not lazy, or with no size)` : '';
+    lines.push(`  The page: ${count(page.elements, 'element')}, viewport ${page.viewport === null ? 'tag missing' : `"${page.viewport}"`}${page.touch ? ' on a touch screen' : ''}${flagged}${page.partial ? ' (read in part)' : ''}`);
+  }
+  if (navigation.notRestored?.length) lines.push(`  Going back reloaded it instead of restoring it from the back/forward cache: ${navigation.notRestored.join(', ')}`);
+  return lines;
+}
+
+function metricLine(metric: PerfMetricEntry, redact: Redactor, located?: Located, production = false): string {
+  const value = metric.name === 'CLS' ? metric.value.toFixed(3) : duration(metric.value);
+  const head = `${metric.name} ${value}  ${RATING[metric.rating] ?? metric.rating}`;
+  switch (metric.name) {
+    case 'LCP': {
+      const a = metric.attribution;
+      // A production build's component names are a minifier's.
+      const where = a ? [a.component && !(production && looksMinified(a.component)) && `in ${a.component}`, placeText(a.source, located)].filter(Boolean).join(', ') : '';
+      const facts = a?.element ? ` · ${lcpElementFacts(a.element)}` : '';
+      return a ? `${head}  ${a.target ?? 'element not known'}${where ? ` (${where})` : ''}${a.url ? ` (${redact.url(a.url)})` : ''}${facts} · first byte ${duration(a.ttfb)}, load delay ${duration(a.loadDelay)}, load ${duration(a.loadDuration)}, render delay ${duration(a.renderDelay)}` : head;
+    }
+    case 'INP': {
+      const a = metric.attribution;
+      if (!a) return head;
+      const script = a.longestScript ? ` · longest script ${scriptName(a.longestScript)} ${duration(a.longestScript.duration)}${a.longestScript.subpart ? ` during ${a.longestScript.subpart.replace('-', ' ')}` : ''}` : '';
+      return `${head}  ${a.type ?? 'interaction'} on ${a.target ?? 'an element no longer on the page'} · input delay ${duration(a.inputDelay)}, processing ${duration(a.processing)}, presentation ${duration(a.presentation)}${script}`;
+    }
+    case 'CLS': {
+      const a = metric.attribution;
+      return a?.target ? `${head}  largest shift ${a.value?.toFixed(3) ?? ''} by ${a.target}${a.time !== undefined ? ` at ${at(a.time)}` : ''}` : head;
+    }
+    case 'FCP':
+      return metric.attribution ? `${head}  ${duration(metric.attribution.toFcp)} after the first byte` : head;
+    case 'TTFB': {
+      const a = metric.attribution;
+      return a ? `${head}  waiting ${duration(a.waiting)}, cache ${duration(a.cache)}, DNS ${duration(a.dns)}, connection ${duration(a.connection)}, request ${duration(a.request)}` : head;
+    }
+  }
+}
+
+function interactionLines(
+  slice: PerfSlice,
+  interaction: PerfInteractionEntry,
+  located: Located,
+  redact: Redactor,
+  production: boolean,
+  baseline?: PerfBaseline,
+  sessionId?: string,
+): string[] {
+  const before = baselineInteraction(baseline, interaction, sessionId);
+  const lines = [
+    `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target, production, located) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}${before ? `  (baseline ${duration(before.duration)}: ${changeText(interaction.duration, before.duration)})` : ''}`,
+  ];
+  const { frames, commits } = overlapping(slice, interaction.start, interaction.start + interaction.duration);
+  const components = topComponents(commits, 5);
+  if (components.length > 0) {
+    const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
+    lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
+  }
+  const functions = functionsLine(slice, interaction.start, interaction.start + interaction.duration, located, production);
+  if (functions) lines.push(`  ${functions}`);
+  for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  ', production));
+  return lines;
+}
+
+/** Where the app's functions of a span are, the ones that took the most time first, for `locate`. */
+function functionPlaces(slice: PerfSlice, from: number, to: number): ScriptPlace[] {
+  const profile = profileFor(slice.profiles, from, to);
+  return (profile ? topFunctions(profile, { from, to, packages: false }) : []).flatMap((row) =>
+    row.kind === 'app' && row.url && row.line !== undefined ? [{ url: row.url, line: row.line, column: row.column ?? 1 }] : [],
+  );
+}
+
+/**
+ * The app's functions and packages that took the most time in a span, from the page's sampled call stacks. Where the
+ * server mapped them, a production bundle's functions have their original names, and a package's are the package's.
+ */
+function functionsLine(slice: PerfSlice, from: number, to: number, located: Located, production: boolean): string | undefined {
+  const profile = profileFor(slice.profiles, from, to);
+  const rows = profile ? topFunctions(profile, { from, to, limit: 5, production, located: (place) => located.get(placeKey(place)) }) : [];
+  if (!profile || rows.length === 0) return undefined;
+  const named = rows.map((row) => {
+    const place = row.kind === 'app' && row.url && row.line !== undefined ? placeText({ url: row.url, line: row.line, column: row.column ?? 1 }, located) : undefined;
+    const where = place ?? (row.kind === 'package' ? `(package ${row.package ?? 'code'})` : row.kind === 'browser' ? '(the browser)' : '');
+    const name =
+      row.kind === 'app' && production && looksMinified(row.name)
+        ? `${row.name} (minified name)`
+        : row.inlined
+          ? `${row.name} (inlined by the build into its caller, at the call)`
+          : row.name;
+    return `${name} ${duration(row.self)}${where ? ` ${where}` : ''}`;
+  });
+  return `Functions by their own time (sampled every ${duration(profile.interval)}; estimates): ${named.join(', ')}`;
+}
+
+/** How a time or score compares with the baseline's; changes within the noise of one measurement say so. */
+function changeText(now: number, before: number, score = false): string {
+  const change = now - before;
+  if (Math.abs(change) < (score ? 0.005 : 16) || Math.abs(change) < before * 0.1) return 'about the same';
+  const amount = before > (score ? 0.005 : 16) ? `${Math.round(Math.abs(change / before) * 100)}%` : score ? Math.abs(change).toFixed(3) : duration(Math.abs(change));
+  return score ? `${amount} ${change < 0 ? 'lower' : 'higher'}` : `${amount} ${change < 0 ? 'faster' : 'slower'}`;
+}
+
+/** What changed since the baseline: the page's Web Vitals, and each interaction done again since. */
+function baselineLines(meta: SessionMeta, slice: PerfSlice, baseline: PerfBaseline, redact: Redactor, production: boolean): string[] {
+  const lines = [`Against the baseline taken at ${clock(baseline.at)} on ${redact.url(baseline.url)}${baseline.build && baseline.build !== envOf(slice)?.build ? ` (a ${baseline.build} build then)` : ''}:`];
+  const page = wholePage(slice);
+  const waits = new Map<string, string[]>();
+  for (const name of METRICS) {
+    const now = page?.metrics[name]?.value;
+    const then = baselineMetric(slice, baseline, { id: meta.info.id, url: meta.info.url }, name);
+    const value = (n: number) => (name === 'CLS' ? n.toFixed(3) : duration(n));
+    if (!then) continue;
+    if ('wait' in then) waits.set(then.wait, [...(waits.get(then.wait) ?? []), `${name} (${value(baseline.metrics[name]!)} then)`]);
+    else if (now !== undefined) lines.push(`  ${name} ${value(then.value)} → ${value(now)} (${changeText(now, then.value, name === 'CLS')})`);
+  }
+  // What a comparison would not be fair for yet, with what has to happen first.
+  for (const [wait, names] of waits) lines.push(`  ${names.join(', ')}: to compare, ${wait}.`);
+  // The slowest of each interaction done again since.
+  const again = new Map<string, { entry: PerfInteractionEntry; before: number }>();
+  for (const entry of slice.interactions) {
+    const before = baselineInteraction(baseline, entry, meta.info.id);
+    if (!before) continue;
+    const known = again.get(before.key);
+    if (!known || entry.duration > known.entry.duration) again.set(before.key, { entry, before: before.duration });
+  }
+  const repeated = [...again.values()].sort((a, b) => Math.abs(b.entry.duration - b.before) - Math.abs(a.entry.duration - a.before)).slice(0, 10);
+  for (const { entry, before } of repeated) {
+    lines.push(`  ${entry.type} on ${targetText(entry.target, production)}: ${duration(before)} → ${duration(entry.duration)} (${changeText(entry.duration, before)})`);
+  }
+  if (repeated.length === 0 && baseline.interactions.length > 0) lines.push('  None of its interactions was done again since: have the same ones done to compare them.');
+  return lines;
+}
+
+function frameLines(frame: PerfFrameEntry, located: Located, redact: Redactor, indent: string, production: boolean): string[] {
+  if (frame.type !== 'loaf') return [`${indent}Long task ${duration(frame.duration)} at ${at(frame.start)}`];
+  const lines = [`${indent}Long frame ${duration(frame.duration)} at ${at(frame.start)}, blocking ${duration(frame.blocking)}${frame.scripts.length ? ':' : ''}`];
+  for (const script of frame.scripts) lines.push(`${indent}  ${scriptLine(script, located, redact, production)}`);
+  return lines;
+}
+
+function scriptLine(script: PerfScript, located: Located, redact: Redactor, production: boolean): string {
+  const where = located.get(positionKey(script));
+  const view = describeScript(script, where);
+  const place = where ? `${where.file}:${where.line}:${where.column}` : script.url ? redact.url(script.url) : 'no source (another origin, or the browser)';
+  // A name from the source map is the original; one from a production bundle that short is a minifier's.
+  const name = !view.name ? '(anonymous)' : !where?.name && production && looksMinified(view.name) ? `${view.name} (minified name)` : view.name;
+  const whose =
+    view.kind === 'react-dispatch'
+      ? ' (React event dispatch: the handler and the render ran inside it)'
+      : view.kind === 'library'
+        ? ` (${view.package ? `package ${view.package}` : 'a package'}${view.package === 'scheduler' ? ': React rendering it had queued' : ''})`
+        : '';
+  return `${name} ${duration(script.duration)}  ${script.invoker} · ${place}${whose}${script.forcedLayout ? ` · forced layout ${duration(script.forcedLayout)}` : ''}`;
+}
+
+function scriptName(script: { fn?: string; url?: string }): string {
+  return script.fn || script.url?.split('/').pop()?.split('?')[0] || '(anonymous)';
+}
+
+function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean): string[] {
+  const lines: string[] = [];
+  const frames = slice.frames;
+  if (frames.length > 0) {
+    const longest = frames.reduce((a, b) => (b.duration > a.duration ? b : a));
+    lines.push('', `Long frames: ${frames.length}; the longest ${duration(longest.duration)} at ${at(longest.start)}.`);
+  }
+  if (slice.shifts.length > 0) {
+    const counted = slice.shifts.filter((shift) => !shift.hadRecentInput);
+    const largest = counted.reduce<(typeof counted)[number] | undefined>((a, b) => (!a || b.value > a.value ? b : a), undefined);
+    lines.push(`Layout shifts: ${slice.shifts.length}${largest ? `; the largest ${largest.value.toFixed(3)} at ${at(largest.start)} by ${largest.sources.map((s) => targetText(s.target, production)).filter(Boolean).join(', ') || 'an unknown element'}` : ''}.`);
+  }
+  const resources = slice.resources.filter((entry) => !entry.dev);
+  if (resources.length > 0) {
+    const dev = slice.resources.length - resources.length;
+    const slowest = [...resources].sort((a, b) => b.duration - a.duration).slice(0, 3);
+    lines.push(`Slowest resources (${resources.length}${dev > 0 ? `, ${dev} dev-server modules left out` : ''}):`, ...slowest.map((entry) => `  ${resourceLine(entry, redact)}`));
+  }
+  const components = topComponents(slice.commits, 3);
+  if (components.length > 0) lines.push(`Most React render time: ${components.map((c) => `${c.name} ${duration(c.self)} in ${count(c.commits, 'commit')}`).join(', ')}.`);
+  return lines;
+}
+
+function stakeText({ metric, ms, score, bytes }: PerfInsight['stake']): string {
+  if (score !== undefined) return `${score.toFixed(2)} of ${metric ?? 'CLS'}`;
+  if (ms !== undefined) return `up to ${duration(ms)}${metric ? ` of ${metric}` : ''}`;
+  if (bytes !== undefined) return formatBytes(bytes);
+  return '';
+}
+
+function insightHead(insight: PerfInsight): string {
+  const stake = stakeText(insight.stake);
+  return `[${insight.group}] ${insight.title}${stake ? ` (${stake})` : ''}`;
+}
+
+function insightLines(insight: PerfInsight, index: number, located: Located): string[] {
+  const where = placeText(insight.source, located);
+  return [
+    `${index + 1}. ${insightHead(insight)}  id ${insight.id}`,
+    `   Why: ${insight.why}`,
+    ...insight.fix.map((step) => `   Fix: ${step}`),
+    ...(where ? [`   Where: ${where.replace(/^at /, '')}`] : []),
+    ...(insight.target ? [`   Element: ${insight.target}`] : []),
+    ...(insight.caveat ? [`   Note: ${insight.caveat}`] : []),
+  ];
+}
+
+const MARK_NAMES: Record<string, string> = {
+  TTFB: 'first byte of the page (TTFB)',
+  FCP: 'first content painted (FCP)',
+  LCP: 'largest content painted (LCP)',
+  DOMContentLoaded: 'DOMContentLoaded',
+  Load: 'load event',
+};
+const GROUP_NAMES: Record<TimelineResourceGroup, [string, string]> = {
+  script: ['script', 'scripts'],
+  style: ['stylesheet', 'stylesheets'],
+  font: ['font', 'fonts'],
+  image: ['image', 'images'],
+  fetch: ['fetch or XHR request', 'fetch and XHR requests'],
+  other: ['other resource', 'other resources'],
+};
+
+function timelineLine(step: TimelineStep, located: Located, redact: Redactor, production: boolean): string {
+  const when = 'end' in step && step.end !== undefined && step.end - step.at >= 1 ? `${at(step.at)}–${at(step.end)}` : at(step.at);
+  switch (step.kind) {
+    case 'mark':
+      return `${when}  ${MARK_NAMES[step.name]}`;
+    case 'resources': {
+      const [one, many] = GROUP_NAMES[step.group];
+      const slowest = step.count === 1 ? `${redact.url(step.slowest.url)} ${duration(step.slowest.duration)}` : `slowest ${redact.url(step.slowest.url)} ${duration(step.slowest.duration)}`;
+      return `${when}  ${count(step.count, one, many)}${step.dev ? ' (dev-server modules)' : ''}: ${slowest}${step.lcp ? '; includes the LCP element' : ''}`;
+    }
+    case 'frame': {
+      const frame = step.entry;
+      if (frame.type !== 'loaf' || frame.scripts.length === 0) return `${when}  long ${frame.type === 'loaf' ? 'frame' : 'task'} ${duration(frame.duration)}`;
+      const longest = frame.scripts.reduce((a, b) => (b.duration > a.duration ? b : a));
+      return `${when}  long frame ${duration(frame.duration)}, blocking ${duration(frame.blocking)}; longest script: ${scriptLine(longest, located, redact, production)}`;
+    }
+    case 'shift': {
+      const sources = step.entry.sources.map((source) => targetText(source.target, production)).filter(Boolean).join(', ');
+      return `${when}  layout shift ${step.entry.value.toFixed(3)}: ${sources || 'an unknown element'}`;
+    }
+    case 'interaction':
+      return `${when}  ${step.entry.type} on ${targetText(step.entry.target, production) || 'an unknown element'}, ${duration(step.entry.duration)} to the next paint`;
+    case 'commit':
+      return `${when}  React commit ${duration(step.entry.duration)}: ${step.entry.components.slice(0, 3).map((component) => `${component.name} ${duration(component.self)}`).join(', ')}`;
+    case 'timing':
+      return `${when}  ${step.entry.kind} ${step.entry.name}${step.entry.duration === undefined ? '' : ` ${duration(step.entry.duration)}`}`;
+  }
+}
+
+function resourceLine(entry: PerfResourceEntry, redact: Redactor): string {
+  const size = entry.transfer === 0 && entry.size ? 'cached' : entry.size !== undefined ? formatBytes(entry.size) : '';
+  const steps = [entry.waiting !== undefined && `waiting ${duration(entry.waiting)}`, entry.download !== undefined && `download ${duration(entry.download)}`].filter(Boolean).join(', ');
+  return `${redact.url(entry.url)}  ${entry.type}  ${duration(entry.duration)}${size ? `  ${size}` : ''}${entry.renderBlocking ? '  render-blocking' : ''}${steps ? `  (${steps})` : ''}`;
+}
+
+/** `at src/App.tsx:12:3` for a place in the app's own files, once mapped; nothing for one that is not. */
+function placeText(place: CodePlace | undefined, located: Located | undefined): string | undefined {
+  const mapped = !place ? undefined : 'file' in place ? place : located?.get(placeKey(place));
+  // A chunk the page took for the app's own can turn out to hold a package.
+  return mapped && !/(?:^|[\\/])node_modules[\\/]/.test(mapped.file) ? `at ${mapped.file}:${mapped.line}:${mapped.column}` : undefined;
+}
+
+function targetText(target: PerfTarget | undefined, production: boolean, located?: Located): string {
+  if (!target) return '';
+  const named = (name: string | undefined) => (name && !(production && looksMinified(name)) ? name : undefined);
+  const extra = [
+    target.text && `"${target.text}"`,
+    named(target.component) && `in ${target.component}`,
+    named(target.handler) && `handler ${target.handler}`,
+    placeText(target.source, located),
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return `${target.selector}${extra ? ` (${extra})` : ''}`;
+}
+
+/** Page time, in seconds since the page began loading. */
+function at(start: number): string {
+  return `${(start / 1_000).toFixed(2)} s`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1_024) return `${bytes} B`;
+  if (bytes < 1_024 * 1_024) return `${(bytes / 1_024).toFixed(1)} KB`;
+  return `${(bytes / 1_024 / 1_024).toFixed(1)} MB`;
+}
+
+function formatSample(name: string, value: number): string {
+  return /heap|memory|bytes/i.test(name) ? formatBytes(value) : String(Math.round(value * 10) / 10);
+}
+
+function positionKey(script: { url?: string; char?: number }): string {
+  return `${script.url} ${script.char}`;
+}
+
+function placeKey(place: { url: string; line: number; column: number }): string {
+  return `${place.url} ${place.line}:${place.column}`;
+}
+
+/**
+ * Source files of the scripts in these frames and of the places React knows for these elements, through the server's
+ * `locate`; none when it fails.
+ */
+async function locateAll(
+  frames: PerfFrameEntry[],
+  targets: Array<{ source?: CodePlace } | undefined>,
+  options: PerfTextOptions,
+  functions: ScriptPlace[] = [],
+): Promise<Located> {
+  const located: Located = new Map();
+  const locate = options.locate;
+  if (!locate) return located;
+  const wanted = new Map<string, ScriptPosition>();
+  for (const frame of frames) {
+    if (frame.type !== 'loaf') continue;
+    for (const script of frame.scripts) {
+      // A dev server's URL already tells a package's script; the rest, a production bundle included, is mapped.
+      if (!script.url || script.char === undefined || script.char < 0 || describeScript(script).kind !== 'app') continue;
+      if (wanted.size < MAX_LOCATED) wanted.set(positionKey(script), { url: script.url, offset: script.char });
+    }
+  }
+  const scripts = wanted.size;
+  for (const target of targets) {
+    const place = target?.source;
+    if (place && 'url' in place && wanted.size - scripts < MAX_LOCATED) wanted.set(placeKey(place), place);
+  }
+  // Functions are asked for on their own: a production bundle has many, and each answer names one and tells whose it is.
+  const own = new Map<string, ScriptPosition>();
+  for (const place of functions) if (own.size < PERF_MAX_LOCATE) own.set(placeKey(place), place);
+  await Promise.all(
+    [wanted, own].map(async (asked) => {
+      if (asked.size === 0) return;
+      try {
+        const keys = [...asked.keys()];
+        const results = await locate([...asked.values()]);
+        results.forEach((result, index) => {
+          if (result) located.set(keys[index]!, result);
+        });
+      } catch {
+        // Unmapped scripts still show their URL.
+      }
+    }),
+  );
+  return located;
+}
+

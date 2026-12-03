@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { StorageAdapterInfo, StorageEntries } from '@capybara-devtools/protocol';
+import { emptyPerfSlice, type StorageAdapterInfo, type StorageEntries } from '@capybara-devtools/protocol';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,7 @@ function session(writes: number): SessionState {
     network: [],
     storageVersions: { local: writes },
     state: {} as SessionState['state'],
+    perf: emptyPerfSlice(),
   };
 }
 

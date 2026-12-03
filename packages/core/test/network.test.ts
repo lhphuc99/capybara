@@ -420,3 +420,73 @@ describe('networkPlugin: why a request failed', () => {
     expect(NativeXHR.prototype.__didCompleteResponse).toBe(original);
   });
 });
+
+describe('networkPlugin: timing', () => {
+  /** A browser's observer of resource entries; `deliver` hands it entries as the browser would once a body is in. */
+  class ResourceObserver {
+    static supportedEntryTypes = ['resource'];
+    static current: ResourceObserver | undefined;
+    constructor(private readonly callback: (list: { getEntries(): unknown[] }) => void) {
+      ResourceObserver.current = this;
+    }
+    observe() {}
+    disconnect() {
+      ResourceObserver.current = undefined;
+    }
+    static deliver(...entries: unknown[]) {
+      ResourceObserver.current?.callback({ getEntries: () => entries });
+    }
+  }
+  const entry = (name: string, startTime: number, steps = true) => ({
+    name,
+    initiatorType: 'fetch',
+    startTime,
+    duration: 80,
+    domainLookupStart: steps ? startTime + 1 : 0,
+    domainLookupEnd: steps ? startTime + 3 : 0,
+    connectStart: steps ? startTime + 3 : 0,
+    connectEnd: steps ? startTime + 10 : 0,
+    secureConnectionStart: steps ? startTime + 5 : 0,
+    requestStart: steps ? startTime + 12 : 0,
+    responseStart: steps ? startTime + 60 : 0,
+    responseEnd: steps ? startTime + 80 : 0,
+    transferSize: 500,
+    decodedBodySize: 400,
+    nextHopProtocol: 'h2',
+  });
+
+  afterEach(() => {
+    ResourceObserver.current = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  it('reports the steps of a request from the browser\'s entry for it, and says when they are hidden', async () => {
+    vi.stubGlobal('PerformanceObserver', ResourceObserver);
+    globalThis.fetch = vi.fn(async () => new Response('{}', { headers: { 'content-type': 'application/json' } }));
+    const { of, teardown } = harness({ xhr: false });
+    const start = performance.now();
+    await fetch('https://api.test/items');
+    await fetch('https://cdn.test/other');
+    const [first, second] = of('network.request');
+
+    ResourceObserver.deliver(entry('https://api.test/elsewhere', start + 2), entry('https://api.test/items', start + 2), entry('https://cdn.test/other', start + 3, false));
+    expect(of('network.timing')).toEqual([
+      // 1 ms before DNS and 2 ms between connecting and sending: waiting in the browser.
+      { id: first.id, queued: 3, dns: 2, connect: 7, tls: 5, waiting: 48, download: 20, total: 80, protocol: 'h2' },
+      { id: second.id, hidden: true, total: 80, protocol: 'h2' },
+    ]);
+    teardown();
+    expect(ResourceObserver.current).toBeUndefined();
+  });
+
+  it('can be turned off, and does nothing where the runtime has no resource entries', async () => {
+    vi.stubGlobal('PerformanceObserver', ResourceObserver);
+    globalThis.fetch = vi.fn(async () => new Response('{}'));
+    harness({ xhr: false, timing: false }).teardown();
+    expect(ResourceObserver.current).toBeUndefined();
+    vi.stubGlobal('PerformanceObserver', undefined);
+    const { teardown } = harness({ xhr: false });
+    await fetch('https://api.test/items');
+    teardown();
+  });
+});

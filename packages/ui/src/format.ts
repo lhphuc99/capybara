@@ -207,24 +207,37 @@ export function platformLabel(platform: Platform): string {
 }
 
 const BROWSERS: Array<[RegExp, string]> = [
-  [/Edg\/(\d+)/, 'Edge'],
+  [/Edg(?:A|iOS)?\/(\d+)/, 'Edge'],
   [/OPR\/(\d+)/, 'Opera'],
-  [/Firefox\/(\d+)/, 'Firefox'],
-  [/Chrome\/(\d+)/, 'Chrome'],
+  [/(?:Firefox|FxiOS)\/(\d+)/, 'Firefox'],
+  // A WebView inside an Android app says so; its number is that of the Chrome it is built from.
+  [/; wv\).*Chrome\/(\d+)/, 'Android WebView'],
+  [/(?:Chrome|CriOS)\/(\d+)/, 'Chrome'],
   [/Version\/(\d+).*Safari/, 'Safari'],
+  // A WebView inside an iOS app names no browser. No number: its engine is the system's, and the iOS version in
+  // a user agent stopped counting at 18.
+  [/\((?:iPhone|iPad|iPod)[^)]*\) AppleWebKit\//, 'iOS WebView'],
+];
+/** A phone's browser is a slower device than this computer's, worth telling apart in the list. */
+const DEVICES: Array<[RegExp, string]> = [
+  [/Android/, 'Android'],
+  [/iPhone|iPod/, 'iPhone'],
+  [/iPad/, 'iPad'],
 ];
 
 export function describeSession(info: SessionInfo): string {
   if (info.platform === 'web') {
+    const agent = info.userAgent ?? '';
     let browser = 'Browser';
     for (const [pattern, name] of BROWSERS) {
-      const match = info.userAgent ? pattern.exec(info.userAgent) : null;
+      const match = pattern.exec(agent);
       if (match) {
-        browser = `${name} ${match[1]}`;
+        browser = match[1] ? `${name} ${match[1]}` : name;
         break;
       }
     }
-    return [browser, info.url ? splitUrl(info.url).host : undefined].filter(Boolean).join(' · ');
+    const device = /WebView/.test(browser) ? undefined : DEVICES.find(([pattern]) => pattern.test(agent))?.[1];
+    return [device ? `${browser} on ${device}` : browser, info.url ? splitUrl(info.url).host : undefined].filter(Boolean).join(' · ');
   }
   return [info.device?.model, info.device?.osVersion, info.device?.isEmulator ? 'emulator' : undefined, info.runtime]
     .filter(Boolean)

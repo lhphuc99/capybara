@@ -1,11 +1,14 @@
 import {
   applySessionEvents,
   applyStateEvent,
+  clearPerfRecords,
   clearStateRecords,
+  emptyPerfSlice,
   emptySessionModel,
   emptyStateSlice,
   type CommandResult,
   type NetworkEntry,
+  type PerfBaseline,
   type ServerInfo,
   type ServerToViewer,
   type SessionMeta,
@@ -31,9 +34,11 @@ export interface State {
   server?: ServerInfo;
   sessions: Record<string, SessionState>;
   selectedId?: string;
+  /** What each app measured when its performance baseline was taken, by `perfAppKey`. */
+  baselines: Record<string, PerfBaseline>;
 }
 
-let state: State = { status: 'connecting', sessions: {} };
+let state: State = { status: 'connecting', sessions: {}, baselines: {} };
 const listeners = new Set<() => void>();
 let notifyTimer: number | undefined;
 
@@ -74,13 +79,18 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       const keep = state.selectedId && sessions[state.selectedId] ? state.selectedId : undefined;
       const selectedId = keep ?? pickDefault(sessions);
       historyParts.clear();
-      setState({ ...state, server: message.server, sessions, selectedId });
+      setState({ ...state, server: message.server, sessions, selectedId, baselines: message.baselines ?? {} });
       if (selectedId) requestHistory(selectedId);
       break;
     }
     case 'server':
       setState({ ...state, server: message.server });
       break;
+    case 'baseline': {
+      const { [message.app]: _previous, ...others } = state.baselines;
+      setState({ ...state, baselines: message.baseline ? { ...others, [message.app]: message.baseline } : others });
+      break;
+    }
     case 'session': {
       const id = message.session.info.id;
       const existing = state.sessions[id];
@@ -114,7 +124,7 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       // The first part starts over; the session shows once the last is in.
       const base: SessionState = historyParts.has(message.sessionId)
         ? session
-        : { ...session, lastSeq: 0, logs: [], network: [], state: emptyStateSlice() };
+        : { ...session, lastSeq: 0, logs: [], network: [], state: emptyStateSlice(), perf: emptyPerfSlice() };
       if (message.more) historyParts.add(message.sessionId);
       else historyParts.delete(message.sessionId);
       updateSession(applySessionEvents({ ...base, loaded: !message.more }, message.events));
@@ -132,11 +142,13 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       const live = (entry: NetworkEntry) => entry.socket && (entry.state === 'open' || entry.state === 'pending');
       if (session && message.scope === 'state') {
         updateSession({ ...session, state: clearStateRecords(session.state) });
+      } else if (session && message.scope === 'perf') {
+        updateSession({ ...session, perf: clearPerfRecords(session.perf) });
       } else if (session) {
         const network = session.network
           .filter(live)
           .map((entry) => ({ ...entry, socket: { ...entry.socket!, messages: [], dropped: 0, sent: 0, received: 0, bytes: 0 } }));
-        updateSession({ ...session, logs: [], network, state: clearStateRecords(session.state) });
+        updateSession({ ...session, logs: [], network, state: clearStateRecords(session.state), perf: clearPerfRecords(session.perf) });
       }
       break;
     }
@@ -169,6 +181,11 @@ export function clearSession(id: string): void {
 /** Clears the recorded state changes and leaves logs and requests alone. */
 export function clearStateTimeline(id: string): void {
   sendAction({ t: 'clear', sessionId: id, scope: 'state' });
+}
+
+/** Clears the performance entries; each navigation's Web Vitals stay, since they belong to the page load. */
+export function clearPerformance(id: string): void {
+  sendAction({ t: 'clear', sessionId: id, scope: 'perf' });
 }
 
 export function removeSession(id: string): void {
