@@ -136,6 +136,56 @@ describe('performancePlugin', () => {
     return { events, of, plugin, teardown };
   }
 
+  function sampled() {
+    let emit!: (kind: string, payload: unknown) => void;
+    const cut = vi.fn(async (spans: Array<[number, number]>) =>
+      spans.map(([from, to]) => ({ start: from, end: to, interval: 10, resources: [], frames: [{ name: 'busy' }], stacks: [{ frame: 0 }], times: [0], stackOf: [0] })),
+    );
+    const stacks = { state: vi.fn(() => 'on' as const), cut, check: vi.fn(), hold: vi.fn(), stop: vi.fn() };
+    const run = harness(
+      {
+        build: 'development',
+        observe: (send) => {
+          emit = send as typeof emit;
+          return () => {};
+        },
+        profile: () => stacks,
+      },
+      { renders: false },
+    );
+    const click = (id: number, start: number, duration: number) =>
+      emit('perf.interaction', { id, type: 'click', start, duration, inputDelay: 5, processing: duration - 20, presentation: 15 });
+    return { run, emit: (kind: string, payload: unknown) => emit(kind, payload), click, cut, stacks };
+  }
+
+  it('cuts a profile of a slow interaction and its long frame once they are reported, and says it samples', async () => {
+    vi.useFakeTimers();
+    const { run, emit, click, cut, stacks } = sampled();
+    expect(run.of('perf.env').at(-1)).toEqual({ source: 'sdk', build: 'development', profiler: { state: 'on' } });
+    click(1, 1_000, 300);
+    emit('perf.frame', { type: 'loaf', start: 990, duration: 320, blocking: 270, scripts: [] });
+    // Too quick for samples to say much.
+    click(2, 5_000, 60);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cut).toHaveBeenCalledWith([[970, 1_330]]);
+    expect(run.of('perf.profile')).toEqual([expect.objectContaining({ start: 970, end: 1_330 })]);
+
+    expect(run.plugin.commands!.profile!({ hold: true })).toEqual({ state: 'on' });
+    expect(stacks.hold).toHaveBeenCalledWith(true);
+    run.teardown();
+    expect(stacks.stop).toHaveBeenCalled();
+  });
+
+  it('sends three profiles at a time, the longest moments, and counts the ones it left out', async () => {
+    vi.useFakeTimers();
+    const { run, click, cut } = sampled();
+    for (const [i, duration] of [150, 400, 200, 600, 120].entries()) click(i, i * 1_000, duration);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cut.mock.calls[0]![0].map(([from, to]) => to - from)).toEqual([440, 240, 640]);
+    expect(run.of('perf.profile').map((profile) => profile.skipped)).toEqual([2, undefined, undefined]);
+    run.teardown();
+  });
+
   it('says when the page was out of view as the measuring started', () => {
     const hidden = harness({ build: 'development', background: () => true }, { renders: false });
     expect(hidden.of('perf.env')).toEqual([{ source: 'sdk', build: 'development', background: true }]);

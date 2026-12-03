@@ -122,6 +122,12 @@ function safeParse(text: string): unknown {
   }
 }
 
+// Lets Chrome sample the page's JavaScript, so the Performance tab says which functions ran in a slow interaction.
+// VITE_CAPYBARA_PROFILE=0 serves the page without it, to measure without sampling.
+const profiling = process.env.VITE_CAPYBARA_PROFILE === '0' ? {} : { 'Document-Policy': 'js-profiling' };
+
 export default defineConfig({
   plugins: [react(), mockApi()],
+  server: { headers: profiling },
+  preview: { headers: profiling },
 });

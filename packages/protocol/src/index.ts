@@ -781,6 +781,8 @@ export interface PerformanceCommands {
   monitor: { params: { ttl: number }; result: { until: number } };
   /** Outline the element in the page for a moment. */
   highlight: { params: { selector: string }; result: { found: boolean } };
+  /** Stop sampling call stacks while `hold` is true, e.g. while the DevTools protocol records a trace of the page. */
+  profile: { params: { hold: boolean }; result: { state: NonNullable<PerfEnvPayload['profiler']>['state'] } };
 }
 
 /** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */

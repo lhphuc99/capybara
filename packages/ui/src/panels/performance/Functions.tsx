@@ -1,6 +1,7 @@
 import {
   callTree,
   devServerOf,
+  profileFor,
   topFunctions,
   type CodePlace,
   type PerfProfileEntry,
@@ -21,27 +22,12 @@ export interface FunctionsPhase {
 
 const ROWS = 5;
 
-/** The profile with the most samples in a span of page time, of those that overlap it. */
-export function profileOf(profiles: readonly PerfProfileEntry[], from: number, to: number): PerfProfileEntry | undefined {
-  let best: PerfProfileEntry | undefined;
-  let most = 0;
-  for (const profile of profiles) {
-    if (profile.end < from || profile.start > to) continue;
-    const inside = profile.times.filter((time) => profile.start + time >= from && profile.start + time <= to).length;
-    if (inside > most) {
-      best = profile;
-      most = inside;
-    }
-  }
-  return best;
-}
-
 const placeOf = (row: Pick<ProfileFunction, 'kind' | 'url' | 'line' | 'column'>): CodePlace | undefined =>
   row.kind === 'app' && row.url && row.line !== undefined ? { url: row.url, line: row.line, column: row.column ?? 1 } : undefined;
 
 /** The function of the app's own code that took the most time in a span, for a line above the details. */
 export function slowestFunction(profiles: readonly PerfProfileEntry[], from: number, to: number): ProfileFunction | undefined {
-  const profile = profileOf(profiles, from, to);
+  const profile = profileFor(profiles, from, to);
   return profile ? topFunctions(profile, { from, to }).find((row) => row.kind === 'app' && row.name !== '(anonymous)') : undefined;
 }
 
@@ -72,7 +58,7 @@ export function SlowestFunction({ ctx, from, to }: { ctx: PerfContext; from: num
 export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfContext; from: number; to: number; phases?: FunctionsPhase[] }) {
   const [phase, setPhase] = useState<string | null>(null);
   const [tree, setTree] = useState(false);
-  const profile = useMemo(() => profileOf(ctx.slice.profiles, from, to), [ctx.slice.profiles, from, to]);
+  const profile = useMemo(() => profileFor(ctx.slice.profiles, from, to), [ctx.slice.profiles, from, to]);
   const span = phases.find((one) => one.label === phase) ?? { from, to };
   const rows = useMemo(() => (profile ? topFunctions(profile, { from: span.from, to: span.to }) : []), [profile, span.from, span.to]);
   const places = useMemo(() => rows.slice(0, ROWS).map(placeOf), [rows]);

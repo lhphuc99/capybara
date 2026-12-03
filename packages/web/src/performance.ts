@@ -1,4 +1,4 @@
-import { observePerformance, type PerformancePlatform } from '@capybara-devtools/core';
+import { observePerformance, sampleStacks, type PerformancePlatform } from '@capybara-devtools/core';
 import { onCLS, onFCP, onINP, onLCP, onTTFB } from 'web-vitals/attribution';
 
 /** How long an element stays outlined after the UI asks to show it. */
@@ -25,6 +25,9 @@ export function webPerformance(production: boolean, ignore: RegExp[]): Performan
       }),
     monitor: pageMonitor,
     highlight,
+    // 10 ms is the shortest Chrome takes; 3,000 samples is 30 s, and the sampler swaps profilers before that.
+    profile: (connected) =>
+      sampleStacks(globalThis as unknown as Record<string, unknown>, { interval: 10, buffer: 3_000, active: () => connected() && document.visibilityState === 'visible' }),
   };
 }
 

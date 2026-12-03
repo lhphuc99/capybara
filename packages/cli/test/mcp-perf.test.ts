@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { CapybaraEvent, EventKind, EventPayloads, ScriptPosition, SessionMeta, SourcePosition } from '@capybara-devtools/protocol';
 import { describe, expect, it } from 'vitest';
 import { readPerf } from '../src/mcp-history.js';
@@ -213,5 +214,22 @@ describe('get_performance insights', () => {
     const baseline = { at: 0, session: 'shop', seq: 1, url: 'http://localhost:5173/', metrics: {}, interactions: [], insights: ['inp-processing:button#buy', 'shift-after:div.banner'] };
     const text = await performanceText(meta, page(), { section: 'insights', redact: redactor(true), baseline });
     expect(text).toContain('Gone since the baseline (fixed once the page was measured again): shift-after:div.banner.');
+  });
+});
+
+describe('get_performance with sampled call stacks', () => {
+  it('names the functions that took the time in a slow interaction, mapped to the app’s files', async () => {
+    const { profiles } = JSON.parse(readFileSync(new URL('../../protocol/test/fixtures/perf/profiles.json', import.meta.url), 'utf8'));
+    const profile = profiles[0];
+    const slice = readPerf([
+      event('perf.env', { source: 'sdk', build: 'development' }),
+      event('perf.navigation', { id: 0, type: 'navigate', url: 'http://127.0.0.1:5260/', start: 0 }),
+      event('perf.interaction', { id: 1, type: 'click', target: { selector: 'button#slow-save' }, start: profile.start, duration: profile.end - profile.start, inputDelay: 2, processing: profile.end - profile.start - 30, presentation: 28 }),
+      event('perf.profile', profile),
+    ]);
+    const files = async (positions: ScriptPosition[]) =>
+      positions.map((position) => ('line' in position && position.url.endsWith('/src/Performance.tsx') ? { file: 'src/Performance.tsx', line: position.line, column: position.column } : null));
+    const text = await performanceText(meta, slice, { section: 'interactions', redact: redactor(true), locate: files });
+    expect(text).toMatch(/Functions by their own time \(sampled every 10 ms; estimates\): slowFormat 460 ms at src\/Performance\.tsx:16:\d+, busy 307 ms at src\/Performance\.tsx:8:\d+, react 67 ms \(package react\)/);
   });
 });

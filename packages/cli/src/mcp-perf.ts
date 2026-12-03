@@ -4,7 +4,9 @@ import {
   describeScript,
   looksMinified,
   overlapping,
+  topFunctions,
   perfInsights,
+  profileFor,
   resolvedInsights,
   timelineSteps,
   topComponents,
@@ -74,7 +76,11 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const slowest = [...slice.interactions].sort((a, b) => b.duration - a.duration).slice(0, options.limit ?? 3);
       const located = await locateAll(
         slowest.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames),
-        [...slowest.map((entry) => entry.target), ...navigations.map((navigation) => navigation.metrics.LCP?.attribution)],
+        [
+          ...slowest.map((entry) => entry.target),
+          ...navigations.map((navigation) => navigation.metrics.LCP?.attribution),
+          ...slowest.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
+        ],
         options,
       );
       for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
@@ -146,7 +152,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const frames = shown.flatMap((entry) => overlapping(slice, entry.start, entry.start + entry.duration).frames);
       const located = await locateAll(
         frames,
-        shown.map((entry) => entry.target),
+        [...shown.map((entry) => entry.target), ...shown.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration))],
         options,
       );
       lines.push(`${count(matched.length, 'interaction')} at 16 ms or more${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
@@ -335,8 +341,34 @@ function interactionLines(
     const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
     lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
   }
+  const functions = functionsLine(slice, interaction.start, interaction.start + interaction.duration, located);
+  if (functions) lines.push(`  ${functions}`);
   for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  ', production));
   return lines;
+}
+
+/** The app's functions and packages that took the most time in a span, from the page's sampled call stacks. */
+function functionsIn(slice: PerfSlice, from: number, to: number) {
+  const profile = profileFor(slice.profiles, from, to);
+  return profile ? { rows: topFunctions(profile, { from, to, limit: 5 }), interval: profile.interval } : undefined;
+}
+
+/** Where the app's functions of a span are, for `locate`. */
+function functionPlaces(slice: PerfSlice, from: number, to: number): Array<{ source: CodePlace }> {
+  return (functionsIn(slice, from, to)?.rows ?? []).flatMap((row) =>
+    row.kind === 'app' && row.url && row.line !== undefined ? [{ source: { url: row.url, line: row.line, column: row.column ?? 1 } }] : [],
+  );
+}
+
+function functionsLine(slice: PerfSlice, from: number, to: number, located: Located): string | undefined {
+  const found = functionsIn(slice, from, to);
+  if (!found || found.rows.length === 0) return undefined;
+  const named = found.rows.map((row) => {
+    const place = row.kind === 'app' && row.url && row.line !== undefined ? placeText({ url: row.url, line: row.line, column: row.column ?? 1 }, located) : undefined;
+    const where = place ?? (row.kind === 'package' ? `(package ${row.package ?? 'code'})` : row.kind === 'browser' ? '(the browser)' : '');
+    return `${row.name} ${duration(row.self)}${where ? ` ${where}` : ''}`;
+  });
+  return `Functions by their own time (sampled every ${duration(found.interval)}; estimates): ${named.join(', ')}`;
 }
 
 /** How a time or score compares with the baseline's; changes within the noise of one measurement say so. */

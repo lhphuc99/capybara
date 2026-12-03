@@ -60,6 +60,21 @@ interface FrameInfo {
   column?: number;
 }
 
+/** Of the profiles that overlap a span of page time, the one with the most samples in it. */
+export function profileFor<T extends PerfProfilePayload>(profiles: readonly T[], from: number, to: number): T | undefined {
+  let best: T | undefined;
+  let most = 0;
+  for (const profile of profiles) {
+    if (profile.end < from || profile.start > to) continue;
+    const inside = profile.times.filter((time) => profile.start + time >= from && profile.start + time <= to).length;
+    if (inside > most) {
+      best = profile;
+      most = inside;
+    }
+  }
+  return best;
+}
+
 /** Whose a frame is: the app's, a package's, or the browser's own, which has no script. */
 export function profileFrame(profile: PerfProfilePayload, index: number): FrameInfo {
   const frame = profile.frames[index];

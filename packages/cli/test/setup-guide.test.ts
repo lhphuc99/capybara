@@ -65,6 +65,8 @@ describe('setup guide', () => {
     expect(text).toContain('  watchSWR(SWRConfig);');
     expect(text).toContain('(`pnpm dev`)');
     expect(text).toContain('Call list_sessions');
+    // Which functions ran in a slow interaction: Chrome samples only pages that send this header.
+    expect(text).toContain("send one header in vite.config: `server: { headers: { 'Document-Policy': 'js-profiling' } }`");
     expect(text).not.toContain('**Redux');
     expect(text).toContain('logs and requests made before it are missed, and Redux Toolkit');
     expect(text).not.toContain('claude mcp add');
@@ -170,6 +172,7 @@ describe('setup guide', () => {
     );
     expect(text).not.toContain('Import it first');
     expect(text).toContain('**Redux Toolkit**: nothing to add.');
+    expect(text).toContain("in next.config: `async headers() { return [{ source: '/:path*', headers: [{ key: 'Document-Policy', value: 'js-profiling' }] }]; }`");
     expect(text).toContain('server components and route handlers are not');
 
     const src = project({ 'package.json': { dependencies: { next: '^15.3.0' } }, 'src/app/page.js': '' });

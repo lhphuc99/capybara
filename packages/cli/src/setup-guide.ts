@@ -799,10 +799,26 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
     );
   }
   if (project.next) lines.push('- Only the browser side is recorded: logs and requests of server components and route handlers are not.');
+  if (!native) lines.push(...profilingNote(project));
   lines.push(`- If Capybara runs on another port (\`--port\` or \`CAPYBARA_PORT\`), pass the same \`port\` to init().`, `- Docs: ${DOCS}`);
 
   if (options.via === 'cli') lines.push(...assistantSection());
   return lines;
+}
+
+/**
+ * Which functions ran in a slow interaction takes one header on the page's HTML: Chrome samples JavaScript only for
+ * pages that ask for it. Chrome 158 takes the old name only, `js-profiling`.
+ */
+function profilingNote(project: AppProject): string[] {
+  const header = "'Document-Policy': 'js-profiling'";
+  const how =
+    project.kind === 'next'
+      ? `in next.config: \`async headers() { return [{ source: '/:path*', headers: [{ key: 'Document-Policy', value: 'js-profiling' }] }]; }\``
+      : project.kind === 'vite'
+        ? `in vite.config: \`server: { headers: { ${header} } }\` (and \`preview: { headers: { ${header} } }\` for \`vite preview\`)`
+        : 'on the page’s HTML from the dev server: `Document-Policy: js-profiling`';
+  return [`- To see which functions ran in a slow interaction (Chrome, Edge, Android WebView), send one header ${how}. Only in development.`];
 }
 
 /** For an assistant that ran the CLI: how to get the MCP server, which reads the app once it runs. */
