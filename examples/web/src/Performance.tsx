@@ -44,8 +44,14 @@ const ProductList = memo(function ProductList({ version, fast, filter }: { versi
   );
 });
 
-/** On a page opened with `?perf=lcp`, a large image the mock API sends late is the largest paint. */
-const showHero = new URLSearchParams(location.search).get('perf') === 'lcp';
+/**
+ * What the page is opened with, e.g. `?perf=lcp,lazy`: `lcp` a large image the mock API sends late, the largest paint;
+ * the others each make one thing the Performance tab says to fix.
+ */
+const toggles = new Set((new URLSearchParams(location.search).get('perf') ?? '').split(',').filter(Boolean));
+const showHero = toggles.has('lcp') || toggles.has('lazy') || toggles.has('late') || toggles.has('background');
+// A page without a viewport tag, which a phone lays out as for a desktop.
+if (toggles.has('noviewport')) document.querySelector('meta[name="viewport"]')?.remove();
 
 // The banner shows above the buttons, where it pushes what is on screen down. Above the screen it would not: browsers
 // keep what is in view in place (scroll anchoring).
@@ -67,12 +73,53 @@ function useBanner() {
 
 /** The late hero image, at the top of the page where it is the largest thing in view while the page loads. */
 export function PerformanceTop() {
-  return showHero ? <img className="perf-hero" src="/api/slow-image" alt="Tea fields at sunrise" width={960} height={360} /> : null;
+  // `late` and `background`: the page learns which picture to show from its API, and the browser cannot ask for it
+  // before then.
+  const [found, setFound] = useState(!toggles.has('late') && !toggles.has('background'));
+  useEffect(() => {
+    if (found) return;
+    const timer = setTimeout(() => setFound(true), 600);
+    return () => clearTimeout(timer);
+  }, [found]);
+  return (
+    <>
+      {toggles.has('animate') && <GrowingBanner />}
+      {toggles.has('unsized') && <LatePromotion />}
+      {showHero && found ? (
+        toggles.has('background') ? (
+          <div className="perf-hero perf-hero-bg" role="img" aria-label="Tea fields at sunrise" />
+        ) : (
+          <img className="perf-hero" src="/api/slow-image" alt="Tea fields at sunrise" width={960} height={360} loading={toggles.has('lazy') ? 'lazy' : undefined} />
+        )
+      ) : null}
+    </>
+  );
+}
+
+/** `?perf=unsized`: a picture given no size, added a second after load: it takes its room once it has loaded. */
+function LatePromotion() {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 1_000);
+    return () => clearTimeout(timer);
+  }, []);
+  return shown ? <img className="perf-late" src="/api/photo?w=800&h=160&delay=300" alt="Spring promotion" /> : null;
+}
+
+/** `?perf=animate`: a banner that opens by animating its height, which lays the page out again every frame. */
+function GrowingBanner() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setOpen(true), 1_200);
+    return () => clearTimeout(timer);
+  }, []);
+  return <div className={`perf-grow${open ? ' open' : ''}`}>Free shipping on orders over $30</div>;
 }
 
 export function Performance() {
   const [version, setVersion] = useState(0);
-  const [list, setList] = useState(false);
+  // `?perf=dom`: the 3,000 products from the start, a page of many elements.
+  const [list, setList] = useState(toggles.has('dom'));
   const [fast, setFast] = useState(false);
   const [filter, setFilter] = useState('');
   const [note, setNote] = useState('');
@@ -139,6 +186,24 @@ export function Performance() {
         <p className="perf-hint">
           Open <a href="?perf=lcp">this page with ?perf=lcp</a> for a slow Largest Contentful Paint.
         </p>
+      )}
+      <p className="perf-hint">
+        More to fix, one each, together with commas: <a href="?perf=lazy">lazy</a>, <a href="?perf=late">late</a>, <a href="?perf=background">background</a>,{' '}
+        <a href="?perf=oversized">oversized</a>, <a href="?perf=unsized">unsized</a>, <a href="?perf=animate">animate</a>,{' '}
+        <a href="?perf=lcp,offscreen">offscreen</a>, <a href="?perf=dom">dom</a>, <a href="?perf=noviewport">noviewport</a> (on a phone),{' '}
+        <a href="?perf=nostore">nostore</a> (then go elsewhere and back).
+      </p>
+      {toggles.has('oversized') && (
+        <div className="perf-photos">
+          <img src="/api/photo?w=800&h=600" alt="Tea leaves" width={200} height={150} />
+          <img src="/api/photo?w=800&h=601" alt="A teapot" width={200} height={150} />
+        </div>
+      )}
+      {toggles.has('offscreen') && (
+        <div className="perf-below">
+          <img src="/api/photo?w=400&h=300" alt="Far below: tea leaves" width={400} height={300} />
+          <img src="/api/photo?w=400&h=301" alt="Far below: a teapot" width={400} height={300} />
+        </div>
       )}
       {note && <p className="perf-note">{note}</p>}
       {list && (

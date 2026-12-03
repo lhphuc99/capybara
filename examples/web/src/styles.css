@@ -107,6 +107,48 @@ button:hover {
   border-radius: 8px;
 }
 
+.perf-hero-bg {
+  aspect-ratio: 960 / 360;
+  background: url(/api/slow-image) center / cover;
+}
+
+.perf-late {
+  display: block;
+  width: 100%;
+  max-width: 960px;
+  margin-bottom: 12px;
+}
+
+.perf-grow {
+  height: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #d7f0d1;
+  font-weight: 600;
+  line-height: 160px;
+  text-align: center;
+  transition: height 600ms linear;
+}
+
+/* Tall enough that each frame moves the page by more than the 3 px under which Chrome reports no shift. */
+.perf-grow.open {
+  height: 160px;
+  margin-bottom: 12px;
+}
+
+.perf-photos {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+/* Three screens down, where no one sees it while the page loads. */
+.perf-below {
+  display: flex;
+  gap: 8px;
+  margin-top: 400vh;
+}
+
 .perf-toggle {
   display: flex;
   align-items: center;
