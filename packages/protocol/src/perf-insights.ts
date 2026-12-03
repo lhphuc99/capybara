@@ -5,6 +5,7 @@ import type {
   PerfInteractionEntry,
   PerfMetricEntry,
   PerfNavigationView,
+  PerfPageEntry,
   PerfResourceEntry,
   PerfShiftEntry,
   PerfSlice,
@@ -20,6 +21,10 @@ export type PerfInsightRule =
   | 'lcp-load-delay'
   | 'lcp-load-duration'
   | 'lcp-render-delay'
+  | 'lcp-lazy'
+  | 'lcp-priority'
+  | 'lcp-background'
+  | 'lcp-oversized'
   | 'render-blocking'
   | 'inp-input-delay'
   | 'inp-processing'
@@ -30,6 +35,15 @@ export type PerfInsightRule =
   | 'third-party'
   | 'rerender'
   | 'shift-after'
+  | 'shift-unsized-media'
+  | 'shift-font'
+  | 'shift-animation'
+  | 'image-oversized'
+  | 'offscreen-eager'
+  | 'font-display'
+  | 'viewport'
+  | 'dom-size'
+  | 'bfcache-blocked'
   | 'preconnect'
   | 'http1'
   | 'uncompressed'
@@ -83,6 +97,10 @@ type Draft = Omit<PerfInsight, 'rule' | 'group'>;
 
 interface Facts {
   navigation: PerfNavigationView | undefined;
+  /** Every navigation of the session: a back/forward one may not be the one asked about. */
+  navigations: PerfNavigationView[];
+  /** What the page was made of, read after it loaded. */
+  page?: PerfPageEntry;
   start: number;
   resources: PerfResourceEntry[];
   frames: PerfFrameEntry[];
@@ -149,6 +167,17 @@ function scriptName(script: PerfScript): string {
   return script.fn || (script.url ? fileOf(script.url) : script.invoker);
 }
 
+const resourceOf = (resources: readonly PerfResourceEntry[], url: string | undefined) => (url ? resources.find((entry) => entry.url === url) : undefined);
+/** Bytes a file costs: over the network, or its size when it came from a cache. */
+const bytesOf = (entry: PerfResourceEntry | undefined) => (entry?.transfer ? entry.transfer : entry?.size);
+const pixels = ([width, height]: [number, number]) => `${width}×${height}`;
+/** The share of an image's file that is pixels the screen does not show. */
+const wasted = (natural: [number, number], shown: [number, number], dpr: number) => {
+  const needed = shown[0] * shown[1] * dpr * dpr;
+  const own = natural[0] * natural[1];
+  return needed > 0 && own > needed ? 1 - needed / own : 0;
+};
+
 function longest<T>(list: readonly T[], size: (item: T) => number): T | undefined {
   return list.reduce<T | undefined>((best, item) => (best === undefined || size(item) > size(best) ? item : best), undefined);
 }
@@ -171,9 +200,10 @@ const LCP_RULES: Rule[] = [
     rule: 'lcp-server',
     group: 'LCP',
     dev: 'note',
-    find({ lcp, ttfb }) {
+    find({ lcp, ttfb, navigation }) {
       const a = lcp?.attribution;
       if (!lcp || lcp.rating === 'good' || !a || a.ttfb < Math.max(a.loadDelay, a.loadDuration, a.renderDelay)) return [];
+      const redirect = navigation?.timing?.redirect ?? 0;
       const parts = ttfb?.attribution;
       const before = parts ? parts.waiting + parts.cache + parts.dns + parts.connection : undefined;
       const server = parts?.request;
@@ -185,7 +215,9 @@ const LCP_RULES: Rule[] = [
           title: slowServer ? 'The server is slow to send the page' : 'The page’s request waits before it is sent',
           why: slowServer
             ? `The first byte of the page came after ${ms(a.ttfb)}${server !== undefined ? `, ${ms(server)} of it the server working on its answer` : ''}: the largest part of the LCP of ${ms(lcp.value)}.`
-            : `${ms(before!)} passed before the request was sent: redirects, a service worker or setting up the connection. That is the largest part of the LCP of ${ms(lcp.value)}.`,
+            : redirect >= 100
+              ? `${ms(before!)} passed before the request was sent, ${ms(redirect)} of it redirects. That is the largest part of the LCP of ${ms(lcp.value)}.`
+              : `${ms(before!)} passed before the request was sent: redirects, a service worker or setting up the connection. That is the largest part of the LCP of ${ms(lcp.value)}.`,
           fix: slowServer
             ? ['Find what the server does before it answers: slow queries, calls to other services, rendering that could be cached.', 'Cache the page, or send its first part before the rest is ready.']
             : ['Link to the page’s final address, so no redirect comes first.', 'Check what a service worker does before it lets the request through.'],
@@ -202,6 +234,9 @@ const LCP_RULES: Rule[] = [
     find({ lcp, resources, start, server }) {
       const a = lcp?.attribution;
       if (!lcp || lcp.rating === 'good' || !a?.url || a.loadDelay < 200 || a.loadDelay < lcp.value * 0.3) return [];
+      // What the element is says why, more exactly: lazy, a background, or an image not asked for first.
+      const element = a.element;
+      if (element && (element.lazy || element.background || (element.tag === 'img' && element.priority !== 'high' && !element.preloaded))) return [];
       const resource = resources.find((entry) => entry.url === a.url);
       const began = resource?.start ?? start + a.ttfb + a.loadDelay;
       const before = longest(
@@ -288,6 +323,109 @@ const LCP_RULES: Rule[] = [
           ...(a.target && { target: a.target }),
           ...(a.source && { source: a.source }),
           caveat: 'Development builds run scripts slower, so part of this wait is the build.',
+        },
+      ];
+    },
+  },
+  {
+    rule: 'lcp-lazy',
+    group: 'LCP',
+    dev: 'report',
+    find({ lcp, resources, server }) {
+      const a = lcp?.attribution;
+      if (!lcp || !a?.element?.lazy || (lcp.rating === 'good' && a.loadDelay < 100)) return [];
+      const resource = resourceOf(resources, a.url);
+      const fix = ['Remove loading="lazy" from it: the browser then asks for it as soon as it reads the tag.', 'Keep loading="lazy" for the images further down the page.'];
+      if (server === 'next') fix.unshift('With next/image, give it priority, which drops the lazy loading.');
+      return [
+        {
+          id: `lcp-lazy:${a.target ?? fileOf(a.url ?? 'lcp')}`,
+          title: 'The LCP image is lazy-loaded',
+          why: `${a.url ? fileOf(a.url) : 'The image'} has loading="lazy": the browser asks for it only once layout shows it in view, ${ms(a.loadDelay)} after the page’s first byte here. It is the largest thing on the first screen.`,
+          fix,
+          stake: { metric: 'LCP', ms: a.loadDelay },
+          evidence: resource ? [{ view: 'resources', label: fileOf(resource.url), entry: resource }] : [],
+          ...(a.target && { target: a.target }),
+          ...(a.source && { source: a.source }),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'lcp-priority',
+    group: 'LCP',
+    dev: 'report',
+    find({ lcp, resources, start, server }) {
+      const a = lcp?.attribution;
+      const element = a?.element;
+      if (!lcp || lcp.rating === 'good' || !a?.url || element?.tag !== 'img' || element.lazy || element.priority === 'high' || element.preloaded || a.loadDelay < 100) return [];
+      const resource = resourceOf(resources, a.url);
+      const began = resource?.start ?? start + a.ttfb + a.loadDelay;
+      const before = resources.filter((entry) => !entry.dev && entry.url !== a.url && entry.start >= start + a.ttfb && entry.start < began).length;
+      const fix = ['Give it fetchpriority="high": the browser then asks for it before other images and scripts.', 'Or preload it in the head: <link rel="preload" as="image" href="…" fetchpriority="high">.'];
+      if (server === 'next') fix.unshift('With next/image, give it priority.');
+      return [
+        {
+          id: `lcp-priority:${a.target ?? fileOf(a.url)}`,
+          title: 'The LCP image is not asked for first',
+          why: `${fileOf(a.url)} starts loading ${ms(a.loadDelay)} after the page’s first byte${before > 0 ? `, after ${plural(before, 'other request')}` : ''}: nothing tells the browser it is the one that matters.`,
+          fix,
+          stake: { metric: 'LCP', ms: a.loadDelay },
+          evidence: resource ? [{ view: 'resources', label: fileOf(resource.url), entry: resource }] : [],
+          ...(a.target && { target: a.target }),
+          ...(a.source && { source: a.source }),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'lcp-background',
+    group: 'LCP',
+    dev: 'report',
+    find({ lcp, resources }) {
+      const a = lcp?.attribution;
+      if (!lcp || lcp.rating === 'good' || !a?.url || !a.element?.background || a.loadDelay < 200) return [];
+      const resource = resourceOf(resources, a.url);
+      return [
+        {
+          id: `lcp-background:${a.target ?? fileOf(a.url)}`,
+          title: 'The LCP image is a CSS background',
+          why: `${fileOf(a.url)} is the background of ${elementName(a.target)}: the browser finds it only once the styles that set it are in, ${ms(a.loadDelay)} after the page’s first byte.`,
+          fix: ['Show it with an <img> in the HTML, with fetchpriority="high".', 'Or preload it in the head: <link rel="preload" as="image" href="…">.'],
+          stake: { metric: 'LCP', ms: a.loadDelay },
+          evidence: resource ? [{ view: 'resources', label: fileOf(resource.url), entry: resource }] : [],
+          ...(a.target && { target: a.target }),
+          ...(a.source && { source: a.source }),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'lcp-oversized',
+    group: 'LCP',
+    dev: 'note',
+    find({ lcp, resources, page }) {
+      const a = lcp?.attribution;
+      const element = a?.element;
+      // How many device pixels a CSS pixel is comes with the page's facts.
+      if (!lcp || !page || !a?.url || !element?.natural || !element.shown) return [];
+      const needed = element.shown[0] * element.shown[1] * page.dpr * page.dpr;
+      if (needed <= 0 || element.natural[0] * element.natural[1] < needed * 4) return [];
+      const resource = resourceOf(resources, a.url);
+      const bytes = bytesOf(resource);
+      const waste = bytes ? bytes * wasted(element.natural, element.shown, page.dpr) : 0;
+      if (waste < 51_200 || (lcp.rating === 'good' && waste < 102_400)) return [];
+      return [
+        {
+          id: `lcp-oversized:${a.target ?? fileOf(a.url)}`,
+          title: 'The LCP image is much larger than it is shown',
+          why: `${fileOf(a.url)} is ${pixels(element.natural)} pixels, shown at ${pixels(element.shown)}${page.dpr > 1 ? ` on a ${page.dpr}x screen` : ''}: about ${kb(waste)} of its ${kb(bytes!)} are pixels no one sees.`,
+          fix: ['Serve it at the size it is shown (twice that for 2x screens), with srcset and sizes for other screens.', 'As WebP or AVIF it is smaller still.'],
+          stake: { metric: 'LCP', bytes: waste },
+          evidence: resource ? [{ view: 'resources', label: fileOf(resource.url), entry: resource }] : [],
+          ...(a.target && { target: a.target }),
+          ...(a.source && { source: a.source }),
+          caveat: 'Images on a development server are often not optimized yet.',
         },
       ];
     },
@@ -565,7 +703,8 @@ const SHIFT_RULES: Rule[] = [
       // Only what happened right before counts: a wider window blames whatever finished loading nearby.
       const SOON = 100;
       const found: Draft[] = [];
-      for (const shift of [...shifts].filter((entry) => !entry.hadRecentInput && entry.value >= 0.05).sort((a, b) => b.value - a.value)) {
+      // A shift whose likely cause the page found is told by the rules for those causes.
+      for (const shift of [...shifts].filter((entry) => !entry.hadRecentInput && entry.value >= 0.05 && !entry.causes?.length).sort((a, b) => b.value - a.value)) {
         const mounted = commits
           .filter((commit) => commit.start + commit.duration <= shift.start + 1 && commit.start + commit.duration >= shift.start - SOON)
           .flatMap((commit) => commit.components.filter((component) => (component.mounts ?? 0) > 0));
@@ -592,7 +731,283 @@ const SHIFT_RULES: Rule[] = [
       return found;
     },
   },
+  {
+    rule: 'shift-unsized-media',
+    group: 'CLS',
+    dev: 'report',
+    find({ shifts }) {
+      const found: Draft[] = [];
+      const seen = new Set<string>();
+      for (const shift of [...shifts].filter((entry) => !entry.hadRecentInput && entry.value >= 0.05).sort((a, b) => b.value - a.value)) {
+        for (const cause of shift.causes ?? []) {
+          if (cause.kind !== 'image' && cause.kind !== 'iframe' && cause.kind !== 'video') continue;
+          const key = cause.target?.selector ?? (cause.url ? fileOf(cause.url) : cause.kind);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const name = cause.url ? fileOf(cause.url) : elementName(cause.target);
+          const moved = shift.sources.map((source) => elementName(source.target))[0] ?? 'what is below it';
+          found.push({
+            id: `shift-unsized-media:${key}`,
+            title: `The ${cause.kind} ${name} moves the page when it loads`,
+            why: `It has no width and height, so it takes its room only once it has loaded: at ${ms(shift.start)} that pushed ${moved} down (${shift.value.toFixed(2)}).`,
+            fix: [
+              cause.kind === 'image' ? 'Give the <img> width and height attributes, its file’s size: the browser keeps its room from the start.' : `Give the <${cause.kind}> width and height, or a CSS aspect-ratio.`,
+              'Or reserve its room with CSS: aspect-ratio, or a min-height on what holds it.',
+            ],
+            stake: { metric: 'CLS', score: shift.value },
+            evidence: [{ view: 'shifts', label: `Shift at ${ms(shift.start)}`, entry: shift }],
+            ...(cause.target && { target: cause.target.selector }),
+            ...(cause.target?.source && { source: cause.target.source }),
+          });
+          if (found.length >= 3) return found;
+        }
+      }
+      return found;
+    },
+  },
+  {
+    rule: 'shift-font',
+    group: 'CLS',
+    dev: 'report',
+    find({ shifts }) {
+      const moved = shifts.filter((entry) => !entry.hadRecentInput && entry.value >= 0.05 && entry.causes?.some((cause) => cause.kind === 'font'));
+      const first = moved[0];
+      const font = first?.causes?.find((cause) => cause.kind === 'font');
+      if (!first || !font) return [];
+      const name = font.family ?? (font.url ? fileOf(font.url) : 'a web font');
+      const score = sum(moved.map((entry) => entry.value));
+      return [
+        {
+          id: `shift-font:${font.family ?? (font.url ? fileOf(font.url) : 'font')}`,
+          title: `The web font ${name} moves the page when it arrives`,
+          why: `Text is drawn first in a fallback font, and takes another size when ${name} comes in: at ${ms(first.start)} ${elementName(first.sources[0]?.target)} moved (${score.toFixed(2)} in all).`,
+          fix: [
+            'Give the fallback font the web font’s size: size-adjust and ascent-override in an @font-face for it (next/font does this for you).',
+            'Or use font-display: optional, which keeps the fallback when the font comes late.',
+            'Preload the font file so it comes before the first paint: <link rel="preload" as="font" type="font/woff2" crossorigin href="…">.',
+          ],
+          stake: { metric: 'CLS', score },
+          evidence: moved.slice(0, 5).map((entry) => ({ view: 'shifts' as const, label: `Shift at ${ms(entry.start)}`, entry })),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'shift-animation',
+    group: 'CLS',
+    dev: 'report',
+    find({ shifts }) {
+      // Each frame of an animation moves the page a little: the shifts add up.
+      const runs = new Map<string, { target?: PerfTarget; property: string; shifts: PerfShiftEntry[] }>();
+      for (const shift of shifts) {
+        if (shift.hadRecentInput) continue;
+        for (const cause of shift.causes ?? []) {
+          if (cause.kind !== 'animation' || !cause.property) continue;
+          const key = `${cause.target?.selector ?? ''} ${cause.property}`;
+          const run = runs.get(key) ?? runs.set(key, { ...(cause.target && { target: cause.target }), property: cause.property, shifts: [] }).get(key)!;
+          run.shifts.push(shift);
+        }
+      }
+      return [...runs.values()]
+        .map((run) => ({ ...run, score: sum(run.shifts.map((entry) => entry.value)) }))
+        .filter((run) => run.score >= 0.05)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 2)
+        .map((run) => ({
+          id: `shift-animation:${run.target?.selector ?? run.property}`,
+          title: `Animating ${run.property} on ${elementName(run.target)} moves the page`,
+          why: `Each frame of the animation lays the page out again and moves what is below it: ${plural(run.shifts.length, 'small shift')}, ${run.score.toFixed(2)} in all.`,
+          fix: ['Animate transform instead (translate, scale): it moves pixels, not the layout.', 'Or give the element the room it ends with from the start, and animate inside it.'],
+          stake: { metric: 'CLS' as const, score: run.score },
+          evidence: run.shifts.slice(0, 5).map((entry) => ({ view: 'shifts' as const, label: `Shift at ${ms(entry.start)}`, entry })),
+          ...(run.target && { target: run.target.selector }),
+          ...(run.target?.source && { source: run.target.source }),
+        }));
+    },
+  },
 ];
+
+const PAGE_RULES: Rule[] = [
+  {
+    rule: 'image-oversized',
+    group: 'load',
+    dev: 'note',
+    find({ page, resources, lcp, server }) {
+      if (!page?.images) return [];
+      const lcpUrl = lcp?.attribution?.url;
+      const rows = page.images.flatMap((image) => {
+        // The LCP image has its own rule.
+        if (image.url === lcpUrl || image.natural[0] * image.natural[1] < image.shown[0] * image.shown[1] * page.dpr * page.dpr * 2) return [];
+        const resource = resourceOf(resources, image.url);
+        const bytes = bytesOf(resource);
+        const waste = bytes ? bytes * wasted(image.natural, image.shown, page.dpr) : 0;
+        return resource && waste >= (image.responsive ? 12_288 : 4_096) ? [{ image, resource, waste }] : [];
+      });
+      const total = sum(rows.map((row) => row.waste));
+      if (total < 102_400) return [];
+      rows.sort((a, b) => b.waste - a.waste);
+      const fix = ['Serve each at the size it is shown (twice that for 2x screens), with srcset and sizes for other screens.', 'As WebP or AVIF they are smaller still.'];
+      if (server === 'next') fix.unshift('With next/image, give each the sizes it is shown at, and it serves files that fit.');
+      return [
+        {
+          id: 'image-oversized',
+          title: `${plural(rows.length, 'image')} ${rows.length === 1 ? 'is' : 'are'} much larger than shown`,
+          why: `${rows
+            .slice(0, 3)
+            .map(({ image }) => `${fileOf(image.url)} is ${pixels(image.natural)}, shown at ${pixels(image.shown)}`)
+            .join('; ')}${rows.length > 3 ? `; and ${rows.length - 3} more` : ''}: about ${kb(total)} of pixels no one sees.`,
+          fix,
+          stake: { bytes: total },
+          evidence: rows.map(({ resource }) => ({ view: 'resources' as const, label: fileOf(resource.url), entry: resource })),
+          ...(rows[0]!.image.target && { target: rows[0]!.image.target.selector }),
+          ...(rows[0]!.image.target?.source && { source: rows[0]!.image.target.source }),
+          caveat: 'Images on a development server are often not optimized yet.',
+        },
+      ];
+    },
+  },
+  {
+    rule: 'offscreen-eager',
+    group: 'LCP',
+    dev: 'report',
+    find({ page, resources, lcp, start }) {
+      if (!page?.images) return [];
+      const painted = lcp ? start + lcp.value : Number.POSITIVE_INFINITY;
+      const rows = page.images.flatMap((image) => {
+        if (!image.offscreen || image.lazy) return [];
+        const resource = resourceOf(resources, image.url);
+        // Loading with the first screen, before the LCP was painted.
+        const bytes = resource && resource.start < painted ? bytesOf(resource) : undefined;
+        return resource && bytes ? [{ image, resource, bytes }] : [];
+      });
+      const total = sum(rows.map((row) => row.bytes));
+      if (total < 102_400) return [];
+      return [
+        {
+          id: 'offscreen-eager',
+          title: `${plural(rows.length, 'image')} far down the page ${rows.length === 1 ? 'loads' : 'load'} with the first screen`,
+          why: `${rows
+            .slice(0, 3)
+            .map(({ image }) => fileOf(image.url))
+            .join(', ')}${rows.length > 3 ? ` and ${rows.length - 3} more` : ''} (${kb(total)}) load before ${lcp ? 'the LCP was painted' : 'they are needed'}, though they are far below the first screen.`,
+          fix: ['Give them loading="lazy": the browser then asks for each as it comes near the screen.'],
+          stake: { metric: 'LCP', bytes: total },
+          evidence: rows.map(({ resource }) => ({ view: 'resources' as const, label: fileOf(resource.url), entry: resource })),
+          ...(rows[0]!.image.target && { target: rows[0]!.image.target.selector }),
+          ...(rows[0]!.image.target?.source && { source: rows[0]!.image.target.source }),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'font-display',
+    group: 'LCP',
+    dev: 'report',
+    find({ page, resources, fcp, start }) {
+      const hidden = (page?.fonts ?? []).filter((font) => /^(?:auto|block|fallback)$/.test(font.display) && font.status === 'loaded');
+      if (hidden.length === 0 || !fcp) return [];
+      const painted = start + fcp.value;
+      const files = resources.filter((entry) => resourceGroup(entry) === 'font' && entry.start + entry.duration > painted);
+      if (files.length === 0) return [];
+      // `fallback` hides text for 100 ms at most, `auto` and `block` for up to 3 s.
+      const most = hidden.some((font) => font.display !== 'fallback') ? 3_000 : 100;
+      const late = Math.min(most, Math.max(...files.map((entry) => entry.start + entry.duration)) - painted);
+      if (late < 100) return [];
+      const families = [...new Set(hidden.map((font) => font.family))];
+      return [
+        {
+          id: 'font-display',
+          title: 'Text stays invisible while web fonts load',
+          why: `${families.slice(0, 3).join(', ')}${families.length > 3 ? ` and ${families.length - 3} more` : ''} ${families.length === 1 ? 'uses' : 'use'} font-display: ${hidden[0]!.display}, so the browser hides the text in ${families.length === 1 ? 'it' : 'them'} until the font is in: up to ${ms(late)} after the first paint here.`,
+          fix: ['Use font-display: swap (or optional) in their @font-face: text shows at once in a fallback font.', 'For Google Fonts, add &display=swap to the stylesheet’s address.'],
+          stake: { metric: 'LCP', ms: late },
+          evidence: files.map((entry) => ({ view: 'resources' as const, label: fileOf(entry.url), entry })),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'viewport',
+    group: 'INP',
+    dev: 'report',
+    find({ page }) {
+      if (!page?.touch) return [];
+      const content = page.viewport;
+      if (content !== null && /(?:^|[\s,])(?:width|initial-scale)\s*=/.test(content)) return [];
+      return [
+        {
+          id: 'viewport',
+          title: 'The page has no viewport tag for phones',
+          why:
+            content === null
+              ? 'Without <meta name="viewport">, a phone lays the page out 980 px wide and zooms it out: text is tiny, and the page has to be zoomed to be used.'
+              : `Its viewport tag (${content}) gives neither width nor initial-scale, so a phone lays it out as for a desktop.`,
+          fix: ['Put <meta name="viewport" content="width=device-width, initial-scale=1"> in the page’s head.'],
+          stake: { metric: 'INP' },
+          evidence: [],
+        },
+      ];
+    },
+  },
+  {
+    rule: 'dom-size',
+    group: 'INP',
+    dev: 'report',
+    find({ page, frames }) {
+      if (!page || page.elements <= 1_400) return [];
+      const rendering = (frame: PerfFrameEntry) => (frame.type === 'loaf' && frame.styleStart !== undefined ? frame.start + frame.duration - frame.styleStart : 0);
+      const heavy = frames.filter((frame) => rendering(frame) >= 40);
+      const worst = longest(heavy, rendering);
+      if (!worst) return [];
+      return [
+        {
+          id: 'dom-size',
+          title: `The page has ${plural(page.elements, 'element')}`,
+          why: `Style and layout take longer the more elements there are: a frame at ${ms(worst.start)} spent ${ms(rendering(worst))} on them${heavy.length > 1 ? `, and ${plural(heavy.length - 1, 'other frame')} 40 ms or more` : ''}.`,
+          fix: ['Render long lists in windows (TanStack Virtual, react-window), so only the rows in view are elements.', 'Or let the browser skip what is off screen: content-visibility: auto on sections below the first screen.'],
+          stake: { metric: 'INP', ms: rendering(worst) },
+          evidence: heavy.slice(0, 5).map((frame) => ({ view: 'frames' as const, label: `Long frame at ${ms(frame.start)}`, entry: frame })),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'bfcache-blocked',
+    group: 'load',
+    dev: 'report',
+    find({ navigation, navigations, production }) {
+      const back = [navigation, ...[...navigations].reverse()].find((known) => known?.type === 'back-forward' && known.notRestored?.length);
+      if (!back) return [];
+      // A dev server's hot reload keeps a WebSocket open: on a development build that says nothing about the app.
+      const reasons = back.notRestored!.filter((reason) => production || !/websocket/i.test(reason));
+      if (reasons.length === 0) return [];
+      const fix = [...new Set(reasons.map((reason) => BFCACHE_FIX[reason] ?? 'Each reason names what kept the page out: close or remove it when the page is hidden (pagehide).'))];
+      if (reasons.includes('websocket-used-with-ccns')) {
+        fix.push('Capybara’s own connection is a WebSocket too: on a page sent with no-store it counts. Check going back without Capybara before changing the page for it.');
+      }
+      return [
+        {
+          id: 'bfcache-blocked',
+          title: 'Going back reloads the page instead of restoring it',
+          why: `The browser did not keep the page in its back/forward cache, so going back to it loads it all again: ${reasons.slice(0, 5).join(', ')}.`,
+          fix,
+          stake: { metric: 'LCP', ...(back.metrics.LCP && { ms: back.metrics.LCP.value }) },
+          evidence: [],
+        },
+      ];
+    },
+  },
+];
+
+/** What to do about each reason a browser gives for not restoring a page from the back/forward cache. */
+const BFCACHE_FIX: Record<string, string> = {
+  'unload-listener': 'Remove unload handlers, the page’s and its scripts’: use pagehide or visibilitychange instead.',
+  'response-cache-control-no-store': 'Send the page without Cache-Control: no-store, unless it must never be kept.',
+  'websocket-used-with-ccns': 'Send the page without Cache-Control: no-store, or close its WebSockets before the page is hidden.',
+  websocket: 'Close WebSockets on pagehide and open them again on pageshow.',
+  'broadcastchannel-message': 'Close BroadcastChannels on pagehide.',
+  'masked': 'A frame of another site keeps it out too; its reasons are hidden from the page.',
+};
 
 const STATIC = /^(?:script|css|link|img|image)$/;
 const TEXT = /\.(?:m?js|css|json|html?|svg|txt|xml)(?:[?#]|$)/i;
@@ -658,7 +1073,10 @@ const NETWORK_RULES: Rule[] = [
     dev: 'report',
     find({ resources, pageOrigin, production }) {
       const list = resources.filter((entry) => {
-        if (entry.dev || !entry.size || !entry.transfer || entry.transfer < entry.size) return false;
+        if (entry.dev || !entry.size) return false;
+        // The browser says how a file came where it can; elsewhere a transfer as large as the file tells.
+        const plain = entry.encoding !== undefined ? entry.encoding === '' || entry.encoding === 'identity' : Boolean(entry.transfer && entry.transfer >= entry.size);
+        if (!plain) return false;
         const host = hostOf(entry.url);
         if (!host || LOCAL.test(host) || (!production && originOf(entry.url) === pageOrigin)) return false;
         // By the file, not by what loaded it: CSS loads fonts and images too, which come compressed already.
@@ -730,7 +1148,7 @@ const NETWORK_RULES: Rule[] = [
   },
 ];
 
-const RULES: readonly Rule[] = [...LCP_RULES, ...INP_RULES, ...FRAME_RULES, ...SHIFT_RULES, ...NETWORK_RULES];
+const RULES: readonly Rule[] = [...LCP_RULES, ...INP_RULES, ...FRAME_RULES, ...SHIFT_RULES, ...PAGE_RULES, ...NETWORK_RULES];
 
 const DEV_CAVEAT = 'Measured on a development build, which runs slower than production.';
 
@@ -765,6 +1183,8 @@ export function perfInsights(input: PerfInsightsInput): PerfInsights {
   const server = devServerOf(slice.resources);
   const facts: Facts = {
     navigation,
+    navigations: slice.navigations,
+    ...(navigation?.page && { page: navigation.page }),
     start: navigation?.start ?? 0,
     resources: of(slice.resources),
     frames: of(slice.frames),
@@ -805,6 +1225,10 @@ export const PERF_INSIGHT_METRIC: Record<PerfInsightRule, PerfMetricName> = {
   'lcp-load-delay': 'LCP',
   'lcp-load-duration': 'LCP',
   'lcp-render-delay': 'LCP',
+  'lcp-lazy': 'LCP',
+  'lcp-priority': 'LCP',
+  'lcp-background': 'LCP',
+  'lcp-oversized': 'LCP',
   'render-blocking': 'FCP',
   'inp-input-delay': 'INP',
   'inp-processing': 'INP',
@@ -815,6 +1239,15 @@ export const PERF_INSIGHT_METRIC: Record<PerfInsightRule, PerfMetricName> = {
   'third-party': 'LCP',
   rerender: 'INP',
   'shift-after': 'CLS',
+  'shift-unsized-media': 'CLS',
+  'shift-font': 'CLS',
+  'shift-animation': 'CLS',
+  'image-oversized': 'LCP',
+  'offscreen-eager': 'LCP',
+  'font-display': 'LCP',
+  viewport: 'INP',
+  'dom-size': 'INP',
+  'bfcache-blocked': 'LCP',
   preconnect: 'LCP',
   http1: 'LCP',
   uncompressed: 'LCP',
@@ -828,6 +1261,10 @@ export const PERF_INSIGHT_NAMES: Record<PerfInsightRule, string> = {
   'lcp-load-delay': 'an LCP image found late',
   'lcp-load-duration': 'an LCP image slow to download',
   'lcp-render-delay': 'an LCP element painted late',
+  'lcp-lazy': 'a lazy-loaded LCP image',
+  'lcp-priority': 'an LCP image not asked for first',
+  'lcp-background': 'an LCP image in CSS',
+  'lcp-oversized': 'an LCP image larger than shown',
   'render-blocking': 'files that block the first paint',
   'inp-input-delay': 'a page busy when pressed',
   'inp-processing': 'slow handlers',
@@ -838,6 +1275,15 @@ export const PERF_INSIGHT_NAMES: Record<PerfInsightRule, string> = {
   'third-party': 'heavy code from other sites',
   rerender: 'needless renders',
   'shift-after': 'what moved the page',
+  'shift-unsized-media': 'images with no size',
+  'shift-font': 'web fonts that move text',
+  'shift-animation': 'animations that move the page',
+  'image-oversized': 'images larger than shown',
+  'offscreen-eager': 'images loaded before they are needed',
+  'font-display': 'text hidden while fonts load',
+  viewport: 'a missing viewport tag',
+  'dom-size': 'a large page',
+  'bfcache-blocked': 'a page the back/forward cache cannot keep',
   preconnect: 'late connections',
   http1: 'HTTP/1.1',
   uncompressed: 'text sent uncompressed',

@@ -236,3 +236,171 @@ describe('what to fix in the clean example apps', () => {
     });
   }
 });
+
+describe('what to fix, from what the page told about itself', () => {
+  const HERO = `${SITE}/hero.jpg`;
+  const lcp = (element: Record<string, unknown>, fields: Record<string, unknown> = {}, rating: 'good' | 'needs-improvement' = 'needs-improvement') =>
+    metric('LCP', rating === 'good' ? 2_000 : 3_000, rating, { target: 'img.hero', url: HERO, ttfb: 200, loadDelay: 900, loadDuration: 600, renderDelay: 300, element, source: { file: 'src/Hero.tsx', line: 12, column: 5 }, ...fields });
+  const page = (fields: Partial<EventPayloads['perf.page']> = {}) => event('perf.page', { navigation: 1, dpr: 1, viewport: 'width=device-width, initial-scale=1', elements: 300, ...fields });
+  const shift = (start: number, value: number, causes?: EventPayloads['perf.shift']['causes']) =>
+    event('perf.shift', { start, value, hadRecentInput: false, sources: [{ target: { selector: 'main > div.promo' } }], ...(causes && { causes }) });
+
+  it('says the LCP image is lazy-loaded, before saying it starts late', () => {
+    const result = check([lcp({ tag: 'img', lazy: true }), resources({ url: HERO, type: 'img', start: 1_100, duration: 600 })]);
+    expect(rulesOf(result)).toEqual(['lcp-lazy']);
+    expect(find(result, 'lcp-lazy')).toMatchObject({
+      title: 'The LCP image is lazy-loaded',
+      why: 'hero.jpg has loading="lazy": the browser asks for it only once layout shows it in view, 900 ms after the page’s first byte here. It is the largest thing on the first screen.',
+      stake: { metric: 'LCP', ms: 900 },
+      target: 'img.hero',
+      source: { file: 'src/Hero.tsx', line: 12, column: 5 },
+    });
+    // A fast LCP where the wait was short costs nothing yet.
+    expect(rulesOf(check([lcp({ tag: 'img', lazy: true }, { loadDelay: 60 }, 'good')]))).toEqual([]);
+    expect(find(check([lcp({ tag: 'img', lazy: true }), resources({ url: `${SITE}/_next/static/chunks/main.js`, type: 'script', start: 200, duration: 100 })]), 'lcp-lazy').fix[0]).toBe(
+      'With next/image, give it priority, which drops the lazy loading.',
+    );
+  });
+
+  it('says the LCP image is not asked for first, unless it has a high priority or a preload', () => {
+    // Made after what goes before them: the model drops an event of a lower seq that comes later.
+    const others = () => resources({ url: `${SITE}/a.jpg`, type: 'img', start: 300, duration: 200 }, { url: `${SITE}/b.js`, type: 'script', start: 400, duration: 200 }, { url: HERO, type: 'img', start: 1_100, duration: 600 });
+    const result = check([lcp({ tag: 'img', natural: [1200, 800], shown: [600, 400] }), others()]);
+    expect(rulesOf(result)).toEqual(['lcp-priority']);
+    expect(find(result, 'lcp-priority').why).toBe('hero.jpg starts loading 900 ms after the page’s first byte, after 2 other requests: nothing tells the browser it is the one that matters.');
+    expect(rulesOf(check([lcp({ tag: 'img', priority: 'high' }), others()]))).toEqual(['lcp-load-delay']);
+    expect(rulesOf(check([lcp({ tag: 'img', preloaded: true }), others()]))).toEqual(['lcp-load-delay']);
+    expect(rulesOf(check([lcp({ tag: 'img' }, { loadDelay: 60 }), others()]))).not.toContain('lcp-priority');
+  });
+
+  it('says the LCP image is a CSS background, which the browser finds late', () => {
+    const result = check([lcp({ tag: 'section', background: true }, { target: 'section.hero' })]);
+    expect(rulesOf(result)).toEqual(['lcp-background']);
+    expect(find(result, 'lcp-background').why).toBe('hero.jpg is the background of section.hero: the browser finds it only once the styles that set it are in, 900 ms after the page’s first byte.');
+    expect(rulesOf(check([lcp({ tag: 'section', background: true }, { loadDelay: 150 })]))).not.toContain('lcp-background');
+  });
+
+  it('says the LCP image is much larger than shown, counting the screen’s pixels', () => {
+    const image = () => resources({ url: HERO, type: 'img', start: 1_100, duration: 600, transfer: 409_600, size: 409_000 });
+    const element = { tag: 'img', priority: 'high', natural: [3000, 2000], shown: [600, 400] };
+    const result = check([lcp(element), image(), page({ dpr: 2 })]);
+    expect(find(result, 'lcp-oversized')).toMatchObject({
+      why: 'hero.jpg is 3000×2000 pixels, shown at 600×400 on a 2x screen: about 336 KB of its 400 KB are pixels no one sees.',
+      stake: { metric: 'LCP', bytes: 344_064 },
+    });
+    // Without the screen's pixel ratio it cannot tell; at 2x a 1200×800 file is what 600×400 needs.
+    expect(rulesOf(check([lcp(element), image()]))).not.toContain('lcp-oversized');
+    expect(rulesOf(check([lcp({ ...element, natural: [1200, 800] }), image(), page({ dpr: 2 })]))).not.toContain('lcp-oversized');
+    expect(find(check([lcp(element), image(), page({ dpr: 2 })], { production: false }), 'lcp-oversized').caveat).toBe('Images on a development server are often not optimized yet.');
+  });
+
+  it('says which image with no size moved the page, and leaves the guess of what loaded nearby out', () => {
+    const late = { kind: 'image' as const, target: { selector: 'main > img.banner', source: { file: 'src/Promo.tsx', line: 8, column: 7 } }, url: `${SITE}/banner.jpg` };
+    const result = check([shift(2_900, 0.15, [late]), resources({ url: `${SITE}/banner.jpg`, type: 'img', start: 2_500, duration: 380 })]);
+    expect(rulesOf(result)).toEqual(['shift-unsized-media']);
+    expect(find(result, 'shift-unsized-media')).toMatchObject({
+      id: 'shift-unsized-media:main > img.banner',
+      title: 'The image banner.jpg moves the page when it loads',
+      why: 'It has no width and height, so it takes its room only once it has loaded: at 2.9 s that pushed div.promo down (0.15).',
+      target: 'main > img.banner',
+      source: { file: 'src/Promo.tsx', line: 8 },
+      stake: { metric: 'CLS', score: 0.15 },
+    });
+    expect(rulesOf(check([shift(2_900, 0.02, [late])]))).toEqual([]);
+  });
+
+  it('says a web font moved the text, and an animation of a layout property the page', () => {
+    const font = check([shift(1_200, 0.08, [{ kind: 'font', url: `${SITE}/fonts/inter.woff2`, family: 'Inter' }])]);
+    expect(find(font, 'shift-font')).toMatchObject({ title: 'The web font Inter moves the page when it arrives', stake: { metric: 'CLS', score: 0.08 } });
+    expect(find(font, 'shift-font').fix[0]).toContain('size-adjust');
+
+    const banner = { kind: 'animation' as const, target: { selector: 'div#banner' }, property: 'height' };
+    const frames = (count: number) => Array.from({ length: count }, (_, i) => shift(3_000 + i * 16, 0.002, [banner]));
+    expect(find(check(frames(30)), 'shift-animation')).toMatchObject({
+      title: 'Animating height on div#banner moves the page',
+      why: 'Each frame of the animation lays the page out again and moves what is below it: 30 small shifts, 0.06 in all.',
+      target: 'div#banner',
+    });
+    expect(rulesOf(check(frames(10)))).toEqual([]);
+  });
+
+  it('adds up the images larger than shown, past the LCP image, and the images far down that load first', () => {
+    const images: NonNullable<EventPayloads['perf.page']['images']> = [
+      { target: { selector: 'img.a' }, url: `${SITE}/a.jpg`, natural: [2400, 1600], shown: [300, 200] },
+      { url: `${SITE}/b.jpg`, natural: [1600, 1200], shown: [400, 300], responsive: true },
+      { url: HERO, natural: [4000, 3000], shown: [400, 300] },
+      { url: `${SITE}/c.jpg`, natural: [800, 600], shown: [800, 600], offscreen: true },
+      { url: `${SITE}/d.jpg`, natural: [800, 600], shown: [800, 600], offscreen: true, lazy: true },
+    ];
+    const files = () =>
+      resources(
+      { url: `${SITE}/a.jpg`, type: 'img', start: 300, duration: 400, transfer: 160_000 },
+      { url: `${SITE}/b.jpg`, type: 'img', start: 300, duration: 400, transfer: 90_000 },
+      { url: HERO, type: 'img', start: 300, duration: 400, transfer: 900_000 },
+      { url: `${SITE}/c.jpg`, type: 'img', start: 400, duration: 300, transfer: 120_000 },
+      { url: `${SITE}/d.jpg`, type: 'img', start: 5_000, duration: 300, transfer: 120_000 },
+    );
+    const result = check([lcp({ tag: 'img', priority: 'high' }, { loadDelay: 0, loadDuration: 400 }, 'good'), files(), page({ images })]);
+    expect(find(result, 'image-oversized')).toMatchObject({
+      title: '2 images are much larger than shown',
+      why: 'a.jpg is 2400×1600, shown at 300×200; b.jpg is 1600×1200, shown at 400×300: about 236 KB of pixels no one sees.',
+      target: 'img.a',
+    });
+    expect(find(result, 'offscreen-eager')).toMatchObject({ title: '1 image far down the page loads with the first screen', stake: { metric: 'LCP', bytes: 120_000 } });
+    // Under 100 KB wasted in all is not worth a change.
+    expect(rulesOf(check([files(), page({ images: images.slice(1, 2) })]))).toEqual([]);
+  });
+
+  it('says text stays invisible while a font with font-display block loads after the first paint', () => {
+    const fonts = (display: string) => page({ fonts: [{ family: 'Inter', display, status: 'loaded' }] });
+    const file = () => resources({ url: `${SITE}/fonts/inter.woff2`, type: 'css', start: 400, duration: 1_200 });
+    const result = check([metric('FCP', 1_000, 'good'), file(), fonts('block')]);
+    expect(find(result, 'font-display')).toMatchObject({ why: 'Inter uses font-display: block, so the browser hides the text in it until the font is in: up to 600 ms after the first paint here.', stake: { metric: 'LCP', ms: 600 } });
+    expect(rulesOf(check([metric('FCP', 1_000, 'good'), file(), fonts('swap')]))).toEqual([]);
+    expect(find(check([metric('FCP', 1_000, 'good'), file(), fonts('fallback')]), 'font-display').stake.ms).toBe(100);
+  });
+
+  it('asks for a viewport tag on a touch screen, and for fewer elements where they make frames slow', () => {
+    expect(find(check([page({ touch: true, viewport: null })]), 'viewport').title).toBe('The page has no viewport tag for phones');
+    expect(rulesOf(check([page({ touch: true, viewport: 'width=device-width' })]))).toEqual([]);
+    expect(rulesOf(check([page({ viewport: null })]))).toEqual([]);
+
+    const heavy = () => event('perf.frame', { type: 'loaf', start: 4_000, duration: 120, blocking: 70, styleStart: 4_060, scripts: [] });
+    expect(find(check([page({ elements: 3_091 }), heavy()]), 'dom-size')).toMatchObject({
+      title: 'The page has 3,091 elements',
+      why: 'Style and layout take longer the more elements there are: a frame at 4 s spent 60 ms on them.',
+      stake: { metric: 'INP', ms: 60 },
+    });
+    expect(rulesOf(check([page({ elements: 900 }), heavy()]))).not.toContain('dom-size');
+    expect(rulesOf(check([page({ elements: 3_091 })]))).toEqual([]);
+  });
+
+  it('says why going back reloaded the page, and leaves a dev server’s sockets out of it', () => {
+    const back = (...notRestored: string[]) => event('perf.navigation', { id: 1, type: 'back-forward', url: `${SITE}/`, start: 0, notRestored });
+    const result = check([back('unload-listener', 'masked')]);
+    expect(find(result, 'bfcache-blocked')).toMatchObject({
+      title: 'Going back reloads the page instead of restoring it',
+      why: 'The browser did not keep the page in its back/forward cache, so going back to it loads it all again: unload-listener, masked.',
+      fix: ['Remove unload handlers, the page’s and its scripts’: use pagehide or visibilitychange instead.', 'A frame of another site keeps it out too; its reasons are hidden from the page.'],
+    });
+    expect(rulesOf(check([back('websocket')], { production: false }))).toEqual([]);
+    expect(find(check([back('response-cache-control-no-store', 'websocket-used-with-ccns')]), 'bfcache-blocked').fix.at(-1)).toContain('Capybara’s own connection is a WebSocket too');
+  });
+
+  it('reads how a file came compressed where the browser says, instead of guessing from its sizes', () => {
+    const file = (name: string, fields: Partial<PerfResource>) => ({ url: `https://cdn.example.net/${name}`, type: 'script', start: 100, duration: 50, size: 200_000, ...fields });
+    // From the cache: no bytes moved, but it came as it is.
+    const result = check([resources(file('plain.js', { transfer: 0, encoding: '' }), file('small.js', { transfer: 200_300, encoding: 'br' }))]);
+    expect(find(result, 'uncompressed').why).toBe('plain.js (195 KB) arrive as they are; compressed they would be about 131 KB smaller.');
+  });
+
+  it('names redirects when they kept the page’s request from being sent', () => {
+    const redirected = event('perf.navigation', { id: 1, type: 'navigate', url: `${SITE}/`, start: 0, timing: { redirect: 420, responseStart: 900 } });
+    const result = check([
+      redirected,
+      metric('TTFB', 900, 'needs-improvement', { waiting: 450, cache: 0, dns: 0, connection: 0, request: 450 }),
+      metric('LCP', 3_000, 'needs-improvement', { target: 'h1', ttfb: 900, loadDelay: 0, loadDuration: 0, renderDelay: 400 }),
+    ]);
+    expect(find(result, 'lcp-server').why).toBe('450 ms passed before the request was sent, 420 ms of it redirects. That is the largest part of the LCP of 3 s.');
+  });
+});
