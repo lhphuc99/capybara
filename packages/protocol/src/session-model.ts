@@ -279,6 +279,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
       case 'perf.samples':
       case 'perf.profile':
       case 'perf.page':
+      case 'perf.presses':
         perfSlice = applyPerfEvent(perfSlice, event, perfOwned, limits);
         break;
     }

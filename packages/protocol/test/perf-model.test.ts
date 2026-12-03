@@ -411,6 +411,19 @@ describe('perf model', () => {
     ]);
   });
 
+  it('knows an interaction was done again by its press, when the fix made it quicker than the browser times', () => {
+    const press = (id: number, start: number, name: string, duration: number) =>
+      event('perf.interaction', { id, type: 'click', target: { selector: `button#${name}`, text: name }, start, duration, inputDelay: 1, processing: duration - 8, presentation: 7 });
+    const then = apply([pageLoad(), press(1, 2_000, 'Save', 640), event('perf.metric', { name: 'INP', value: 640, rating: 'poor', id: 'i', navigation: 578, attribution: { time: 2_000, inputDelay: 1, processing: 632, presentation: 7 } })]).perf;
+    const baseline = baselineOf(then, { at: 1, session: 'load-1', seq: 99, url: 'http://localhost:5173/' });
+    const reload = { id: 'load-2', url: 'http://localhost:5173/' };
+    expect(baselineMetric(apply([pageLoad()]).perf, baseline, reload, 'INP')).toEqual({ wait: 'do the interaction that was the slowest again (“Save”)', hint: 'press “Save” again to compare' });
+    // Now under 16 ms: no interaction, but the press.
+    const fixed = apply([pageLoad(), event('perf.presses', { presses: [{ type: 'pointerdown', start: 2_100, target: { selector: 'button#Save', text: 'Save' } }] })]).perf;
+    expect(baselineMetric(fixed, baseline, reload, 'INP')).toEqual({ value: 640 });
+    expect(fixed.presses).toEqual([{ type: 'pointerdown', start: 2_100, target: { selector: 'button#Save', text: 'Save' }, seq: expect.any(Number) }]);
+  });
+
   it('waits for presses that took long enough to be reported again, not for quick ones the browser may leave out', () => {
     const press = (id: number, start: number, name: string, duration: number) =>
       event('perf.interaction', { id, type: 'click', target: { selector: `button#${name}`, text: name }, start, duration, inputDelay: 1, processing: duration - 8, presentation: 7 });

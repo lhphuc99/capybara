@@ -731,6 +731,29 @@ describe('observePerformance', () => {
     ]);
   });
 
+  it('sends every press with what was pressed, however quick: the browser times none under 16 ms', () => {
+    const run = start();
+    const save = button('save', 'Save');
+    save.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    save.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    save.dispatchEvent(new Event('click', { bubbles: true }));
+    const field = document.createElement('input');
+    field.setAttribute('aria-label', 'Search');
+    document.body.append(field);
+    field.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' }));
+    // A key held down repeats: it is still one press.
+    field.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a', repeat: true }));
+    run.flush();
+    expect(run.of('perf.presses')).toEqual([
+      {
+        presses: [
+          { type: 'pointerdown', start: expect.any(Number), target: { selector: 'button#save', text: 'Save' } },
+          { type: 'keydown', start: expect.any(Number), target: { selector: 'input', text: 'Search' } },
+        ],
+      },
+    ]);
+  });
+
   it('stops observing on teardown', () => {
     const run = start();
     run.stop();

@@ -8,7 +8,8 @@ export type PerfCollectorKind =
   | 'perf.frame'
   | 'perf.resources'
   | 'perf.timing'
-  | 'perf.page';
+  | 'perf.page'
+  | 'perf.presses';
 
 export type PerfEmit = <K extends PerfCollectorKind>(kind: K, payload: EventPayloads[K]) => void;
 
@@ -483,7 +484,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   let frames: Array<EventPayloads['perf.frame'] & { type: 'loaf' }> = [];
   let timings: Array<EventPayloads['perf.timing']> = [];
   let resources: Array<EventPayloads['perf.resources']['entries'][number]> = [];
-  const skipped = { interactions: 0, frames: 0, shifts: 0, timings: 0, resources: 0 };
+  const skipped = { interactions: 0, frames: 0, shifts: 0, timings: 0, resources: 0, presses: 0 };
   const observers: any[] = [];
 
   const schedule = () => {
@@ -533,6 +534,8 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     while (pressed.length > 0 && pressed[0]!.time < stale) pressed.shift();
     if (pressed.length > 0 && !stopped) sweep = setTimeout(forget, KEEP_PRESS_MS);
   };
+  /** Presses to send, a press by where it began: the browser times none under 16 ms, a baseline needs them all. */
+  let starts: Press[] = [];
   const remember = (event: any) => {
     if (stopped) return;
     try {
@@ -540,9 +543,18 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
       const last = pressed[pressed.length - 1];
       // The events of one press hit the same element and look for the same handlers.
       const same = last !== undefined && last.target === target && HANDLERS[last.type] === HANDLERS[event.type];
-      pressed.push({ type: event.type, time: event.timeStamp, target, rendered: same ? last.rendered : renderedOf(elementOf(target), event.type) });
+      const press = { type: event.type, time: event.timeStamp, target, rendered: same ? last.rendered : renderedOf(elementOf(target), event.type) };
+      pressed.push(press);
       if (pressed.length > MAX_PRESSES) pressed.shift();
       if (sweep === undefined) sweep = setTimeout(forget, KEEP_PRESS_MS);
+      if ((event.type === 'pointerdown' || event.type === 'keydown') && !event.repeat) {
+        starts.push(press);
+        if (starts.length > WAITING.other) {
+          skipped.presses += starts.length - WAITING.other;
+          starts = starts.slice(-WAITING.other);
+        }
+        schedule();
+      }
     } catch {
       // never surface SDK failures to the app
     }
@@ -1186,7 +1198,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     if (stopped) return;
     // Held until Capybara is there, so the SDK's own buffer keeps room for the logs of a slow start.
     if (!isConnected()) {
-      if (navigations.length + metrics.size + shifts.length + frames.length + timings.length + resources.length > 0 || page || [...interactions.values()].some((item) => item.changed)) {
+      if (navigations.length + metrics.size + shifts.length + frames.length + timings.length + resources.length + starts.length > 0 || page || [...interactions.values()].some((item) => item.changed)) {
         schedule();
       }
       return;
@@ -1196,6 +1208,14 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     metrics.clear();
     if (page) emit('perf.page', page);
     page = undefined;
+    if (starts.length > 0) {
+      const presses = starts.splice(0).map((press) => {
+        const target = targetOf(press.target, press.type, press.rendered);
+        return { type: press.type, start: round(press.time), ...(target && { target }) };
+      });
+      emit('perf.presses', skipped.presses > 0 ? { presses, skipped: skipped.presses } : { presses });
+      skipped.presses = 0;
+    }
 
     const changed = [...interactions.values()].filter((item) => item.changed);
     for (const item of changed) item.changed = false;

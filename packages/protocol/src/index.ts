@@ -543,6 +543,15 @@ export interface PerfInteractionPayload {
   skipped?: number;
 }
 
+/**
+ * Each click, tap or key press, however quick, with what was pressed: the browser times none under 16 ms, and a
+ * baseline still has to know that an interaction was done again after a fix made it that fast.
+ */
+export interface PerfPressesPayload {
+  presses: Array<{ type: string; start: number; target?: PerfTarget }>;
+  skipped?: number;
+}
+
 /** x, y, width, height in CSS pixels. */
 export type PerfRect = [number, number, number, number];
 
@@ -790,6 +799,7 @@ export interface EventPayloads {
   'perf.samples': PerfSamplesPayload;
   'perf.profile': PerfProfilePayload;
   'perf.page': PerfPagePayload;
+  'perf.presses': PerfPressesPayload;
 }
 
 export type EventKind = keyof EventPayloads;

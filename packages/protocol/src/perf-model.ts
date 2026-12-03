@@ -9,6 +9,7 @@ import type {
   PerfNavigationPayload,
   PerfNavigationType,
   PerfPagePayload,
+  PerfPressesPayload,
   PerfProfilePayload,
   PerfRating,
   PerfResource,
@@ -35,7 +36,8 @@ export type PerfEvent =
   | EventOf<'perf.render'>
   | EventOf<'perf.samples'>
   | EventOf<'perf.profile'>
-  | EventOf<'perf.page'>;
+  | EventOf<'perf.page'>
+  | EventOf<'perf.presses'>;
 
 interface Recorded {
   seq: number;
@@ -75,8 +77,9 @@ export interface PerfNavigationView {
 }
 
 export type PerfPageEntry = PerfPagePayload & Recorded;
+export type PerfPressEntry = PerfPressesPayload['presses'][number] & { seq: number };
 
-export type PerfListKind = 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles';
+export type PerfListKind = 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles' | 'presses';
 
 export interface PerfSlice {
   env: Partial<Record<PerfSource, PerfEnvEntry>>;
@@ -90,6 +93,8 @@ export interface PerfSlice {
   commits: PerfCommitEntry[];
   /** Sampled call stacks of slow moments, oldest first. */
   profiles: PerfProfileEntry[];
+  /** Every press, quick ones too, oldest first: what a baseline knows an interaction done again by. */
+  presses: PerfPressEntry[];
   samples: PerfSampleEntry[];
   /** Entries the app dropped to its rate limits, by list. */
   skipped: Partial<Record<PerfListKind, number>>;
@@ -105,6 +110,7 @@ export interface PerfLimits {
   timings?: number;
   commits?: number;
   profiles?: number;
+  presses?: number;
   samples?: number;
 }
 
@@ -117,6 +123,7 @@ export const PERF_LIMITS: Required<PerfLimits> = {
   timings: 2_000,
   commits: 1_000,
   profiles: 100,
+  presses: 200,
   samples: 600,
 };
 
@@ -145,6 +152,7 @@ export function emptyPerfSlice(): PerfSlice {
     timings: [],
     commits: [],
     profiles: [],
+    presses: [],
     samples: [],
     skipped: {},
   };
@@ -303,6 +311,16 @@ export function applyPerfEvent(
       if (!Array.isArray(page.images)) delete entry.images;
       if (!Array.isArray(page.fonts)) delete entry.fonts;
       navigations[index] = { ...navigations[index]!, page: entry };
+      return draft;
+    }
+    case 'perf.presses': {
+      const { presses } = event.payload;
+      if (!Array.isArray(presses)) return slice;
+      const draft = editable(slice, owned);
+      const list = editableList(draft, 'presses', owned);
+      for (const press of presses) if (press && typeof press.type === 'string' && typeof press.start === 'number') list.push({ ...press, seq: event.seq });
+      countSkipped(draft, 'presses', event.payload.skipped);
+      trim(list, max.presses);
       return draft;
     }
     case 'perf.samples': {
@@ -635,9 +653,14 @@ export function baselineMetric(
   if (value === undefined) return undefined;
   const reloaded = session.id !== baseline.session;
   const samePage = pagePath(baseline.url) === pagePath(session.url ?? '');
-  /** Interactions since the baseline that are the one given, done again. */
+  /**
+   * Interactions since the baseline that are the one given, done again, the latest last. Presses count too: a fix can
+   * make one quicker than the 16 ms the browser times.
+   */
   const again = (wanted: PerfBaselineKey) =>
-    slice.interactions.filter((entry) => (reloaded || entry.seq > baseline.seq) && (interactionKey(entry) === wanted.key || (wanted.label !== undefined && interactionLabelKey(entry) === wanted.label)));
+    [...slice.interactions, ...slice.presses]
+      .filter((entry) => (reloaded || entry.seq > baseline.seq) && (interactionKey(entry) === wanted.key || (wanted.label !== undefined && interactionLabelKey(entry) === wanted.label)))
+      .sort((a, b) => a.start - b.start);
   /** Without a reload the page still counts what the baseline did: only a number that grew since says something. */
   const grew = () => (wholePage(slice)?.metrics[name]?.value ?? 0) > value;
   switch (name) {
