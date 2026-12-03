@@ -52,7 +52,7 @@
             <h1>Debug React Native, Flutter and web apps from one place</h1>
             <p class="lead">
               Logs, network (including WebSockets), storage, state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod
-              and Bloc, and what makes a web page slow, streamed live from your app to a local UI. React Native 0.85 and later needs
+              and Bloc, and what makes a web page slow and what to fix, streamed live from your app to a local UI. React Native 0.85 and later needs
               no SDK for logs, network and storage, and Flutter none for logs and network.
             </p>
             <div class="actions">
@@ -505,6 +505,47 @@ if (import.meta.env.DEV) init({ appName: 'My web app' });</code></pre>
             </li>
           </ol>
           <p class="note centered">Everything runs on your computer: no account, no cloud service, no telemetry.</p>
+        </div>
+      </section>
+
+      <section id="numbers" class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <h2>Numbers you can check</h2>
+            <p class="section-lead">
+              The Performance tab's timings come from your browser, Google's Web Vitals library and React, measured in your page.
+              Capybara adds what caused each one and where it is in your code.
+            </p>
+          </div>
+          <div class="feature-grid numbers-grid">
+            <article class="feature">
+              <h3>Measured by the browser</h3>
+              <p>
+                LCP, INP, CLS, FCP and TTFB come from Google's <code>web-vitals</code> library, which measures them the way Chrome does
+                for Google's own reports. Interactions, long frames, layout shifts and resources are the browser's own entries, as their
+                published specifications define them; render times are React's.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Checked against known work</h3>
+              <p>
+                In the example app, a handler that spins for 300 ms shows as 283 to 312 ms from samples, a timer that spins for 120 ms
+                as a 120 ms script, and an image the server holds back for 2.6 s as a 2.60 to 2.61 s load. Before this release, these
+                flows ran on Chrome and Safari, and each suggestion was checked on a real app.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Open about its own cost</h3>
+              <p>
+                Sampling call stacks adds under 2% to a long click and nothing measurable to a quick one; reading the page takes 0.1 to
+                1.5 ms at a time. A number worked out from samples says it is an estimate.
+              </p>
+            </article>
+          </div>
+          <p class="note centered">
+            Each number's source, how it was checked, and the code that collects it:
+            <a href="https://github.com/lhphuc99/capybara#where-the-numbers-come-from">where the numbers come from</a>.
+          </p>
         </div>
       </section>
 

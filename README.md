@@ -2,7 +2,7 @@
 
 # Capybara
 
-Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state (Redux, Zustand, XState, MobX, TanStack Query, SWR, React Context), and what makes a web page slow, streamed live to a local UI.
+Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage and state (Redux, Zustand, XState, MobX, TanStack Query, SWR, React Context), and what makes a web page slow and what to fix, streamed live to a local UI.
 
 **[Website](https://capybara.lhphuc.com)** · [Download](https://capybara.lhphuc.com/#download)
 
@@ -268,7 +268,7 @@ React Native has no CORS. With the SDK, failed XHR and axios requests (and `fetc
 
 ### Why a page is slow (web)
 
-With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, and [`get_performance`](#ai-assistants-mcp) tells an AI assistant the same:
+With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, and [`get_performance`](#ai-assistants-mcp) tells an AI assistant the same. Its timings come from the browser, Google's Web Vitals library and React, measured in your page ([where the numbers come from](#where-the-numbers-come-from)):
 
 - **Web Vitals** (LCP, INP, CLS, FCP, TTFB) of each page load, and of each route of a single-page app where Chrome reports soft navigations, rated against Google's thresholds, each with what caused it. Click one for its parts: for LCP, the wait for the first byte, how late the image started loading, how long it took to arrive (and how much of that was the server) and to paint. The tab shows everything since the page loaded, so a slow click that changes the route stays in view; pick a route to see it alone.
 - **Interactions**: every click, tap or key press of 16 ms or more, split into input delay, processing and presentation. Their details say what took the time, with the handler that ran, the React components that rendered and for how long, and the scripts the browser ran, on one time axis. The app's own scripts point to their line in your source files, read from the dev server's source maps as stack traces are; a package's scripts are named by the package, and React's handling of an event is called that.
@@ -281,6 +281,17 @@ With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, 
 - In the Network tab, a request's **Timing** shows its steps (queueing, DNS, connecting, waiting for the server, download) and the server's own `Server-Timing`.
 
 **Set baseline** keeps what the page measures now. Change the code, do the same again, and each interaction says how much faster or slower it is than before, phase by phase. The Web Vitals say so after a reload, because they count everything since the page loaded: LCP, FCP and TTFB at once, INP once the interaction that was the slowest was done again, CLS once the page has had as long to shift. Until then the card says what has to happen first: *reload to compare*, or which button to press again. Take the baseline on a page you have reloaded once, so that both loads find the dev server's files cached. The baseline stays through **Clear** and reloads until you press the button again or Capybara restarts; an assistant takes one with `set_performance_baseline`, and `get_performance` then tells it what changed.
+
+Numbers from a development build run higher than in production: Vite serves every module on its own, and React's development build does more work. The tab says so. Compare before and after a change rather than against the thresholds, or measure a production build: pass `allowProduction: true` to `init()`, then run `vite build && vite preview` (`next build && next start` in Next.js). A production build has the real numbers but minified names, so Capybara leaves out component and handler names a minifier made, and React gives no render times. Scripts still point to your source files when the build serves source maps (`vite build --sourcemap`). **Clear** empties the lists to measure again; each page load's Web Vitals stay until it reloads. Hot updates don't reload the page, so INP and CLS keep adding up until you do.
+
+- React render times come from React's development build, and only when `init()` runs before react-dom loads, as shown [for the web](#web-react-vite-nextjs-client).
+- Chrome and Edge report everything. Safari and Firefox report no layout shifts or long frames, so CLS stays empty and slow interactions come without the scripts that ran. In Safari, an element that is all a component returns has no line of its own: Capybara names its component and handler, and for the image behind LCP points to where that component is used.
+- A page that loads out of view (a tab opened or reloaded behind another, a window fully covered) has no LCP and no FCP: browsers time no paint for it. The cards say so; reload it where you can see it.
+- An interaction is named by the control that was pressed (the button, not the icon inside it): a selector precise enough to find it again, its text or a field's label, and the React component and handler behind it; never by what is typed into a field. It keeps its name when the press takes it off the page, as with a menu's item or a link that changes the route.
+- An interaction is measured as INP measures it: its slowest event, with the events painted in the same frame. The time a key or mouse button is held down is not part of it.
+- `init({ performance: false })` turns it off. It adds about 17 KB (brotli) to a bundle with the SDK, a third of it the `web-vitals` library.
+- The facts read from the page take a millisecond or two while it loads and when it moves; what to fix is worked out in Capybara, not in the page.
+- React Native and Flutter apps are not measured yet.
 
 #### Which functions ran
 
@@ -302,20 +313,37 @@ const nextConfig = {
 };
 ```
 
-Then reload the page. Without the header the details show what to add for the dev server they find; Safari and Firefox do not sample. The page samples every 10 ms while Capybara is connected and the page is in view, and sends the samples of slow moments only (100 ms or more). Measured on Chrome, that adds about 1% to a long click (16 ms to a second of work) and nothing measurable to a quick one, and the header does not slow the page's load; `init({ performance: { profile: false } })` turns sampling off. Times are estimates from samples. In a production build with source maps, functions get the names they have in your code back; one the minifier put into its caller says so and points to the call. Send the header from the dev server only: it lets any script on the page sample it.
+Then reload the page. Without the header the details show what to add for the dev server they find; Safari and Firefox do not sample. The page samples every 10 ms while Capybara is connected and the page is in view, and sends the samples of slow moments only (100 ms or more). Measured on Chrome, that adds under 2% to a long click (16 ms to a second of work) and nothing measurable to a quick one, and the header does not slow the page's load; `init({ performance: { profile: false } })` turns sampling off. Times are estimates from samples. In a production build with source maps, functions get the names they have in your code back; one the minifier put into its caller says so and points to the call. Send the header from the dev server only: it lets any script on the page sample it.
 
-**What the numbers are.** The Web Vitals are measured in your page by Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library, which measures them the way Chrome does for Google's own reports (the Chrome User Experience Report, PageSpeed Insights, Search Console), and they are rated against Google's thresholds. Interactions, long frames, layout shifts, resources and marks are the browser's own entries (Event Timing, Long Animation Frames, Layout Instability, Resource and Navigation Timing, User Timing): the browser times them, not a timer of Capybara's. Render times are the ones React's development build records for its profiler. Capybara adds what caused each number, and where it is in your code.
+#### Where the numbers come from
 
-Numbers from a development build run higher than in production: Vite serves every module on its own, and React's development build does more work. The tab says so. Compare before and after a change rather than against the thresholds, or measure a production build: pass `allowProduction: true` to `init()`, then run `vite build && vite preview` (`next build && next start` in Next.js). A production build has the real numbers but minified names, so Capybara leaves out component and handler names a minifier made, and React gives no render times. Scripts still point to your source files when the build serves source maps (`vite build --sourcemap`). **Clear** empties the lists to measure again; each page load's Web Vitals stay until it reloads. Hot updates don't reload the page, so INP and CLS keep adding up until you do.
+The Web Vitals, interactions, long frames, layout shifts, resources and render times are measurements that the browser, Google's Web Vitals library and React already make in your page; Capybara adds what caused them and where they are in your code.
 
-- React render times come from React's development build, and only when `init()` runs before react-dom loads, as shown [for the web](#web-react-vite-nextjs-client).
-- Chrome and Edge report everything. Safari and Firefox report no layout shifts or long frames, so CLS stays empty and slow interactions come without the scripts that ran. In Safari, an element that is all a component returns has no line of its own: Capybara names its component and handler, and for the image behind LCP points to where that component is used.
-- A page that loads out of view (a tab opened or reloaded behind another, a window fully covered) has no LCP and no FCP: browsers time no paint for it. The cards say so; reload it where you can see it.
-- An interaction is named by the control that was pressed (the button, not the icon inside it): a selector precise enough to find it again, its text or a field's label, and the React component and handler behind it; never by what is typed into a field. It keeps its name when the press takes it off the page, as with a menu's item or a link that changes the route.
-- An interaction is measured as INP measures it: its slowest event, with the events painted in the same frame. The time a key or mouse button is held down is not part of it.
-- `init({ performance: false })` turns it off. It adds about 17 KB (brotli) to a bundle with the SDK, under a third of it the `web-vitals` library.
-- The facts read from the page take a millisecond or two while it loads and when it moves; what to fix is worked out in Capybara, not in the page.
-- React Native and Flutter apps are not measured yet.
+| What you see | Measured by | Defined in |
+| --- | --- | --- |
+| LCP, INP, CLS, FCP and TTFB, and whether each is good | Google's [`web-vitals`](https://github.com/GoogleChrome/web-vitals) library (6.2), in your page: the code Google publishes to measure them the way Chrome does for its own reports (the Chrome User Experience Report, PageSpeed Insights, Search Console), rated against Google's thresholds | [Web Vitals](https://web.dev/articles/vitals) |
+| Interactions and their input delay, processing and presentation | The browser's Event Timing | [Event Timing](https://w3c.github.io/event-timing/) |
+| Long frames and the scripts in them | The browser's Long Animation Frames (Chrome, Edge) | [Long Animation Frames](https://w3c.github.io/long-animation-frames/) |
+| Layout shifts | The browser's Layout Instability (Chrome, Edge) | [Layout Instability](https://wicg.github.io/layout-instability/) |
+| Resources, the steps of a page load and of a request | The browser's Resource and Navigation Timing, and the server's own `Server-Timing` | [Resource Timing](https://w3c.github.io/resource-timing/), [Navigation Timing](https://w3c.github.io/navigation-timing/), [Server Timing](https://w3c.github.io/server-timing/) |
+| Marks and measures | The browser's User Timing | [User Timing](https://w3c.github.io/user-timing/) |
+| Which functions ran | The browser's sampling profiler, every 10 ms | [JS Self-Profiling](https://wicg.github.io/js-self-profiling/) |
+| React render times | React's development build, the times it records for its profiler | [`<Profiler>`](https://react.dev/reference/react/Profiler) |
+
+The few numbers Capybara works out itself say how. A function's time is counted from the samples, so it is an estimate. **What to fix** is worked out from the measurements above by fixed rules: each suggestion links to the entries it was worked out from, and says when a number is an estimate (bytes from a file's size and the share of its pixels no screen shows). On a development build, rules whose numbers would describe the dev server rather than your app are left out. The monitor counts the page's elements and frames once a second. The code that collects each entry is [`observe.ts`](packages/core/src/plugins/performance/observe.ts), and the rules are [`perf-insights.ts`](packages/protocol/src/perf-insights.ts).
+
+**Checked against work of known length.** The web example has controls whose cost is known. Before this release they ran on Chrome 158, in a development and in a production build: ten clicks of each kind (the browser's own input events, the button held 70 ms as a person holds it), five timers and three page loads, read back through `capybara mcp`:
+
+| The example does | Capybara shows |
+| --- | --- |
+| A click handler that spins for 300 ms | `busy`, 283 to 312 ms, from samples every 10 ms |
+| A timer that spins for 120 ms | A long frame whose timer ran 120 ms, every time; `busy`, 110 to 125 ms from samples |
+| The same click with "Fast version": 20 ms in the handler | Processing 20 to 24 ms, 24 ms in all (the browser gives an interaction's length to the nearest 8 ms) |
+| An image its server holds back for 2.6 s | A load time of 2.60 to 2.61 s |
+
+These flows, with the rest of the tab, also ran with mouse and keyboard input on Next.js (development and production builds) and on Safari 27. The example's page with nothing slow switched on gets no suggestion, in a development and a production build, and each of its eleven `?perf=` switches brings the suggestion it was made for. On a real app, each suggestion was checked against its code, and the one that was wrong (images made for 2x screens, measured on a 1x screen) was fixed. The web example (`npm run example:web`) lets you check the same on your computer.
+
+**What measuring costs the page**, measured on Chrome 158 on an M3 Pro Mac: sampling call stacks adds under 2% to a long click (the same page with and without the header, 30 clicks each: medians 984 and 968 ms) and nothing measurable to a quick one (24 and 24 ms); reading the page's facts takes 0.1 to 1.5 ms at a time, while it loads and when something on it moves; the performance part of the SDK adds about 17 KB (brotli) to a bundle, a third of it the `web-vitals` library.
 
 ### Optional React Native SDK (storage editing)
 
