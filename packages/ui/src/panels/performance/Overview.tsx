@@ -1,4 +1,4 @@
-import { topComponents, type PerfMetricName } from '@capybara-devtools/protocol';
+import { topComponents, type PerfEnvPayload, type PerfMetricName } from '@capybara-devtools/protocol';
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { perfCommand } from '../../connection';
 import { formatBytes } from '../../format';
@@ -32,6 +32,7 @@ const ROWS = 5;
 export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: PerfMetricName | null; onMetric: (name: PerfMetricName | null) => void }) {
   const { lists, matcher } = ctx;
   const explained = metric ? ctx.navigation?.metrics[metric] : undefined;
+  const sampling = samplingText(ctx.env?.profiler?.state);
 
   const interactions = useMemo(
     () => [...filtered(lists.interactions, matcher, interactionSearchText)].sort((a, b) => b.duration - a.duration).slice(0, ROWS),
@@ -189,9 +190,25 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
       <p className="pf-measured note">
         Web Vitals are measured in the page by Google’s web-vitals library, the way Chrome measures them, and rated against Google’s thresholds.
         Interactions, frames, layout shifts and resources are the browser’s own timings; render times are React’s.
+        {sampling && ` ${sampling}`}
       </p>
     </div>
   );
+}
+
+/** Where the functions of slow moments come from, or why there are none. */
+function samplingText(state: NonNullable<PerfEnvPayload['profiler']>['state'] | undefined): string {
+  switch (state) {
+    case 'on':
+    case 'paused':
+      return 'The functions of slow moments are the browser’s samples of the page’s call stacks, every 10 ms while the page is in view.';
+    case 'blocked':
+      return 'To see which functions ran in slow moments, have the dev server send the header Document-Policy: js-profiling with the page.';
+    case 'unsupported':
+      return 'This browser does not sample the page’s call stacks, so slow moments list no functions.';
+    default:
+      return '';
+  }
 }
 
 function count(total: number, what: string): string | undefined {

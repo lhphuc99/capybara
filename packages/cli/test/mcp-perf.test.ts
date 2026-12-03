@@ -233,6 +233,18 @@ describe('get_performance with sampled call stacks', () => {
     expect(text).toMatch(/Functions by their own time \(sampled every 10 ms; estimates\): slowFormat 460 ms at src\/Performance\.tsx:16:\d+, busy 307 ms at src\/Performance\.tsx:8:\d+, react 67 ms \(package react\)/);
   });
 
+  it('says whether the page samples its call stacks, and what it takes where it does not', async () => {
+    const intro = async (state: 'on' | 'blocked' | 'unsupported') =>
+      performanceText(
+        meta,
+        readPerf([event('perf.env', { source: 'sdk', build: 'development', profiler: { state } }), event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:5173/', start: 0 })]),
+        { section: 'summary', redact: redactor(true) },
+      );
+    expect(await intro('on')).toContain('Slow interactions and long frames of 100 ms or more list the functions that ran');
+    expect(await intro('blocked')).toContain('the page is served without the header Document-Policy: js-profiling. Add it to the dev server (get_setup_guide shows how)');
+    expect(await intro('unsupported')).toContain('This browser does not sample JavaScript');
+  });
+
   it('names a production bundle’s functions from its source maps, in interactions and long frames', async () => {
     const bundle = 'http://localhost:4173/assets/index-3f9a.js';
     const slice = readPerf([

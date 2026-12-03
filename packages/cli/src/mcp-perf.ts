@@ -261,6 +261,14 @@ function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
     lines.push('The page loaded in the background, where browsers time no paint: it has no LCP and no FCP. Have it reloaded in a tab that is in view to measure them.');
   }
   if (env?.react && !env.react.profiling) lines.push('React render times need a development build of React.');
+  const sampling = env?.profiler?.state;
+  if (sampling === 'on' || sampling === 'paused') lines.push('Slow interactions and long frames of 100 ms or more list the functions that ran, from the page’s call stacks sampled every 10 ms.');
+  if (sampling === 'blocked') {
+    lines.push(
+      'Which functions ran is not sampled: the page is served without the header Document-Policy: js-profiling. Add it to the dev server (get_setup_guide shows how) and reload, and slow interactions and long frames list their functions.',
+    );
+  }
+  if (sampling === 'unsupported') lines.push('This browser does not sample JavaScript, so there are no function lists (Chrome, Edge and Android WebView do).');
   if (env?.build === 'production') {
     lines.push(
       'A production build: its numbers are the real ones, but functions carry the names its minifier gave them unless the page serves source maps, and component and handler names that short are left out. The development build names them.',

@@ -2,6 +2,7 @@ import {
   callTree,
   devServerOf,
   looksMinified,
+  overlapping,
   PERF_MAX_LOCATE,
   profileFor,
   topFunctions,
@@ -25,6 +26,8 @@ export interface FunctionsPhase {
 }
 
 const ROWS = 5;
+/** Moments shorter than this get no samples: under 10 samples say too little. As the SDK's `PROFILE_FROM_MS`. */
+const SAMPLED_FROM_MS = 100;
 
 type ScriptPlace = Extract<CodePlace, { url: string }>;
 
@@ -85,8 +88,9 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
   const span = phases.find((one) => one.label === phase) ?? { from, to };
   const options = useLocated(ctx, profile, from, to);
 
-  if (!profile) return <FunctionsMissing ctx={ctx} />;
+  if (!profile) return <FunctionsMissing ctx={ctx} from={from} to={to} />;
   const rows = topFunctions(profile, { from: span.from, to: span.to, ...options });
+  const foreign = foreignScripts(ctx, span.from, span.to);
   const shown = rows.slice(0, ROWS);
   const rest = rows.slice(ROWS);
   const places = shown.map(placeOf);
@@ -161,6 +165,12 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
         </button>
         <span className="note">Times are estimates from samples.</span>
       </div>
+      {foreign && (
+        <p className="note">
+          Scripts of {foreign.hosts.join(', ')} ran {formatMs(foreign.ms)} here. The browser leaves the functions of another site’s scripts out of the samples
+          unless the script is loaded with <code>crossorigin</code> and served with CORS.
+        </p>
+      )}
       {unmapped && (
         <p className="note">
           Names are as the production build shortened them. Serve source maps with the build (<code>vite build --sourcemap</code>) to see the original names and
@@ -203,10 +213,46 @@ function CallTree({ profile, options }: { profile: PerfProfileEntry; options: Pr
   );
 }
 
-/** Why there are no samples, when the page says: the header it needs, or a browser without sampling. */
-function FunctionsMissing({ ctx }: { ctx: PerfContext }) {
+/** Scripts of other sites that ran in a span, by the long frames there. */
+function foreignScripts(ctx: PerfContext, from: number, to: number): { hosts: string[]; ms: number } | undefined {
+  const hosts = new Set<string>();
+  let ms = 0;
+  for (const frame of overlapping(ctx.slice, from, to).frames) {
+    if (frame.type !== 'loaf') continue;
+    for (const script of frame.scripts) {
+      const host = hostOf(script.url);
+      if (!host || !ctx.pageHost || host === ctx.pageHost) continue;
+      hosts.add(host);
+      ms += script.duration;
+    }
+  }
+  return ms >= 16 ? { hosts: [...hosts], ms } : undefined;
+}
+
+function hostOf(url: string | undefined): string | undefined {
+  try {
+    return url && /^https?:/.test(url) ? new URL(url).host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why a slow moment has no samples: the header the page needs, a browser without sampling, or this moment's own reason. */
+function FunctionsMissing({ ctx, from, to }: { ctx: PerfContext; from: number; to: number }) {
   const state = ctx.env?.profiler?.state;
   if (state === 'unsupported') return <p className="note pf-fn-none">Which functions ran: this browser does not sample JavaScript; Chrome, Edge and Android WebView do.</p>;
+  if (state === 'on' || state === 'paused') {
+    if (to - from < SAMPLED_FROM_MS) return <p className="note pf-fn-none">Which functions ran: sampled for moments of {SAMPLED_FROM_MS} ms or more.</p>;
+    return (
+      <p className="note pf-fn-none">
+        Which functions ran: no samples for this one.{' '}
+        {(ctx.slice.skipped.profiles ?? 0) > 0
+          ? 'The page sends at most 3 a second and 30 a minute, the longest first, and left some out.'
+          : 'The page was out of view, or not connected to Capybara, while it ran.'}{' '}
+        Do it again to see them.
+      </p>
+    );
+  }
   if (state !== 'blocked') return null;
   const server = devServerOf(ctx.slice.resources);
   return (

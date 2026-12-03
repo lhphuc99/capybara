@@ -757,9 +757,9 @@ describe('which functions ran', () => {
   // A real profile of the example app's slow click, moved onto the fixture's slow click (4.24 s, 968 ms).
   const recorded = (JSON.parse(profilesJson) as { profiles: PerfProfilePayload[] }).profiles[0]!;
   const sampled = () => event('perf.profile', { ...recorded, start: 4_235, end: 4_235 + (recorded.end - recorded.start) });
-  const env = (profiler: { state: 'blocked' | 'unsupported' }) => event('perf.env', { source: 'sdk', build: 'development', profiler });
-  const openSave = async (events: CapybaraEvent[]) => {
-    await render(events);
+  const env = (profiler: { state: 'on' | 'blocked' | 'unsupported' }) => event('perf.env', { source: 'sdk', build: 'development', profiler });
+  const openSave = async (events: CapybaraEvent[], info = {}) => {
+    await render(events, info);
     await view('Interactions');
     await click(find('.pf-body [role=option]', '4.24'));
   };
@@ -800,5 +800,33 @@ describe('which functions ran', () => {
   it('says nothing about samples for an SDK that does not take them', async () => {
     await openSave(pageEvents());
     expect(container.querySelector('.pf-funcs, .pf-fn-none')).toBeNull();
+  });
+
+  it('says why a slow click has no samples, while the page takes them', async () => {
+    await openSave([...pageEvents(), env({ state: 'on' })]);
+    expect(text('.pf-fn-none')).toBe('Which functions ran: no samples for this one. The page was out of view, or not connected to Capybara, while it ran. Do it again to see them.');
+    // One the page left out, elsewhere in the session.
+    await openSave([...pageEvents(), env({ state: 'on' }), event('perf.profile', { ...recorded, start: 90_000, end: 90_000 + recorded.end - recorded.start, skipped: 2 })], { id: 'skipped1' });
+    expect(text('.pf-fn-none')).toContain('The page sends at most 3 a second and 30 a minute, the longest first, and left some out.');
+  });
+
+  it('says when another site’s script ran, whose functions the browser leaves out', async () => {
+    const widget = () =>
+      event('perf.frame', {
+        type: 'loaf',
+        start: 4_700,
+        duration: 140,
+        blocking: 90,
+        scripts: [{ invoker: 'TimerHandler:setTimeout', invokerType: 'user-callback', url: 'https://widgets.example.com/chat.js', start: 4_702, duration: 120 }],
+      });
+    await openSave([...pageEvents(), sampled(), widget()]);
+    expect(text('.pf-funcs')).toContain('Scripts of widgets.example.com ran 120 ms here. The browser leaves the functions of another site’s scripts out of the samples');
+  });
+
+  it('says under the overview where the functions come from, or what they need', async () => {
+    await render([...pageEvents(), env({ state: 'on' })]);
+    expect(text('.pf-measured')).toMatch(/React’s\. The functions of slow moments are the browser’s samples of the page’s call stacks, every 10 ms while the page is in view\.$/);
+    await render([...pageEvents(), env({ state: 'blocked' })]);
+    expect(text('.pf-measured')).toContain('have the dev server send the header Document-Policy: js-profiling with the page.');
   });
 });
