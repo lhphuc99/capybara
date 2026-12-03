@@ -175,6 +175,9 @@ describe('perf model', () => {
     expect(describeScript({ url: 'http://localhost:5173/src/Performance.tsx', fn: 'crunchNumbers', invokerType: 'user-callback' })).toEqual({ name: 'crunchNumbers', kind: 'app' });
     expect(describeScript({ url: 'http://localhost:5173/node_modules/.vite/deps/@tanstack_react-query.js?v=1', fn: 'notify', invokerType: 'user-callback' })).toMatchObject({ kind: 'library', package: '@tanstack/react-query' });
     expect(describeScript({ url: 'http://localhost:5173/node_modules/.vite/deps/chunk-ABC123.js?v=1', fn: 'flush', invokerType: 'user-callback' })).toEqual({ name: 'flush', kind: 'library' });
+    // Vite 8 names a shared chunk after a folder and a hash; a package's own name has no hash.
+    expect(describeScript({ url: 'http://localhost:5173/node_modules/.vite/deps/dist-DjuS9zF1.js?v=1', fn: 'useId', invokerType: 'user-callback' })).toEqual({ name: 'useId', kind: 'library' });
+    expect(describeScript({ url: 'http://localhost:5173/node_modules/.vite/deps/lucide-react.js?v=1', fn: 'Icon', invokerType: 'user-callback' })).toMatchObject({ kind: 'library', package: 'lucide-react' });
     // A production bundle: one file, minified names; the source map tells the package and the name.
     const bundle = { url: 'http://localhost:4173/assets/index-DD0ElSgU.js', fn: 'cp', invokerType: 'event-listener' };
     expect(describeScript(bundle)).toEqual({ name: 'cp', kind: 'app' });

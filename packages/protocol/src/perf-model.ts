@@ -448,11 +448,13 @@ function packageOf(path: string | undefined): { name?: string } | undefined {
   // Next.js ships its own copies of react-dom and others.
   const vendored = /node_modules\/next\/dist\/compiled\/(@[^/]+\/[^/]+|[^/@][^/]*)/.exec(path);
   if (vendored) return { name: vendored[1] };
-  // Vite's pre-bundled dependencies: `react-dom_client.js`, `@tanstack_react-query.js`, `chunk-ABC123.js`.
+  // Vite's pre-bundled dependencies: `react-dom_client.js`, `@tanstack_react-query.js`, and chunks they share, named
+  // by a hash: `chunk-ABC123.js`, `dist-DjuS9zF1.js` (Vite 8).
   const dep = /\/\.vite\/deps\/([^/?#]+?)(?:\.js)?(?:[?#]|$)/.exec(path);
   if (dep) {
     const parts = dep[1]!.split('_');
-    if (dep[1]!.startsWith('chunk-')) return {};
+    const hash = /-([A-Za-z0-9_-]{8})$/.exec(dep[1]!)?.[1];
+    if (dep[1]!.startsWith('chunk-') || (hash && /[A-Z]/.test(hash) && /\d/.test(hash))) return {};
     return { name: parts[0]!.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0] };
   }
   // The last one: pnpm nests `node_modules/.pnpm/react-dom@19/node_modules/react-dom`.

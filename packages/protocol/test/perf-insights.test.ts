@@ -285,7 +285,7 @@ describe('what to fix, from what the page told about itself', () => {
     const element = { tag: 'img', priority: 'high', natural: [3000, 2000], shown: [600, 400] };
     const result = check([lcp(element), image(), page({ dpr: 2 })]);
     expect(find(result, 'lcp-oversized')).toMatchObject({
-      why: 'hero.jpg is 3000×2000 pixels, shown at 600×400 on a 2x screen: about 336 KB of its 400 KB are pixels no one sees.',
+      why: 'hero.jpg is 3000×2000 pixels, shown at 600×400: about 336 KB of its 400 KB are more pixels than a 2x screen shows.',
       stake: { metric: 'LCP', bytes: 344_064 },
     });
     // Without the screen's pixel ratio it cannot tell; at 2x a 1200×800 file is what 600×400 needs.
@@ -346,12 +346,15 @@ describe('what to fix, from what the page told about itself', () => {
     const result = check([lcp({ tag: 'img', priority: 'high' }, { loadDelay: 0, loadDuration: 400 }, 'good'), files(), page({ images })]);
     expect(find(result, 'image-oversized')).toMatchObject({
       title: '2 images are much larger than shown',
-      why: 'a.jpg is 2400×1600, shown at 300×200; b.jpg is 1600×1200, shown at 400×300: about 236 KB of pixels no one sees.',
+      why: 'a.jpg is 2400×1600, shown at 300×200; b.jpg is 1600×1200, shown at 400×300: about 212 KB more pixels than a 2x screen shows.',
       target: 'img.a',
     });
     expect(find(result, 'offscreen-eager')).toMatchObject({ title: '1 image far down the page loads with the first screen', stake: { metric: 'LCP', bytes: 120_000 } });
     // Under 100 KB wasted in all is not worth a change.
     expect(rulesOf(check([files(), page({ images: images.slice(1, 2) })]))).toEqual([]);
+    // Made for a 2x screen and measured on a 1x one: the right size, not too large.
+    const retina = [{ url: `${SITE}/a.jpg`, natural: [600, 400] as [number, number], shown: [300, 200] as [number, number] }];
+    expect(rulesOf(check([files(), page({ dpr: 1, images: retina })]))).toEqual([]);
   });
 
   it('says text stays invisible while a font with font-display block loads after the first paint', () => {

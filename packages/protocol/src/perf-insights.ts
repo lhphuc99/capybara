@@ -171,6 +171,12 @@ const resourceOf = (resources: readonly PerfResourceEntry[], url: string | undef
 /** Bytes a file costs: over the network, or its size when it came from a cache. */
 const bytesOf = (entry: PerfResourceEntry | undefined) => (entry?.transfer ? entry.transfer : entry?.size);
 const pixels = ([width, height]: [number, number]) => `${width}×${height}`;
+/**
+ * Device pixels per CSS pixel an image should be made for: an image twice the size it is shown is what a 2x screen
+ * needs, as most are, so a page measured on a 1x screen does not make it too large.
+ */
+const screenOf = (page: PerfPageEntry) => Math.max(page.dpr, 2);
+const screenText = (page: PerfPageEntry) => (page.dpr > 2 ? `this ${page.dpr}x screen` : 'a 2x screen');
 /** The share of an image's file that is pixels the screen does not show. */
 const wasted = (natural: [number, number], shown: [number, number], dpr: number) => {
   const needed = shown[0] * shown[1] * dpr * dpr;
@@ -432,17 +438,18 @@ const LCP_RULES: Rule[] = [
       const element = a?.element;
       // How many device pixels a CSS pixel is comes with the page's facts.
       if (!lcp || !page || !a?.url || !element?.natural || !element.shown) return [];
-      const needed = element.shown[0] * element.shown[1] * page.dpr * page.dpr;
+      const ratio = screenOf(page);
+      const needed = element.shown[0] * element.shown[1] * ratio * ratio;
       if (needed <= 0 || element.natural[0] * element.natural[1] < needed * 4) return [];
       const resource = resourceOf(resources, a.url);
       const bytes = bytesOf(resource);
-      const waste = bytes ? bytes * wasted(element.natural, element.shown, page.dpr) : 0;
+      const waste = bytes ? bytes * wasted(element.natural, element.shown, ratio) : 0;
       if (waste < 51_200 || (lcp.rating === 'good' && waste < 102_400)) return [];
       return [
         {
           id: `lcp-oversized:${a.target ?? fileOf(a.url)}`,
           title: 'The LCP image is much larger than it is shown',
-          why: `${fileOf(a.url)} is ${pixels(element.natural)} pixels, shown at ${pixels(element.shown)}${page.dpr > 1 ? ` on a ${page.dpr}x screen` : ''}: about ${kb(waste)} of its ${kb(bytes!)} are pixels no one sees.`,
+          why: `${fileOf(a.url)} is ${pixels(element.natural)} pixels, shown at ${pixels(element.shown)}: about ${kb(waste)} of its ${kb(bytes!)} are more pixels than ${screenText(page)} shows.`,
           fix: ['Serve it at the size it is shown (twice that for 2x screens), with srcset and sizes for other screens.', 'As WebP or AVIF it is smaller still.'],
           stake: { metric: 'LCP', bytes: waste },
           evidence: resource ? [{ view: 'resources', label: fileOf(resource.url), entry: resource }] : [],
@@ -863,12 +870,13 @@ const PAGE_RULES: Rule[] = [
     find({ page, resources, lcp, server }) {
       if (!page?.images) return [];
       const lcpUrl = lcp?.attribution?.url;
+      const ratio = screenOf(page);
       const rows = page.images.flatMap((image) => {
         // The LCP image has its own rule.
-        if (image.url === lcpUrl || image.natural[0] * image.natural[1] < image.shown[0] * image.shown[1] * page.dpr * page.dpr * 2) return [];
+        if (image.url === lcpUrl || image.natural[0] * image.natural[1] < image.shown[0] * image.shown[1] * ratio * ratio * 2) return [];
         const resource = resourceOf(resources, image.url);
         const bytes = bytesOf(resource);
-        const waste = bytes ? bytes * wasted(image.natural, image.shown, page.dpr) : 0;
+        const waste = bytes ? bytes * wasted(image.natural, image.shown, ratio) : 0;
         return resource && waste >= (image.responsive ? 12_288 : 4_096) ? [{ image, resource, waste }] : [];
       });
       const total = sum(rows.map((row) => row.waste));
@@ -883,7 +891,7 @@ const PAGE_RULES: Rule[] = [
           why: `${rows
             .slice(0, 3)
             .map(({ image }) => `${fileOf(image.url)} is ${pixels(image.natural)}, shown at ${pixels(image.shown)}`)
-            .join('; ')}${rows.length > 3 ? `; and ${rows.length - 3} more` : ''}: about ${kb(total)} of pixels no one sees.`,
+            .join('; ')}${rows.length > 3 ? `; and ${rows.length - 3} more` : ''}: about ${kb(total)} more pixels than ${screenText(page)} shows.`,
           fix,
           stake: { bytes: total },
           evidence: rows.map(({ resource }) => ({ view: 'resources' as const, label: fileOf(resource.url), entry: resource })),
