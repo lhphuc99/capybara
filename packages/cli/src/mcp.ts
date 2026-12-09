@@ -21,6 +21,7 @@ import { filterLogs, logText } from './mcp-logs.js';
 import {
   assembledAnswer,
   diagnosisText,
+  urlCheckText,
   filterMessages,
   filterRequests,
   filterStreamEvents,
@@ -300,6 +301,13 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         }
         if (omitted > 0) lines.push(`Showing the newest ${shown.length}; pass before: ${shown[0]!.seq} for older ones.`);
         if (shown.length > 0) lines.push('id  time  method  status  duration  type  url', ...shown.map((entry) => requestLine(entry, redact)));
+        // React Native's <Image> loads in native code, which reports to no inspector: say so rather than list nothing.
+        const reactNative = (meta.info.platform === 'ios' || meta.info.platform === 'android') && !isFlutterSession(meta.info);
+        if (reactNative && !requests.some((entry) => entry.initiator === 'image') && (args.type === undefined || args.type === 'image')) {
+          lines.push(
+            `${args.type === 'image' ? 'No images: ' : 'Not listed: images '}React Native's <Image> loads in native code, which records none of them. diagnose_request with url asks for one from this computer and says what its server answers.`,
+          );
+        }
         return lines.join('\n');
       }),
   );
@@ -331,13 +339,23 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     {
       title: 'Find out why a request failed',
       description:
-        "For a request a web page could not complete (CORS, DNS, refused connection, TLS, a blocked port), Capybara repeats its preflight and, for GET and HEAD, the request itself from this computer, without the app's cookies or Authorization header, and applies the browser's rules. Other methods are not sent again; their server is asked with OPTIONS.",
-      inputSchema: { session, id: z.string().describe('Id of a failed request from get_network.') },
+        "For a request a web page could not complete (CORS, DNS, refused connection, TLS, a blocked port), Capybara repeats its preflight and, for GET and HEAD, the request itself from this computer, without the app's cookies or Authorization header, and applies the browser's rules. Other methods are not sent again; their server is asked with OPTIONS. With url instead of id, it asks for that URL from this computer, without any header or cookie of the app's, and says whether it answers, through which redirects, with which status and headers, and how a text body starts: for what no inspector records, as the images React Native's <Image> loads in native code. A server that answers signed-in users differently answers differently here.",
+      inputSchema: {
+        session,
+        id: z.string().optional().describe('Id of a failed request from get_network.'),
+        url: z.string().optional().describe('An http(s) URL to ask for instead, e.g. an image the app could not load.'),
+        method: z.enum(['GET', 'HEAD']).optional().describe('With url: HEAD asks for the headers only. Default GET.'),
+      },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     (args) =>
       run(async () => {
         const { meta, requests } = await open(args.session);
+        if (args.id === undefined) {
+          if (args.url === undefined) throw new Error('Pass the id of a request from get_network, or a url to check.');
+          const diagnosis = await connection.checkUrl(meta.info.id, args.url, args.method);
+          return `${sessionHeader(meta)}\n${urlCheckText(args.url, args.method ?? 'GET', diagnosis, redact)}`;
+        }
         const entry = findRequest(requests, args.id);
         if (entry.socket) throw new Error('WebSocket connections cannot be diagnosed; get_websocket shows their error and close code.');
         return `${sessionHeader(meta)}\n${diagnosisText(entry, await connection.diagnose(meta.info.id, entry.id), redact)}`;

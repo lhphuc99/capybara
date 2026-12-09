@@ -958,6 +958,30 @@ describe('capybara mcp', () => {
     await tool('remove_session', { session: 'ai-1' });
   });
 
+  it("says React Native's images are not recorded, and checks an image's URL from this computer", async () => {
+    const images = http.createServer((_req, res) => {
+      res.writeHead(403, { 'Content-Type': 'application/xml' }).end('<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>');
+    });
+    await new Promise<void>((resolve) => images.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(images.address() as { port: number }).port}/avatars/7.png?signature=abc`;
+    const app = await otherApp({ id: 'rn-img', appName: 'Native', platform: 'ios', sdk: { name: '@capybara-devtools/react-native', version: '0.10.0' }, startedAt: 0 }, [
+      { seq: 1, ts: 1_700_000_300_000, kind: 'network.request', payload: { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://api.test/me', headers: {} } },
+    ]);
+    const { call: tool } = await connect();
+    const none = await until(() => tool('get_network', { session: 'rn-img', type: 'image' }), ({ text }) => text.includes('0 of 1'));
+    expect(none.text).toContain("No images: React Native's <Image> loads in native code, which records none of them. diagnose_request with url");
+    expect((await tool('get_network', { session: 'rn-img' })).text).toContain("Not listed: images React Native's <Image> loads in native code");
+    const checked = await tool('diagnose_request', { session: 'rn-img', url });
+    expect(checked.isError).toBe(false);
+    expect(checked.text).toContain('Verdict: status. It answers 403 Forbidden from this computer too');
+    expect(checked.text).toContain('• Body: <Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>');
+    expect((await tool('diagnose_request', { session: 'rn-img' })).text).toBe('Pass the id of a request from get_network, or a url to check.');
+    app.close();
+    await new Promise((resolve) => images.close(resolve));
+    await until(() => tool('list_sessions'), ({ text }) => !/rn-img: Native.*· connected/.test(text));
+    await tool('remove_session', { session: 'rn-img' });
+  });
+
   it('reloads an app that runs an SDK able to, and reads the session it comes back as', async () => {
     const info = { appName: 'Reloader', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '0.10.0' }, startedAt: 0, userAgent: 'test', plugins: ['console', 'app'] };
     const first = await otherApp({ ...info, id: 'reload-1' });

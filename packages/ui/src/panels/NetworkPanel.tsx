@@ -61,6 +61,8 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const { network } = session;
   const sessionId = session.meta.info.id;
+  const { info } = session.meta;
+  const reactNative = (info.platform === 'ios' || info.platform === 'android') && !isFlutterSession(info);
   const pausedAt = paused?.sessionId === sessionId ? paused.seq : undefined;
   const listed = useMemo(() => (pausedAt === undefined ? network : network.filter((entry) => entry.seq <= pausedAt)), [network, pausedAt]);
 
@@ -219,6 +221,9 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           {network.length === 0 ? (
             <EmptyMessage title="No requests yet">
               <p>Requests made with fetch, XMLHttpRequest or axios, and WebSocket connections, show up here.</p>
+              {reactNative && (
+                <p>Images that React Native's &lt;Image&gt; loads do not: native code loads them, and records none of them.</p>
+              )}
             </EmptyMessage>
           ) : (
             <div className="net-body" ref={bodyRef} role="listbox" aria-label="Requests" onScroll={onScroll} onWheel={onWheel}>

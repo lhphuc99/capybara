@@ -31,7 +31,7 @@ import {
   type ViewerToServer,
 } from '@capybara-devtools/protocol';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { diagnoseRequest } from './diagnose.js';
+import { checkUrl, diagnoseRequest } from './diagnose.js';
 import { openInEditor } from './editor.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
@@ -644,6 +644,16 @@ export function createServer(options: ServerOptions): CapybaraServer {
 
   const diagnose = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'diagnose' }>) => {
     const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    if (typeof message.url === 'string') {
+      // The server sends a request to whatever URL it is given, so only this computer may ask.
+      if (!localViewers.get(viewer)) return fail('Only the computer Capybara runs on can check a URL');
+      try {
+        const result = await checkUrl({ url: message.url, method: message.method === 'HEAD' ? 'HEAD' : 'GET' });
+        return send(viewer, { t: 'result', id: message.id, ok: true, result });
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+    }
     const session = sessions.get(message.sessionId);
     const find = <K extends 'network.request' | 'network.error'>(kind: K) =>
       session?.events.find((event): event is EventOf<K> => event.kind === kind && event.payload.id === message.requestId);

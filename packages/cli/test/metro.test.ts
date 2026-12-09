@@ -368,6 +368,16 @@ describe('Metro discovery and CDP event relay', () => {
       ['rn-xhr', 'xhr'],
       ['expo', 'other'],
     ]);
+    // An image Expo's native code loaded is "Other" too, until its response says image/png.
+    f.request('expo-image', undefined, undefined, { type: 'Other', initiator: { type: 'script' } });
+    f.finish('expo-image', 200, 'image/png');
+    f.finish('expo', 200, 'application/json');
+    await until(() => expect(f.events()).toHaveLength(6));
+    const responses = f.events().filter((e) => e.kind === 'network.response');
+    expect(responses.map((e) => [e.payload.id, e.payload.initiator])).toEqual([
+      ['expo-image', 'image'],
+      ['expo', undefined],
+    ]);
   });
 
   it('skips binary/oversized body downloads and keeps the status when a body is unavailable', async () => {

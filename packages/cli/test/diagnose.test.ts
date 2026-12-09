@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { diagnoseRequest, type DiagnoseInput } from '../src/diagnose.js';
+import { checkUrl, diagnoseRequest, type DiagnoseInput } from '../src/diagnose.js';
 
 const PAGE = 'http://localhost:6868';
 const servers: http.Server[] = [];
@@ -151,4 +151,44 @@ describe('diagnoseRequest: connection failures', () => {
     expect(blocked).toMatchObject({ verdict: 'unreachable', sent: [] });
     expect(blocked.summary).toContain('Browsers refuse to connect to port 6666');
   }, 15_000);
+});
+
+describe('checkUrl', () => {
+  it('asks for a URL with nothing of the app, and says what the server answered and why', async () => {
+    const denied = '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>';
+    const server = await api((req, res) => {
+      if (req.url?.startsWith('/old.png')) return res.writeHead(302, { Location: '/photo.png' }).end();
+      if (req.url === '/photo.png') return res.writeHead(403, { 'Content-Type': 'application/xml', 'Cache-Control': 'no-store' }).end(denied);
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': '400000' }).end(Buffer.alloc(400_000));
+    });
+    const refused = await checkUrl({ url: `${server.origin}/old.png?X-Amz-Signature=abc` });
+    expect(refused.verdict).toBe('status');
+    expect(refused.summary).toBe(
+      "It answers 403 Forbidden from this computer too, without the app's credentials, and says why in its body (below). A signed URL may have expired, the file may not be public, or the server may want a header or cookie the app does not send.",
+    );
+    expect(refused.checks).toEqual([
+      { label: 'Response', outcome: 'info', detail: `302 Found; location: /photo.png` },
+      { label: 'Redirect 1', outcome: 'fail', detail: `${server.origin}/photo.png: 403 Forbidden; content-type: application/xml; cache-control: no-store` },
+      { label: 'Body', outcome: 'info', detail: denied },
+    ]);
+    // Nothing of the app's: no cookies, no Authorization, not even a user agent.
+    expect(server.seen.map((seen) => Object.keys(seen.headers).sort())).toEqual([
+      ['connection', 'host'],
+      ['connection', 'host'],
+    ]);
+
+    const image = await checkUrl({ url: `${server.origin}/fine.png` });
+    expect(image).toMatchObject({ verdict: 'ok', checks: [{ label: 'Response', outcome: 'info', detail: '200 OK; content-type: image/png; content-length: 400000' }] });
+    expect(image.summary).toContain("It answers 200 OK (image/png) from this computer, without the app's credentials.");
+  });
+
+  it('says when nothing answers, and checks only http and https', async () => {
+    const closed = http.createServer();
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise((resolve) => closed.close(resolve));
+    const gone = await checkUrl({ url: `http://127.0.0.1:${port}/a.png` });
+    expect(gone).toMatchObject({ verdict: 'unreachable', summary: `Nothing is listening on 127.0.0.1:${port} (connection refused), from this computer too.` });
+    expect((await checkUrl({ url: 'file:///etc/hosts' })).summary).toBe('Only http and https URLs can be checked, not file:');
+  });
 });

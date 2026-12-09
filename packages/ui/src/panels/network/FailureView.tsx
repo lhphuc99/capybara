@@ -12,6 +12,7 @@ type DiagnosisState =
 const VERDICTS: Record<NetworkDiagnosis['verdict'], string> = {
   cors: 'Blocked by CORS',
   unreachable: 'The server could not be reached',
+  status: 'The server refuses it from this computer too',
   ok: 'CORS allows this request',
   unknown: 'Capybara could not check this request',
 };

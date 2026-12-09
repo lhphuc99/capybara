@@ -212,6 +212,8 @@ export interface NetworkResponsePayload {
   streaming?: true;
   /** The body stopped before its end; `body` holds what came. */
   cut?: NetworkCut;
+  /** What the request turned out to be once its response came, as an image told by its content type. */
+  initiator?: NetworkInitiator;
 }
 
 /**
@@ -1084,7 +1086,8 @@ export interface DiagnosisCheck {
 
 /** The result of a `diagnose` request: the server repeats the request's CORS steps from the dev machine. */
 export interface NetworkDiagnosis {
-  verdict: 'cors' | 'unreachable' | 'ok' | 'unknown';
+  /** `status`: the server answers with an error status, from Capybara's computer too. */
+  verdict: 'cors' | 'unreachable' | 'status' | 'ok' | 'unknown';
   summary: string;
   checks: DiagnosisCheck[];
   /** Requests the server sent, e.g. "OPTIONS https://api.example.com/me". */
@@ -1103,7 +1106,8 @@ export type ViewerToServer =
   | { t: 'history'; sessionId: string; parts?: true }
   | { t: 'command'; id: string; sessionId: string; plugin: string; method: string; params?: unknown }
   /** Answered with a CommandResult whose `result` is a NetworkDiagnosis. */
-  | { t: 'diagnose'; id: string; sessionId: string; requestId: string }
+  /** A recorded request by `requestId`, or a `url` asked for on its own (viewers on the server's computer only). */
+  | { t: 'diagnose'; id: string; sessionId: string; requestId?: string; url?: string; method?: 'GET' | 'HEAD' }
   /**
    * Without a scope, clears everything the session recorded but the sockets still open, which stay without their
    * messages. Servers that do not know a scope clear everything: `ServerInfo.clear` lists the ones a server knows.

@@ -315,6 +315,15 @@ function messageText(message: SocketMessage, redact: Redactor): string {
   return redact.text(data.text);
 }
 
+/** What asking for a URL on its own found. */
+export function urlCheckText(url: string, method: string, diagnosis: NetworkDiagnosis, redact: Redactor): string {
+  const marks = { pass: '✓', fail: '✗', info: '•' } as const;
+  const lines = [`${method} ${redact.url(url)}`, `Verdict: ${diagnosis.verdict}. ${diagnosis.summary}`];
+  if (diagnosis.checks.length > 0) lines.push('', 'Checks:', ...diagnosis.checks.map((check) => `  ${marks[check.outcome]} ${check.label}: ${redact.tokens(check.detail)}`));
+  if (diagnosis.sent.length > 0) lines.push('', 'Sent from this computer:', ...diagnosis.sent.map((line) => `  ${redact.url(line)}`));
+  return lines.join('\n');
+}
+
 export function diagnosisText(entry: NetworkEntry, diagnosis: NetworkDiagnosis, redact: Redactor): string {
   const marks = { pass: '✓', fail: '✗', info: '•' } as const;
   const lines = [

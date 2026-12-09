@@ -1,5 +1,5 @@
 import { serialize } from '@capybara-devtools/core';
-import { isUnhandledRejection, type BodyPreview, type LogPayload, type SerializedValue } from '@capybara-devtools/protocol';
+import { isUnhandledRejection, type BodyPreview, type LogPayload, type NetworkInitiator, type SerializedValue } from '@capybara-devtools/protocol';
 import {
   headerValue,
   initiatorOf,
@@ -84,6 +84,7 @@ interface LoadingFailed {
 export interface Request {
   start: number;
   ignored: boolean;
+  initiator?: NetworkInitiator;
   response?: ResponseReceived['response'];
   responseAt?: number;
   streaming?: ReturnType<typeof setTimeout>;
@@ -159,14 +160,15 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
       // Redirects reuse the id; the first request stands for the chain.
       if (context.requests.has(requestId)) return;
       const ignored = isDevServerRequest(request.url, context.metroPort);
-      context.requests.set(requestId, { start: timestamp, ignored });
+      const kind = initiatorOf(type, initiator);
+      context.requests.set(requestId, { start: timestamp, ignored, initiator: kind });
       if (ignored) return;
       const headers = request.headers ?? {};
       session.emit(
         'network.request',
         {
           id: requestId,
-          initiator: initiatorOf(type, initiator),
+          initiator: kind,
           method: request.method,
           url: request.url,
           headers,
@@ -219,6 +221,8 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
         headers,
         body: await readBody(requestId, contentType, encodedDataLength, context),
         duration: elapsed(request.start, request.responseAt ?? timestamp),
+        // Expo reports every request as "Other", the images its native code loads too: their content type tells.
+        ...(request.initiator === 'other' && /^image\//i.test(contentType ?? '') && { initiator: 'image' as const }),
       });
       return;
     }

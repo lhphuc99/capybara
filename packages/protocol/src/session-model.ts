@@ -234,6 +234,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           responseBody: p.body,
           duration: p.duration,
           ...(p.cut && { cut: p.cut }),
+          ...(p.initiator && { initiator: p.initiator }),
         };
         // A last line without a newline still counts once the body is in.
         if (!p.streaming && entry.stream?.format === 'ndjson' && entry.stream.parser) {

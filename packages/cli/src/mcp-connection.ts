@@ -117,6 +117,11 @@ export class ViewerConnection {
     return this.request((id) => ({ t: 'diagnose', id, sessionId, requestId }), DIAGNOSE_TIMEOUT_MS);
   }
 
+  /** A URL asked for from the server's computer, without anything of the app's. */
+  checkUrl(sessionId: string, url: string, method: 'GET' | 'HEAD' = 'GET'): Promise<NetworkDiagnosis> {
+    return this.request((id) => ({ t: 'diagnose', id, sessionId, url, method }), DIAGNOSE_TIMEOUT_MS);
+  }
+
   /** Script positions of a web page mapped to its source files by the server, null where nothing maps. */
   locate(sessionId: string, positions: ScriptPosition[]): Promise<Array<SourcePosition | null>> {
     return this.request((id) => ({ t: 'locate', id, sessionId, positions }), TIMEOUT_MS);
