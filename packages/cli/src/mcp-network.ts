@@ -1,12 +1,19 @@
 import {
+  assembleText,
   formatBytes,
   graphqlSocketLabel,
   operationErrors,
   operationLabel,
+  STREAM_PROTOCOL_TITLES,
+  streamLabel,
+  streamStats,
   type BodyPreview,
+  type NetworkCut,
   type NetworkDiagnosis,
   type NetworkEntry,
   type SocketMessage,
+  type StreamEvent,
+  type StreamInfo,
 } from '@capybara-devtools/protocol';
 import type { Redactor } from './mcp-redact.js';
 import { clock, duration, indent, parseJson, searchMatcher, truncate } from './mcp-text.js';
@@ -18,7 +25,8 @@ export interface NetworkQuery {
   method?: string;
   status?: string;
   errors?: boolean;
-  type?: NetworkEntry['initiator'];
+  /** `stream`: responses whose body streamed, and EventSources. */
+  type?: NetworkEntry['initiator'] | 'stream';
   minDuration?: number;
   after?: number;
   before?: number;
@@ -29,7 +37,7 @@ export function filterRequests(requests: NetworkEntry[], query: NetworkQuery, re
   const status = statusFilter(query.status);
   return requests.filter((entry) => {
     if (query.method && entry.method.toUpperCase() !== query.method.toUpperCase()) return false;
-    if (query.type && entry.initiator !== query.type) return false;
+    if (query.type === 'stream' ? !isStream(entry) : query.type && entry.initiator !== query.type) return false;
     if (query.errors && !isError(entry)) return false;
     if (status && !status(entry)) return false;
     if (query.minDuration !== undefined && (entry.duration ?? 0) < query.minDuration) return false;
@@ -46,11 +54,22 @@ function contentText(entry: NetworkEntry, redact: Redactor): string {
   const headers = (record: Record<string, string> | undefined) => Object.entries(redact.headers(record)).map(([name, value]) => `${name}: ${value}`);
   const bodies = [entry.requestBody, entry.responseBody].filter((body) => body?.text !== undefined).map((body) => bodyText(body, redact, 'full'));
   const messages = entry.socket?.messages.flatMap((message) => (message.data.text === undefined ? [] : [redact.text(message.data.text)])) ?? [];
-  return [...headers(entry.requestHeaders), ...headers(entry.responseHeaders), ...bodies, entry.error ?? '', ...messages].join('\n');
+  const events = entry.stream?.events.map((event) => eventText(event, redact)) ?? [];
+  return [...headers(entry.requestHeaders), ...headers(entry.responseHeaders), ...bodies, entry.error ?? '', ...messages, ...events].join('\n');
+}
+
+function isStream(entry: NetworkEntry): boolean {
+  return entry.stream !== undefined || entry.responseBody?.kind === 'stream';
 }
 
 function isError(entry: NetworkEntry): boolean {
-  return entry.state === 'failed' || (!entry.socket && (entry.status ?? 0) >= 400) || answerErrors(entry).length > 0;
+  return (
+    entry.state === 'failed' ||
+    (!entry.socket && (entry.status ?? 0) >= 400) ||
+    answerErrors(entry).length > 0 ||
+    entry.cut?.reason === 'failed' ||
+    entry.queued === false
+  );
 }
 
 /** Errors a GraphQL or JSON-RPC API answered with under a 2xx status. */
@@ -89,6 +108,8 @@ export function requestLine(entry: NetworkEntry, redact: Redactor): string {
 const SOCKET_STATES: Record<NetworkEntry['state'], string> = { pending: 'connecting', open: 'open', done: 'closed', failed: 'failed' };
 
 function statusLabel(entry: NetworkEntry): string {
+  if (entry.oneWay) return entry.queued === false ? 'not queued' : 'sent';
+  if (entry.initiator === 'eventsource') return SOCKET_STATES[entry.state];
   if (entry.socket) {
     const state = SOCKET_STATES[entry.state];
     return entry.socket.closeCode !== undefined ? `${state} ${entry.socket.closeCode}` : state;
@@ -109,7 +130,79 @@ function requestNote(entry: NetworkEntry, redact: Redactor): string {
     return `  ← ${parts.filter(Boolean).join(', ')}`;
   }
   if (entry.state === 'failed') return `  ← ${entry.error}${entry.failure?.cause ? ` [${entry.failure.cause}]` : ''}`;
+  if (entry.oneWay) return '  ← a beacon: no response';
+  if (entry.stream) {
+    const { stream } = entry;
+    const parts = [`stream of ${stream.received} ${stream.received === 1 ? 'event' : 'events'}`, stream.reconnects && `connected again ${stream.reconnects}×`, entry.cut && cutText(entry.cut)];
+    return `  ← ${parts.filter(Boolean).join(', ')}`;
+  }
   return '';
+}
+
+function cutText(cut: NetworkCut): string {
+  const why = cut.reason === 'cancelled' ? 'the app stopped reading' : cut.reason === 'aborted' ? 'the app aborted it' : `it failed${cut.message ? `: ${cut.message}` : ''}`;
+  return `cut after ${duration(cut.after)}: ${why}`;
+}
+
+/** The parts of a stream an assistant reads first: what it came to, how it went, and how it ended. */
+export function streamSummary(entry: NetworkEntry & { stream: StreamInfo }): string[] {
+  const { stream } = entry;
+  const stats = streamStats(stream, entry.ts);
+  const format = { sse: 'server-sent events', ndjson: 'NDJSON lines', text: 'parts of text' }[stream.format];
+  const facts = [
+    `${stream.received} ${format}`,
+    stream.bytes > 0 && formatBytes(stream.bytes),
+    stats.firstAfter !== undefined && `the first after ${duration(stats.firstAfter)}`,
+    stats.longestGap !== undefined && `longest wait ${duration(stats.longestGap)}`,
+    stream.lastEventId && `last event id ${stream.lastEventId}`,
+    stream.reconnects && `connected again ${stream.reconnects}×`,
+    stream.dropped > 0 && `the oldest ${stream.dropped} not kept`,
+    stream.skippedBytes && `${formatBytes(stream.skippedBytes)} left out by the SDK`,
+    stream.skippedEvents && `${stream.skippedEvents} events left out by the SDK`,
+    entry.streaming && 'still arriving',
+  ];
+  return [`Stream: ${facts.filter(Boolean).join(', ')}.`, ...(entry.cut ? [`It was ${cutText(entry.cut)}.`] : [])];
+}
+
+/** One event of a stream: its number in the stream, the time from the request start, its label and its data. */
+export function streamEventLine(stream: StreamInfo, index: number, start: number, redact: Redactor, max = 600): string {
+  const event: StreamEvent = stream.events[index]!;
+  const id = event.id !== undefined ? ` id ${event.id}` : '';
+  return `#${stream.dropped + index + 1} +${duration(event.ts - start)} ${streamLabel(event, stream.format)}${id}  ${truncate(eventText(event, redact), max)}`;
+}
+
+/** The text of an AI answer the stream carried, put together from its deltas, when its protocol is known. */
+export function assembledAnswer(stream: StreamInfo, redact: Redactor, max = 4_000): string[] {
+  const assembled = assembleText(stream);
+  if (!assembled) return [];
+  const note = assembled.partial ? ' (some events were not kept, so parts are missing)' : '';
+  return [`Answer put together from its text deltas (${STREAM_PROTOCOL_TITLES[assembled.protocol]})${note}:`, indent(truncate(redact.tokens(assembled.text), max), '  ')];
+}
+
+/** An event's data as shown: credentials hidden by their key in JSON, and by their shape in any text. */
+function eventText(event: StreamEvent, redact: Redactor): string {
+  return redact.tokens(redact.text(event.data));
+}
+
+export interface StreamQuery {
+  label?: string;
+  search?: string;
+  /** Only events after this number, as streamEventLine numbers them. */
+  after?: number;
+}
+
+/** The indexes in `stream.events` of the events that match. */
+export function filterStreamEvents(stream: StreamInfo, query: StreamQuery, redact: Redactor): number[] {
+  const matcher = searchMatcher(query.search);
+  const indexes: number[] = [];
+  stream.events.forEach((event, index) => {
+    if (query.after !== undefined && stream.dropped + index + 1 <= query.after) return;
+    const label = streamLabel(event, stream.format);
+    if (query.label && label !== query.label) return;
+    if (matcher && !matcher.test(`${label} ${eventText(event, redact)}`)) return;
+    indexes.push(index);
+  });
+  return indexes;
 }
 
 export type BodyMode = 'none' | 'preview' | 'full';
@@ -145,14 +238,34 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
     lines.push(`${socket.messages.length} messages; call get_websocket with this id to read them.`);
     return lines.join('\n');
   }
-  lines.push('', 'Request headers:', ...headerLines(redact.headers(entry.requestHeaders)));
-  if (body !== 'none') lines.push('', `Request body${bodyMeta(entry.requestBody)}:`, indent(bodyText(entry.requestBody, redact, body), '  '));
+  if (entry.oneWay) lines.push(entry.queued === false ? 'A beacon the browser would not queue, as past 64 KB: it was not sent.' : 'A beacon: the browser queued it, and the app gets no response.');
+  if (entry.initiator !== 'eventsource') {
+    lines.push('', 'Request headers:', ...headerLines(redact.headers(entry.requestHeaders)));
+    if (body !== 'none') lines.push('', `Request body${bodyMeta(entry.requestBody)}:`, indent(bodyText(entry.requestBody, redact, body), '  '));
+  }
   if (entry.responseHeaders) lines.push('', 'Response headers:', ...headerLines(redact.headers(entry.responseHeaders)));
+  if (entry.stream) {
+    const { stream } = entry;
+    const last = stream.events.length - Math.min(STREAM_EVENTS_SHOWN, stream.events.length);
+    lines.push('', ...streamSummary(entry as NetworkEntry & { stream: StreamInfo }));
+    if (stream.events.length > 0) {
+      lines.push(
+        `The last ${stream.events.length - last} events (get_stream reads all of them, with filters):`,
+        ...stream.events.slice(last).map((_, offset) => `  ${streamEventLine(stream, last + offset, entry.ts, redact, 300)}`),
+      );
+    }
+    const answer = assembledAnswer(stream, redact);
+    if (answer.length > 0) lines.push('', ...answer);
+    // An event stream's body is its events.
+    if (entry.responseBody?.kind === 'stream') return lines.join('\n');
+  }
   if (body !== 'none' && (entry.responseHeaders || entry.responseBody)) {
     lines.push('', `Response body${bodyMeta(entry.responseBody)}:`, indent(bodyText(entry.responseBody, redact, body), '  '));
   }
   return lines.join('\n');
 }
+
+const STREAM_EVENTS_SHOWN = 20;
 
 function headerLines(headers: Record<string, string>): string[] {
   const entries = Object.entries(headers);

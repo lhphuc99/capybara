@@ -1236,6 +1236,19 @@ code {
   background: var(--bg-selected);
 }
 
+.ws-list.events .ws-row {
+  grid-template-columns: minmax(60px, 150px) minmax(0, 1fr) 64px 72px;
+}
+
+.ev-label {
+  color: var(--info);
+  white-space: nowrap;
+}
+
+.ev-dropped {
+  margin: 4px 12px;
+}
+
 .ws-row.sent .ws-dir {
   color: var(--ok);
 }

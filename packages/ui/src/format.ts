@@ -69,8 +69,10 @@ export function splitUrl(url: string): { path: string; host: string } {
 
 /** `warn`: a GraphQL or JSON-RPC answer that holds errors under a 2xx status. */
 export function statusTone(entry: NetworkEntry): 'ok' | 'redirect' | 'warn' | 'error' | 'pending' {
+  if (entry.oneWay) return entry.queued === false ? 'error' : 'ok';
+  if (entry.initiator === 'eventsource' && entry.state !== 'failed') return entry.state === 'pending' ? 'pending' : 'ok';
   if (entry.state === 'pending' && !entry.streaming) return 'pending';
-  if (entry.state === 'failed' || (entry.status ?? 0) >= 400) return 'error';
+  if (entry.state === 'failed' || (entry.status ?? 0) >= 400 || entry.cut?.reason === 'failed') return 'error';
   if ((entry.status ?? 0) >= 300) return 'redirect';
   if (responseErrors(entry).length > 0) return 'warn';
   return 'ok';

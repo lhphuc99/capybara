@@ -11,12 +11,13 @@ import { clearSession, type NetworkEntry, type SessionState } from '../store';
 import { RequestDetail } from './network/RequestDetail';
 import { SocketDetail, type SocketEntry } from './network/SocketDetail';
 
-type Filter = 'all' | 'fetch-xhr' | 'ws' | 'failed';
+type Filter = 'all' | 'fetch-xhr' | 'ws' | 'streams' | 'failed';
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'fetch-xhr', label: 'Fetch/XHR' },
   { id: 'ws', label: 'WS' },
+  { id: 'streams', label: 'Streams' },
   { id: 'failed', label: 'Failed' },
 ];
 
@@ -36,6 +37,7 @@ function contentText(entry: NetworkEntry): string {
       entry.responseBody?.text,
       entry.error,
       ...(entry.socket?.messages.map((message) => message.data.text) ?? []),
+      ...(entry.stream?.events.map((event) => event.data) ?? []),
     ]
       .filter(Boolean)
       .join('\n');
@@ -68,6 +70,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
       listed.filter((entry) => {
         if (filter === 'fetch-xhr' && !isFetchOrXhr(entry.initiator)) return false;
         if (filter === 'ws' && entry.initiator !== 'websocket') return false;
+        if (filter === 'streams' && !entry.stream && entry.responseBody?.kind !== 'stream') return false;
         // Like get_network's errors: a GraphQL or JSON-RPC answer holding errors under a 200 counts.
         if (filter === 'failed' && !['error', 'warn'].includes(statusTone(entry))) return false;
         if (!matcher) return true;
@@ -285,8 +288,8 @@ function NetworkRow({
       onKeyDown={(event) => onKey(event, index)}
       title={entry.url}
     >
-      <span className="net-status">
-        {entry.state === 'pending' ? (entry.streaming ? entry.status : 'pending') : entry.state === 'failed' ? failedLabel(entry) : entry.status}
+      <span className="net-status" title={entry.oneWay && entry.queued === false ? 'The browser did not queue this beacon, as past 64 KB' : undefined}>
+        {statusCell(entry)}
       </span>
       <span>{entry.method}</span>
       <span className="net-path">
@@ -300,6 +303,16 @@ function NetworkRow({
       <span className="num">{entry.streaming ? 'streaming' : entry.state === 'open' ? 'open' : formatDuration(entry.duration)}</span>
     </div>
   );
+}
+
+/** What the Status column says: the status code, or what a request without one is doing. */
+function statusCell(entry: NetworkEntry): string | number | undefined {
+  // "not queued" does not fit the column; the row's title and the detail say it in full.
+  if (entry.oneWay) return entry.queued === false ? 'refused' : 'sent';
+  if (entry.state === 'failed') return failedLabel(entry);
+  if (entry.initiator === 'eventsource') return entry.state === 'open' ? 'open' : entry.state === 'pending' ? 'connecting' : 'closed';
+  if (entry.state === 'pending') return entry.streaming ? entry.status : 'pending';
+  return entry.status;
 }
 
 function failedLabel(entry: NetworkEntry): string {

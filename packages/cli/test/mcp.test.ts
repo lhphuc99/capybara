@@ -299,6 +299,7 @@ describe('capybara mcp', () => {
       'get_state',
       'get_state_actions',
       'get_storage',
+      'get_stream',
       'get_websocket',
       'list_sessions',
     ];
@@ -913,6 +914,48 @@ describe('capybara mcp', () => {
     gql.close();
     await until(() => tool('list_sessions'), ({ text }) => !/gql-1: Graph.*· connected/.test(text));
     await tool('remove_session', { session: 'gql-1' });
+  });
+
+  it('reads streamed answers and EventSources, event by event, with the answer put together', async () => {
+    const at = 1_700_000_200_000;
+    const event = (seq: number, kind: string, payload: object, delay = 0) => ({ seq, ts: at + seq * 100 + delay, kind, payload });
+    const sse = (name: string, data: object) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+    const delta = (text: string) => sse('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+    const app = await otherApp({ id: 'ai-1', appName: 'Chat', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 0 }, [
+      event(1, 'network.request', { id: 's1', initiator: 'fetch', method: 'POST', url: 'http://api.test/v1/messages', headers: {} }),
+      event(2, 'network.response', { id: 's1', status: 200, headers: { 'content-type': 'text/event-stream' }, duration: 100, streaming: true }),
+      event(3, 'network.chunk', { id: 's1', text: sse('message_start', { type: 'message_start' }) + delta('Hello'), size: 150 }),
+      event(4, 'network.chunk', { id: 's1', text: delta(' sk_live_1234567890abcdef'), size: 90 }),
+      event(5, 'network.response', { id: 's1', status: 200, headers: { 'content-type': 'text/event-stream' }, duration: 100, body: { kind: 'stream', summary: 'Event stream', size: 240 }, cut: { reason: 'cancelled', message: 'stop', after: 450 } }),
+      event(6, 'sse.connect', { id: 'e1', url: 'http://api.test/updates?token=abc' }),
+      event(7, 'sse.open', { id: 'e1', duration: 20 }),
+      event(8, 'sse.events', { id: 'e1', events: [{ event: 'price', data: '{"p":1}', lastEventId: '4', at: at + 800 }] }),
+      event(9, 'network.request', { id: 'b1', initiator: 'beacon', method: 'POST', url: 'http://api.test/collect', headers: {}, oneWay: true, queued: false }),
+    ]);
+    const { call: tool } = await connect();
+    const list = await until(() => tool('get_network', { session: 'ai-1' }), ({ text }) => text.includes('3 of 3'));
+    expect(list.text).toContain('http://api.test/v1/messages  ← stream of 3 events, cut after 450 ms: the app stopped reading');
+    expect(list.text).toMatch(/not queued.*beacon.*http:\/\/api\.test\/collect {2}← a beacon: no response/);
+    expect((await tool('get_network', { session: 'ai-1', type: 'stream' })).text).toContain('2 of 3');
+    expect((await tool('get_network', { session: 'ai-1', errors: true })).text).toContain('1 of 3');
+
+    const detail = await tool('get_request', { session: 'ai-1', id: 's1' });
+    expect(detail.text).toContain('Stream: 3 server-sent events, 240 B, the first after 200 ms, longest wait 100 ms.\nIt was cut after 450 ms: the app stopped reading.');
+    expect(detail.text).toContain('#2 +200 ms content_block_delta  {"type":"content_block_delta"');
+    expect(detail.text).toContain('Answer put together from its text deltas (Anthropic Messages):\n  Hello ');
+    expect(detail.text).not.toContain('sk_live_1234567890abcdef');
+    expect(detail.text).not.toContain('Response body');
+
+    const stream = await tool('get_stream', { session: 'ai-1', id: 's1', label: 'content_block_delta' });
+    expect(stream.text).toContain('2 of 3 events kept match.');
+    expect(stream.text).toContain('#3 +300 ms content_block_delta');
+    expect(stream.text).not.toContain('Answer put together');
+    expect((await tool('get_stream', { session: 'ai-1', id: 'e1' })).text).toContain('#1 +200 ms price id 4  {"p":1}');
+    expect((await tool('get_stream', { session: 'ai-1', id: 'b1' })).text).toContain('b1 has no streamed body; get_request reads it.');
+    expect((await tool('get_websocket', { session: 'ai-1', id: 's1' })).text).toContain('s1 is a stream; get_stream reads its events.');
+    app.close();
+    await until(() => tool('list_sessions'), ({ text }) => !/ai-1: Chat.*· connected/.test(text));
+    await tool('remove_session', { session: 'ai-1' });
   });
 
   it('reloads an app that runs an SDK able to, and reads the session it comes back as', async () => {

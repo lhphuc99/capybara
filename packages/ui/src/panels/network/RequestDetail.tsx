@@ -1,15 +1,24 @@
 import { useState, type ReactNode } from 'react';
 import { CopyButton } from '../../components/CopyButton';
 import { formatDuration, formatTime, responseErrors, toCurl } from '../../format';
-import type { NetworkEntry, SessionState } from '../../store';
+import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
 import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
+import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
 
-type DetailTab = 'headers' | 'request' | 'response' | 'timing';
+type DetailTab = 'events' | 'headers' | 'request' | 'response' | 'timing';
 
-const TAB_LABELS: Record<DetailTab, string> = { headers: 'Headers', request: 'Request', response: 'Response', timing: 'Timing' };
+const TAB_LABELS: Record<DetailTab, string> = { events: 'Events', headers: 'Headers', request: 'Request', response: 'Response', timing: 'Timing' };
+
+/** An EventSource has events and no body; a beacon has no response; a body that streamed has events first. */
+function tabsOf(entry: NetworkEntry): DetailTab[] {
+  if (entry.initiator === 'eventsource') return ['events', 'headers'];
+  if (entry.oneWay) return ['headers', 'request'];
+  const streamed = entry.stream !== undefined || entry.responseBody?.kind === 'stream';
+  return streamed ? ['events', 'headers', 'request', 'response', 'timing'] : ['headers', 'request', 'response', 'timing'];
+}
 
 export function RequestDetail({
   entry,
@@ -22,14 +31,17 @@ export function RequestDetail({
   onClose: () => void;
   resize: ReactNode;
 }) {
-  const [tab, setTab] = useState<DetailTab>('response');
+  const tabs = tabsOf(entry);
+  const [chosen, setTab] = useState<DetailTab>(() => (tabs.includes('events') ? 'events' : entry.oneWay ? 'request' : 'response'));
+  const tab = tabs.includes(chosen) ? chosen : tabs[0]!;
+  const serverVersion = useStore((s) => s.server?.version);
 
   return (
     <aside className="detail">
       {resize}
       <div className="detail-head">
         <div className="subtabs" role="tablist">
-          {(Object.keys(TAB_LABELS) as DetailTab[]).map((id) => (
+          {tabs.map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
               {TAB_LABELS[id]}
             </button>
@@ -49,7 +61,9 @@ export function RequestDetail({
           </button>
         </div>
       </div>
-      <div className="detail-body">
+      {tab === 'events' &&
+        (entry.stream ? <StreamEvents entry={entry as StreamEntry} /> : <NoStreamEvents session={session} serverVersion={serverVersion} />)}
+      <div className="detail-body" hidden={tab === 'events'}>
         {tab === 'headers' && <HeadersTab entry={entry} />}
         {tab === 'request' &&
           (entry.operation?.kind === 'graphql' ? (
@@ -66,7 +80,11 @@ export function RequestDetail({
             <>
               {entry.streaming && <p className="note">Still arriving; this is what has come so far.</p>}
               {entry.operation && <OperationErrors errors={responseErrors(entry)} operation={entry.operation} status={entry.status} />}
-              <BodyView body={entry.responseBody} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
+              {entry.stream && <StreamResponse entry={entry as StreamEntry} />}
+              {/* An event stream's body is its events, shown above and in the Events tab. */}
+              {!(entry.stream && entry.responseBody?.kind === 'stream') && (
+                <BodyView body={entry.responseBody} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
+              )}
             </>
           ))}
         {tab === 'timing' && <TimingTab entry={entry} session={session} />}
@@ -75,20 +93,23 @@ export function RequestDetail({
   );
 }
 
+function statusText(entry: NetworkEntry): string {
+  if (entry.oneWay) return entry.queued === false ? 'Not queued: the browser would not take it, as past 64 KB' : 'Queued by the browser; a beacon gets no response';
+  if (entry.initiator === 'eventsource') {
+    if (entry.state === 'open') return 'Open';
+    if (entry.state === 'pending') return entry.stream?.reconnects ? 'Connecting again' : 'Connecting';
+    return entry.state === 'failed' ? `Failed: ${entry.error ?? ''}` : 'Closed';
+  }
+  if (entry.state === 'pending') return entry.streaming ? `${entry.status ?? ''} ${entry.statusText ?? ''} (body still arriving)`.trim() : 'Pending';
+  if (entry.state === 'failed') return `Failed: ${entry.error ?? ''}`;
+  return `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim();
+}
+
 function HeadersTab({ entry }: { entry: NetworkEntry }) {
   const general: Array<[string, string]> = [
     ['URL', entry.url],
     ['Method', entry.method],
-    [
-      'Status',
-      entry.state === 'pending'
-        ? entry.streaming
-          ? `${entry.status ?? ''} ${entry.statusText ?? ''} (body still arriving)`.trim()
-          : 'Pending'
-        : entry.state === 'failed'
-          ? `Failed: ${entry.error ?? ''}`
-          : `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim(),
-    ],
+    ['Status', statusText(entry)],
     ['Started', formatTime(entry.ts)],
     ['Duration', formatDuration(entry.duration)],
     ['Initiator', entry.initiator],

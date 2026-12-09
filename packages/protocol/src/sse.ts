@@ -128,3 +128,99 @@ export function parseLines(state: { line: string }, text: string, ts: number): S
   }
   return events;
 }
+
+/** The `type` of a JSON object, or its `object` (as OpenAI's chunks say what they are); undefined for other data. */
+function jsonKind(data: string): { value: Record<string, any>; kind?: string } | undefined {
+  if (data.length > 65_536 || data.charCodeAt(0) !== 123) return undefined;
+  try {
+    const value = JSON.parse(data) as unknown;
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const { type, object } = value as { type?: unknown; object?: unknown };
+    const kind = typeof type === 'string' ? type : typeof object === 'string' ? object : undefined;
+    return { value: value as Record<string, any>, ...(kind && { kind }) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** What an event is called in a list: its event name, the type its JSON gives, or what kind of part it is. */
+export function streamLabel(event: StreamEvent, format: StreamFormat): string {
+  if (event.event) return event.event;
+  const kind = jsonKind(event.data)?.kind;
+  if (kind) return kind.slice(0, 80);
+  if (format === 'sse') return event.data === '[DONE]' ? '[DONE]' : 'message';
+  return format === 'ndjson' ? 'line' : 'text';
+}
+
+export type StreamProtocol = 'anthropic' | 'ai-sdk' | 'openai-chat' | 'openai-responses';
+
+export const STREAM_PROTOCOL_TITLES: Record<StreamProtocol, string> = {
+  anthropic: 'Anthropic Messages',
+  'ai-sdk': 'AI SDK UI message stream',
+  'openai-chat': 'OpenAI Chat Completions',
+  'openai-responses': 'OpenAI Responses',
+};
+
+export interface AssembledText {
+  protocol: StreamProtocol;
+  text: string;
+  /** Events were dropped or left out, so the text misses parts. */
+  partial: boolean;
+}
+
+/**
+ * The text an AI answer streamed, for the protocols whose text deltas are known: Anthropic's content_block_delta with
+ * a text_delta, the AI SDK's text-delta, OpenAI's response.output_text.delta and chat.completion.chunk. Others give
+ * undefined: their events are shown as they came.
+ */
+export function assembleText(stream: Pick<StreamInfoLike, 'format' | 'events' | 'dropped' | 'skippedBytes'>): AssembledText | undefined {
+  if (stream.format !== 'sse') return undefined;
+  let protocol: StreamProtocol | undefined;
+  let text = '';
+  for (const event of stream.events) {
+    const parsed = jsonKind(event.data);
+    if (!parsed) continue;
+    const { value, kind } = parsed;
+    if (kind === 'content_block_delta') {
+      if (value.delta?.type === 'text_delta' && typeof value.delta.text === 'string') {
+        protocol ??= 'anthropic';
+        text += value.delta.text;
+      }
+    } else if (kind === 'text-delta' && typeof value.delta === 'string') {
+      protocol ??= 'ai-sdk';
+      text += value.delta;
+    } else if (kind === 'response.output_text.delta' && typeof value.delta === 'string') {
+      protocol ??= 'openai-responses';
+      text += value.delta;
+    } else if (kind === 'chat.completion.chunk') {
+      protocol ??= 'openai-chat';
+      const content = value.choices?.[0]?.delta?.content;
+      if (typeof content === 'string') text += content;
+    }
+  }
+  return protocol && { protocol, text, partial: stream.dropped > 0 || (stream.skippedBytes ?? 0) > 0 };
+}
+
+export interface StreamStats {
+  /** Milliseconds from the start of the request to the first event. */
+  firstAfter?: number;
+  /** The longest silence between two events, in milliseconds. */
+  longestGap?: number;
+}
+
+/** When the first event came and the longest wait between two, from the events kept. */
+export function streamStats(stream: Pick<StreamInfoLike, 'events' | 'dropped'>, start: number): StreamStats {
+  const [first] = stream.events;
+  if (!first) return {};
+  let longestGap = 0;
+  for (let i = 1; i < stream.events.length; i++) longestGap = Math.max(longestGap, stream.events[i]!.ts - stream.events[i - 1]!.ts);
+  return { ...(stream.dropped === 0 && { firstAfter: Math.max(0, first.ts - start) }), ...(stream.events.length > 1 && { longestGap }) };
+}
+
+/** The parts of a stream these helpers read, as the session model keeps it. */
+interface StreamInfoLike {
+  format: StreamFormat;
+  events: StreamEvent[];
+  dropped: number;
+  skippedBytes?: number;
+}

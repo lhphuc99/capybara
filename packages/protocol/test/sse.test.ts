@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { finishLines, newSseState, parseLines, parseSse, streamFormat } from '../src/index.js';
+import { assembleText, finishLines, newSseState, parseLines, parseSse, streamFormat, streamLabel, streamStats } from '../src/index.js';
 
 /** Parses `parts` one after another, each at the next millisecond. */
 function sse(...parts: string[]) {
@@ -60,5 +60,52 @@ describe('streamFormat', () => {
     expect(streamFormat('application/jsonl')).toBe('ndjson');
     expect(streamFormat('application/json')).toBe('text');
     expect(streamFormat(undefined)).toBe('text');
+  });
+});
+
+describe('streamLabel and assembleText', () => {
+  const sseStream = (events: Array<{ event?: string; data: string }>) => ({
+    format: 'sse' as const,
+    events: events.map((event, index) => ({ ts: index, ...event })),
+    dropped: 0,
+  });
+
+  it('labels events by name, by the type their JSON gives, or by what they are', () => {
+    expect(streamLabel({ ts: 0, event: 'ping', data: '{"type":"ping"}' }, 'sse')).toBe('ping');
+    expect(streamLabel({ ts: 0, data: '{"type":"text-delta","delta":"Hi"}' }, 'sse')).toBe('text-delta');
+    expect(streamLabel({ ts: 0, data: '{"object":"chat.completion.chunk","choices":[]}' }, 'sse')).toBe('chat.completion.chunk');
+    expect(streamLabel({ ts: 0, data: '[DONE]' }, 'sse')).toBe('[DONE]');
+    expect(streamLabel({ ts: 0, data: 'hello' }, 'sse')).toBe('message');
+    expect(streamLabel({ ts: 0, data: '{"i":1}' }, 'ndjson')).toBe('line');
+    expect(streamLabel({ ts: 0, data: 'part' }, 'text')).toBe('text');
+  });
+
+  it('assembles the text of the AI streams it knows, and nothing for others', () => {
+    const anthropic = sseStream([
+      { event: 'message_start', data: '{"type":"message_start","message":{}}' },
+      { event: 'content_block_delta', data: '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Capy"}}' },
+      { event: 'content_block_delta', data: '{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}' },
+      { event: 'content_block_delta', data: '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"baras"}}' },
+    ]);
+    expect(assembleText(anthropic)).toEqual({ protocol: 'anthropic', text: 'Capybaras', partial: false });
+    const aiSdk = sseStream([{ data: '{"type":"text-start","id":"t"}' }, { data: '{"type":"text-delta","id":"t","delta":"Hel"}' }, { data: '{"type":"text-delta","id":"t","delta":"lo"}' }, { data: '[DONE]' }]);
+    expect(assembleText(aiSdk)).toMatchObject({ protocol: 'ai-sdk', text: 'Hello' });
+    const chat = sseStream([
+      { data: '{"object":"chat.completion.chunk","choices":[{"delta":{"role":"assistant"}}]}' },
+      { data: '{"object":"chat.completion.chunk","choices":[{"delta":{"content":"Hi"}}]}' },
+      { data: '[DONE]' },
+    ]);
+    expect(assembleText(chat)).toMatchObject({ protocol: 'openai-chat', text: 'Hi' });
+    const responses = sseStream([{ event: 'response.output_text.delta', data: '{"type":"response.output_text.delta","delta":"Yes"}' }, { data: '{"type":"response.completed"}' }]);
+    expect(assembleText({ ...responses, dropped: 3 })).toEqual({ protocol: 'openai-responses', text: 'Yes', partial: true });
+    expect(assembleText(sseStream([{ event: 'price', data: '{"p":1}' }]))).toBeUndefined();
+    expect(assembleText({ format: 'ndjson', events: [{ ts: 0, data: '{"type":"text-delta","delta":"x"}' }], dropped: 0 })).toBeUndefined();
+  });
+
+  it('tells when the first event came and the longest silence between two', () => {
+    const stream = { events: [{ ts: 1_200, data: 'a' }, { ts: 1_250, data: 'b' }, { ts: 3_250, data: 'c' }], dropped: 0 };
+    expect(streamStats(stream, 1_000)).toEqual({ firstAfter: 200, longestGap: 2_000 });
+    expect(streamStats({ ...stream, dropped: 5 }, 1_000)).toEqual({ longestGap: 2_000 });
+    expect(streamStats({ events: [], dropped: 0 }, 1_000)).toEqual({});
   });
 });
