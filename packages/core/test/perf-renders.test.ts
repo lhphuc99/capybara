@@ -126,6 +126,120 @@ describe('React render times', () => {
   });
 });
 
+describe('why React rendered a component again', () => {
+  /** Mounts `first`, renders `next` in its place, and returns the update's commit. */
+  async function update(first: React.ReactElement, next: () => React.ReactElement | void) {
+    const root = createRoot(document.createElement('div'));
+    await React.act(async () => root.render(first));
+    const mount = commits.at(-1);
+    commits = [];
+    await React.act(async () => {
+      const element = next();
+      if (element) root.render(element);
+    });
+    const commit = commits.at(-1);
+    await React.act(async () => root.unmount());
+    return { mount, commit, why: (name: string) => commit?.components.find((component) => component.name === name)?.why };
+  }
+  const none = { props: 0, state: 0, context: 0, parent: 0 };
+
+  it('tells a parent that rendered from props that changed, and how they changed', async () => {
+    const h = React.createElement;
+    // Every component here takes a little over a millisecond, so each commit is reported.
+    function Child(props: Record<string, unknown>) {
+      busy(1.1);
+      return h('span', null, String(props.label));
+    }
+    const make = {
+      same: () => ({ label: 'a' }),
+      function: () => ({ label: 'a', onSelect: () => {} }),
+      object: () => ({ label: 'a', style: { color: 'red' } }),
+      children: () => ({ label: 'a', children: h('b', null, 'x') }),
+      value: (version: number) => ({ label: `v${version}` }),
+    };
+    function Parent({ version, kind }: { version: number; kind: keyof typeof make }) {
+      busy(1.1);
+      return h(Child, make[kind](version));
+    }
+    const run = async (kind: keyof typeof make) => (await update(h(Parent, { version: 0, kind }), () => h(Parent, { version: 1, kind }))).why('Child');
+
+    expect(await run('same')).toEqual({ ...none, sampled: 1, parent: 1, by: 'Parent' });
+    expect(await run('function')).toEqual({ ...none, sampled: 1, props: 1, changed: [{ name: 'onSelect', kind: 'function', count: 1 }] });
+    expect(await run('object')).toEqual({ ...none, sampled: 1, props: 1, changed: [{ name: 'style', kind: 'object', count: 1 }] });
+    expect(await run('children')).toEqual({ ...none, sampled: 1, props: 1, changed: [{ name: 'children', kind: 'children', count: 1 }] });
+    expect(await run('value')).toEqual({ ...none, sampled: 1, props: 1, changed: [{ name: 'label', kind: 'value', count: 1 }] });
+  });
+
+  it("tells a component's own state, a store it reads, a class's setState and a context", async () => {
+    const h = React.createElement;
+    let setCount!: (count: number) => void;
+    function Counter() {
+      busy(1.1);
+      const [count, set] = React.useState(0);
+      setCount = set;
+      return h('span', null, count);
+    }
+    expect((await update(h('div', null, h(Counter)), () => setCount(1))).why('Counter')).toEqual({ ...none, sampled: 1, state: 1 });
+
+    const listeners = new Set<() => void>();
+    let value = 0;
+    const subscribe = (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    function Reader() {
+      busy(1.1);
+      return h('span', null, React.useSyncExternalStore(subscribe, () => value));
+    }
+    const fromStore = await update(h('div', null, h(Reader)), () => {
+      value = 1;
+      for (const listener of listeners) listener();
+    });
+    expect(fromStore.why('Reader')).toEqual({ ...none, sampled: 1, state: 1 });
+
+    let clock!: InstanceType<typeof Clock>;
+    class Clock extends React.Component<object, { tick: number }> {
+      override state = { tick: 0 };
+      override render() {
+        busy(1.1);
+        clock = this;
+        return h('span', null, this.state.tick);
+      }
+    }
+    expect((await update(h('div', null, h(Clock)), () => clock.setState({ tick: 1 }))).why('Clock')).toEqual({ ...none, sampled: 1, state: 1 });
+
+    const Theme = React.createContext('light');
+    const Themed = React.memo(function Themed() {
+      busy(1.1);
+      return h('span', null, React.useContext(Theme));
+    });
+    const Page = ({ theme }: { theme: string }) => h(Theme.Provider, { value: theme }, h(Themed));
+    expect((await update(h(Page, { theme: 'light' }), () => h(Page, { theme: 'dark' }))).why('Themed')).toEqual({ ...none, sampled: 1, context: 1 });
+  });
+
+  it('looks at fifty updates of a component per commit, none of its mounts, and counts a memo with a compare function once', async () => {
+    const h = React.createElement;
+    const Row = ({ i }: { i: number }) => h('li', null, i);
+    function List({ version }: { version: number }) {
+      busy(1.5);
+      return h('ul', { 'data-version': version }, ...Array.from({ length: 120 }, (_, i) => h(Row, { key: i, i })));
+    }
+    const list = await update(h(List, { version: 0 }), () => h(List, { version: 1 }));
+    expect(list.mount?.components.find((component) => component.name === 'Row')?.why).toBeUndefined();
+    expect(list.commit?.components.find((component) => component.name === 'Row')).toMatchObject({ count: 120, why: { ...none, sampled: 50, parent: 50, by: 'List' } });
+
+    const Compared = React.memo(
+      function Compared({ n }: { n: number }) {
+        busy(1.1);
+        return h('span', null, n);
+      },
+      () => false,
+    );
+    const compared = await update(h(Compared, { n: 0 }), () => h(Compared, { n: 1 }));
+    expect(compared.commit?.components.find((component) => component.name === 'Compared')).toMatchObject({ count: 1, why: { sampled: 1, props: 1 } });
+  });
+});
+
 describe('performancePlugin', () => {
   function harness(platform: Parameters<typeof performancePlugin>[1], options: Parameters<typeof performancePlugin>[0] = {}) {
     const events: Array<{ kind: string; payload: any }> = [];

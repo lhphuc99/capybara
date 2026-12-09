@@ -682,7 +682,24 @@ describe('capybara mcp', () => {
           { invoker: 'Response.json.then', invokerType: 'resolve-promise', url: 'http://localhost:1/src/App.tsx', fn: 'onLoaded', char: 120, start: 8700, duration: 64 },
         ],
       }),
-      event(7, 'perf.render', { commits: [{ start: 8420, duration: 236, components: [{ name: 'ProductList', self: 180, total: 228, count: 1 }, { name: 'ProductRow', self: 36, total: 48, count: 1200 }] }] }),
+      event(7, 'perf.render', {
+        commits: [
+          {
+            start: 8420,
+            duration: 236,
+            components: [
+              { name: 'ProductList', self: 180, total: 228, count: 1 },
+              {
+                name: 'ProductRow',
+                self: 36,
+                total: 48,
+                count: 1200,
+                why: { sampled: 50, parent: 48, props: 2, state: 0, context: 0, changed: [{ name: 'onSelect', kind: 'function', count: 2 }], by: 'ProductList' },
+              },
+            ],
+          },
+        ],
+      }),
       event(8, 'perf.shift', { start: 2950, value: 0.12, hadRecentInput: false, sources: [{ target: { selector: 'div.promo-banner' } }] }),
       event(9, 'perf.resources', {
         entries: [
@@ -704,6 +721,7 @@ describe('capybara mcp', () => {
     expect(summary.text).toContain('LCP 2.90 s  needs improvement  img.hero · first byte 300 ms, load delay 420 ms, load 1.90 s, render delay 280 ms');
     expect(summary.text).toContain('click on button#save ("Save", in PerfLab, handler onSave)  420 ms = input delay 12 ms + processing 360 ms + presentation 48 ms');
     expect(summary.text).toContain('React rendered: ProductList 180 ms, ProductRow 36 ms (1200 renders)');
+    expect(summary.text).toContain('Why ProductRow rendered: of 50 updates looked at: 48 same props (ProductList rendered), 2 props changed (onSelect: new function 2)');
     expect(summary.text).toContain('dispatchDiscreteEvent 288 ms  DIV#root.onclick');
     expect(summary.text).toContain('React event dispatch');
     // The dev server is gone, so the app's script keeps its URL.
@@ -711,6 +729,10 @@ describe('capybara mcp', () => {
     expect(summary.text).toContain('1 dev-server modules left out');
     expect(summary.text).toContain('Most React render time: ProductList 180 ms in 1 commit');
 
+    const insights = await call('get_performance', { session: 'perf-1', section: 'insights' });
+    expect(insights.text).toContain('its props were the same as before: it rendered only because ProductList did.');
+    const renders = await call('get_performance', { session: 'perf-1', section: 'renders' });
+    expect(renders.text).toContain('ProductRow  36 ms self  48 ms with children  1200 renders in 1 commit\n  why: of 50 updates looked at: 48 same props');
     const resources = await call('get_performance', { session: 'perf-1', section: 'resources', search: 'main' });
     expect(resources.text).toContain('http://localhost:1/src/main.tsx  script  30 ms');
     const timings = await call('get_performance', { session: 'perf-1', section: 'timings' });

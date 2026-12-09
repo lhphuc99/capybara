@@ -9,6 +9,7 @@ import {
   topFunctions,
   perfInsights,
   profileFor,
+  propChangeText,
   resolvedInsights,
   shiftCauseText,
   timelineSteps,
@@ -22,6 +23,7 @@ import {
   type PerfMetricEntry,
   type PerfMetricName,
   type PerfNavigationView,
+  type PerfRenderWhy,
   type PerfResourceEntry,
   type PerfScript,
   type PerfSlice,
@@ -225,6 +227,10 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       );
       for (const component of components) {
         lines.push(`${component.name}  ${duration(component.self)} self  ${duration(component.total)} with children  ${count(component.count, 'render')} in ${count(component.commits, 'commit')}${component.mounts ? `, ${count(component.mounts, 'mount')}` : ''}`);
+        if (component.why) lines.push(`  why: ${whyText(component.why)}`);
+      }
+      if (components.some((component) => component.why)) {
+        lines.push('(why: up to 50 updates of a component per commit compared with its render before, mounts left out; props compared by identity.)');
       }
       const slowest = [...slice.commits].sort((a, b) => b.duration - a.duration).slice(0, 5);
       if (slowest.length > 0) lines.push('Slowest commits:', ...slowest.map((commit) => `  ${at(commit.start)}  ${duration(commit.duration)}  ${commit.components.slice(0, 3).map((c) => `${c.name} ${duration(c.self)}`).join(', ')}`));
@@ -371,6 +377,9 @@ function interactionLines(
   if (components.length > 0) {
     const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
     lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
+    // The component rendered most often, which a rerender insight is about.
+    const most = components.reduce((best, component) => (component.count > best.count ? component : best));
+    if (most.count > 1 && most.why) lines.push(`  Why ${most.name} rendered: ${whyText(most.why)}`);
   }
   const functions = functionsLine(slice, interaction.start, interaction.start + interaction.duration, located, production);
   if (functions) lines.push(`  ${functions}`);
@@ -390,6 +399,17 @@ function functionPlaces(slice: PerfSlice, from: number, to: number): ScriptPlace
  * The app's functions and packages that took the most time in a span, from the page's sampled call stacks. Where the
  * server mapped them, a production bundle's functions have their original names, and a package's are the package's.
  */
+/** Why a component's updates rendered, e.g. `of 50 updates looked at: 48 same props (ProductList rendered), 2 props changed (onSelect: new function)`. */
+function whyText(why: PerfRenderWhy): string {
+  const parts = [
+    why.parent > 0 && `${why.parent} same props (${why.by ?? 'a component above'} rendered)`,
+    why.props > 0 && `${why.props} props changed (${(why.changed ?? []).map((prop) => `${propChangeText(prop)} ${prop.count}`).join(', ') || 'which not known'})`,
+    why.state > 0 && `${why.state} own state or a store it reads`,
+    why.context > 0 && `${why.context} a context it reads`,
+  ].filter(Boolean);
+  return `of ${count(why.sampled, 'update')} looked at: ${parts.join(', ')}`;
+}
+
 function functionsLine(slice: PerfSlice, from: number, to: number, located: Located, production: boolean): string | undefined {
   const profile = profileFor(slice.profiles, from, to);
   const rows = profile ? topFunctions(profile, { from, to, limit: 5, production, located: (place) => located.get(placeKey(place)) }) : [];

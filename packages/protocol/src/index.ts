@@ -1,4 +1,5 @@
 import type { PerfBaseline } from './perf-model.js';
+import type { PerfRenderWhy } from './render-why.js';
 import { isPubPackage, type LatestVersions } from './versions.js';
 
 /** Bump on breaking changes to any message shape below; the server rejects mismatched clients. */
@@ -720,6 +721,8 @@ export interface PerfComponentTime {
   count: number;
   /** How many of them mounted rather than updated. */
   mounts?: number;
+  /** Why its updates rendered, from React's development build. */
+  why?: PerfRenderWhy;
 }
 
 export interface PerfCommit {
@@ -1081,6 +1084,7 @@ export * from './perf-insights.js';
 export * from './perf-model.js';
 export * from './perf-timeline.js';
 export * from './profile-model.js';
+export * from './render-why.js';
 export * from './session-model.js';
 export * from './state-model.js';
 export * from './values.js';

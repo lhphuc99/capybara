@@ -108,6 +108,21 @@ describe('the Performance overview', () => {
     expect(text('.pf-dtitle')).toBe('Long frame · 120 ms');
   });
 
+  it('says why a component rendered, beside its name and in its detail', async () => {
+    const why = { sampled: 50, parent: 46, props: 4, state: 0, context: 0, changed: [{ name: 'onSelect', kind: 'function' as const, count: 4 }], by: 'ProductList' };
+    await render([...pageEvents(), event('perf.render', { commits: [{ start: 9_000, duration: 300, components: [{ name: 'ProductRow', self: 280, total: 280, count: 3_000, why }] }] })]);
+    await view('Renders');
+    await click(find('.chip', 'Components'));
+    const row = all('.pf-body [role=option]').find((element) => element.textContent?.startsWith('ProductRow'));
+    expect(row?.querySelector('.pf-why-label')?.textContent).toBe('parent rendered');
+    await click(row);
+    const section = (title: string) => all('.section').find((element) => element.querySelector('h3')?.textContent?.startsWith(title))!;
+    const tableRows = (title: string) => [...section(title).querySelectorAll('.pf-crow:not(.pf-chead)')].map((element) => element.textContent);
+    expect(section('Why it rendered').querySelector('h3')?.textContent).toBe('Why it rendered 50 updates looked at');
+    expect(tableRows('Why it rendered')).toEqual(['Same props; ProductList rendered92%46', 'Props changed8%4']);
+    expect(tableRows('Props that changed')).toEqual(['onSelecta new function4']);
+  });
+
   it('says it was measured on a development build, and how to measure a production one', async () => {
     await render([...pageEvents(), event('perf.resources', { entries: [{ url: 'http://localhost:5173/node_modules/.vite/deps/react.js', type: 'script', start: 25, duration: 3, dev: true }] })]);
     expect(text('.pf-dev-text')).toContain('Measured on a development build (Vite dev server)');
@@ -739,7 +754,7 @@ describe('what to fix', () => {
 
   it('lists what to fix, most at stake first, the first one open with why, how and where', async () => {
     await render();
-    expect(titles()).toEqual(['Pressing “Slow click (300 ms)” spends 924 ms in JavaScript', 'ProductRow renders 3,000 times for one click', 'The LCP image takes long to download']);
+    expect(titles()).toEqual(['Pressing “Slow click (300 ms)” spends 924 ms in JavaScript', 'ProductRow mounts 3,000 times for one click', 'The LCP image takes long to download']);
     expect(all('.pf-fix .pf-fix-stake').map((stake) => stake.textContent)).toEqual(['INP · up to 924 ms', 'INP · up to 603 ms', 'LCP · up to 2.61 s']);
     const open = container.querySelector('.pf-fix-row.open')!;
     expect(open.querySelector('.pf-fix-why')?.textContent).toBe('onSlowSave in Performance and what it set off run for 924 ms; React renders for 615 ms, most of it in ProductRow (603 ms).');

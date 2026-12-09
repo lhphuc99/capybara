@@ -10,8 +10,9 @@ import type {
   PerfShiftEntry,
   PerfSlice,
 } from './perf-model.js';
-import { describeScript, inNavigation, inpInteraction, METRIC_THRESHOLDS } from './perf-model.js';
+import { describeScript, inNavigation, inpInteraction, METRIC_THRESHOLDS, topComponents, type ComponentTotals } from './perf-model.js';
 import { resourceGroup } from './perf-timeline.js';
+import { mainReason, type PropChangeKind } from './render-why.js';
 
 // What to fix, worked out from what the page measured: rules that the UI and `capybara mcp` both read. Each names
 // the element, file or code it is about and the time it costs now; none estimates a score.
@@ -496,6 +497,93 @@ function slowInteraction({ interactions, inp }: Facts): PerfInteractionEntry | u
 const interactionName = (entry: PerfInteractionEntry) => `${entry.type === 'keydown' || entry.type === 'keyup' ? 'Typing in' : 'Pressing'} ${elementName(entry.target)}`;
 const interactionEvidence = (entry: PerfInteractionEntry) => ({ view: 'interactions' as const, label: `${entry.type} at ${ms(entry.start)}`, entry });
 
+const VIRTUALIZE = 'Keep long lists virtualized, so only the rows in view render.';
+const STABLE_KIND: Partial<Record<PropChangeKind, string>> = { function: 'a new function', object: 'a new object', children: 'new elements' };
+
+/** What to do about a component that rendered many times in one interaction, from why its updates rendered. */
+function rerenderInsight(entry: PerfInteractionEntry, component: ComponentTotals, commits: number): Draft {
+  const { name, count, self, mounts, why } = component;
+  const over = commits > 1 ? `, over ${plural(commits, 'commit')}` : '';
+  const base = { id: `rerender:${name}`, stake: { metric: 'INP' as const, ms: self }, evidence: [interactionEvidence(entry)] };
+  if (mounts >= count / 2) {
+    return {
+      ...base,
+      title: `${name} mounts ${plural(mounts, 'time')} for one ${entry.type}`,
+      why: `${interactionName(entry)} mounts ${name} ${plural(mounts, 'time')}, ${ms(self)} of its own${over}: it adds them all to the page at once.`,
+      fix: [VIRTUALIZE, 'Or show a first part, and the rest when it is asked for.'],
+    };
+  }
+  const title = `${name} renders ${plural(count, 'time')} for one ${entry.type}`;
+  const head = `${interactionName(entry)} renders ${name} ${plural(count, 'time')}, ${ms(self)} of its own${over}`;
+  const main = mainReason(why);
+  if (!why || !main || main.count === 0) {
+    return {
+      ...base,
+      title,
+      why: `${head}: most of them likely show nothing new.`,
+      fix: [`Wrap ${name} in memo, and keep the props it gets the same between renders (useCallback, useMemo).`, VIRTUALIZE],
+    };
+  }
+  const seen = `In ${main.count.toLocaleString('en-US')} of the ${plural(why.sampled, 'update')} Capybara looked at`;
+  const memo = (first = 'Wrap') => `${first} ${name} in memo, so it skips renders whose props are the same.`;
+  const changed = why.changed ?? [];
+  const unstable = changed.filter((prop) => prop.kind !== 'value');
+  const makeOnce = (props: typeof changed) => {
+    const functions = props.filter((prop) => prop.kind === 'function').map((prop) => prop.name);
+    const objects = props.filter((prop) => prop.kind !== 'function').map((prop) => prop.name);
+    const ways = [functions.length > 0 && `useCallback for ${functions.join(', ')}`, objects.length > 0 && `useMemo (or a constant outside the component) for ${objects.join(', ')}`];
+    return ways.filter(Boolean).join('; ');
+  };
+  switch (main.reason) {
+    case 'parent':
+      return {
+        ...base,
+        title,
+        why: `${head}. ${seen}, its props were the same as before: it rendered only because ${why.by ?? 'a component above it'} did.`,
+        fix: [memo(), ...(unstable.length > 0 ? [`Its other updates got new functions or objects as props: make them once (${makeOnce(unstable)}), or memo will not skip those.`] : []), VIRTUALIZE],
+      };
+    case 'props': {
+      const values = changed.filter((prop) => prop.kind === 'value');
+      // A value that changes in most updates makes them needed; functions and objects may be new but hold the same.
+      if (unstable.length === 0 || (values.length > 0 && values[0]!.count >= main.count / 2)) {
+        const names = values.map((prop) => prop.name).join(', ');
+        return {
+          ...base,
+          title,
+          why: `${head}. ${seen}, its props changed${names ? `: ${names}` : ''}.`,
+          fix: [
+            `If each ${name} shows only part of what changes, pass it just that (as selected={item.id === selectedId} rather than selectedId), so the others get the same props and memo can skip them.`,
+            VIRTUALIZE,
+          ],
+        };
+      }
+      return {
+        ...base,
+        title,
+        why: `${head}. ${seen}, it got new functions or objects as props: ${unstable.map((prop) => `${prop.name} (${STABLE_KIND[prop.kind]})`).join(', ')}.`,
+        fix: [`Make them once where what they hold does not change: ${makeOnce(unstable)}.`, memo('Then wrap'), VIRTUALIZE],
+      };
+    }
+    case 'state':
+      return {
+        ...base,
+        title,
+        why: `${head}. ${seen}, it rendered on its own: a state or a store it reads changed.`,
+        fix: [
+          `If each ${name} reads a shared store, select only what it shows, and keep the selector from making a new object or array each time (useShallow in Zustand, shallowEqual in React Redux).`,
+          VIRTUALIZE,
+        ],
+      };
+    case 'context':
+      return {
+        ...base,
+        title,
+        why: `${head}. ${seen}, a context it reads changed.`,
+        fix: ['Make the context value with useMemo, so it changes only when what it holds does.', `Split the context, so ${name} reads only the values it uses.`, VIRTUALIZE],
+      };
+  }
+}
+
 const INP_RULES: Rule[] = [
   {
     rule: 'inp-input-delay',
@@ -585,30 +673,14 @@ const INP_RULES: Rule[] = [
     group: 'INP',
     dev: 'report',
     find({ interactions, commits }) {
-      let worst: { entry: PerfInteractionEntry; name: string; count: number; self: number; commits: number } | undefined;
+      let worst: { entry: PerfInteractionEntry; component: ComponentTotals; commits: number } | undefined;
       for (const entry of interactions) {
         const end = entry.start + entry.duration;
         const during = commits.filter((commit) => commit.start < end && commit.start + commit.duration > entry.start);
-        const totals = new Map<string, { count: number; self: number }>();
-        for (const component of during.flatMap((commit) => commit.components)) {
-          const known = totals.get(component.name) ?? { count: 0, self: 0 };
-          totals.set(component.name, { count: known.count + component.count, self: known.self + component.self });
-        }
-        for (const [name, total] of totals) {
-          if (total.count >= 50 && total.self >= 20 && (!worst || total.self > worst.self)) worst = { entry, name, ...total, commits: during.length };
-        }
+        const component = topComponents(during, Number.POSITIVE_INFINITY).find((totals) => totals.count >= 50 && totals.self >= 20);
+        if (component && (!worst || component.self > worst.component.self)) worst = { entry, component, commits: during.length };
       }
-      if (!worst) return [];
-      return [
-        {
-          id: `rerender:${worst.name}`,
-          title: `${worst.name} renders ${plural(worst.count, 'time')} for one ${worst.entry.type}`,
-          why: `${interactionName(worst.entry)} renders ${worst.name} ${plural(worst.count, 'time')}, ${ms(worst.self)} of its own${worst.commits > 1 ? `, over ${plural(worst.commits, 'commit')}` : ''}: most of them likely show nothing new.`,
-          fix: [`Wrap ${worst.name} in memo, and keep the props it gets the same between renders (useCallback, useMemo).`, 'Keep long lists virtualized, so only the rows in view render.'],
-          stake: { metric: 'INP', ms: worst.self },
-          evidence: [interactionEvidence(worst.entry)],
-        },
-      ];
+      return worst ? [rerenderInsight(worst.entry, worst.component, worst.commits)] : [];
     },
   },
 ];

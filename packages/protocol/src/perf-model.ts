@@ -21,6 +21,7 @@ import type {
   SourcePosition,
 } from './index.js';
 import { PERF_MAX_NOT_RESTORED, PERF_MAX_PAGE_FONTS, PERF_MAX_PAGE_IMAGES } from './limits.js';
+import { sumWhy, type PerfRenderWhy } from './render-why.js';
 
 // What a session's `perf.*` events add up to, as the UI shows it and `capybara mcp` reports it.
 
@@ -400,11 +401,13 @@ export interface ComponentTotals {
   mounts: number;
   /** Commits it rendered in. */
   commits: number;
+  why?: PerfRenderWhy;
 }
 
 /** Components summed over commits, the most self time first. */
 export function topComponents(commits: readonly PerfCommit[], limit = 20): ComponentTotals[] {
   const totals = new Map<string, ComponentTotals>();
+  const whys = new Map<string, PerfRenderWhy[]>();
   for (const commit of commits) {
     for (const component of commit.components) {
       const known = totals.get(component.name) ?? { name: component.name, self: 0, total: 0, count: 0, mounts: 0, commits: 0 };
@@ -414,9 +417,19 @@ export function topComponents(commits: readonly PerfCommit[], limit = 20): Compo
       known.mounts += component.mounts ?? 0;
       known.commits++;
       totals.set(component.name, known);
+      if (component.why) {
+        const list = whys.get(component.name);
+        if (list) list.push(component.why);
+        else whys.set(component.name, [component.why]);
+      }
     }
   }
-  return [...totals.values()].sort((a, b) => b.self - a.self).slice(0, limit);
+  const top = [...totals.values()].sort((a, b) => b.self - a.self).slice(0, limit);
+  for (const component of top) {
+    const why = sumWhy(whys.get(component.name) ?? []);
+    if (why) component.why = why;
+  }
+  return top;
 }
 
 export interface ScriptView {

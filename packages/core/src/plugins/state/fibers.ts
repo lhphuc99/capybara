@@ -15,6 +15,8 @@ export interface Fiber {
   alternate: Fiber | null;
   memoizedProps: any;
   memoizedState?: any;
+  /** The contexts it read in its last render, each with the value it got. */
+  dependencies?: { firstContext?: unknown } | null;
   /** Children this fiber removed in the commit that made it. */
   deletions?: Fiber[] | null;
   _debugOwner?: unknown;

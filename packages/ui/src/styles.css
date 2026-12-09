@@ -3656,6 +3656,16 @@ button.pf-prow:hover {
   text-transform: uppercase;
 }
 
+.pf-crow.pf-reason {
+  grid-template-columns: minmax(0, 1.7fr) minmax(90px, 1fr) 62px;
+}
+
+.pf-why-label {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 .pf-crow.top {
   background: color-mix(in srgb, var(--chart-1) 7%, transparent);
 }
