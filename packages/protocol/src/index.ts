@@ -71,6 +71,17 @@ export function readsWithoutSdk(info: Pick<SessionInfo, 'sdk'>): boolean {
   return name === METRO_SDK || name === FLUTTER_VM_SDK;
 }
 
+/** Sessions of one app on one device, as each reload or restart of an app starts a new session. */
+export function sameApp(a: Pick<SessionMeta, 'info' | 'address'>, b: Pick<SessionMeta, 'info' | 'address'>): boolean {
+  return (
+    a.info.appName === b.info.appName &&
+    a.info.platform === b.info.platform &&
+    a.info.device?.model === b.info.device?.model &&
+    a.info.userAgent === b.info.userAgent &&
+    a.address === b.address
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Serialized values
 // ---------------------------------------------------------------------------
@@ -893,6 +904,19 @@ export interface PerformanceCommands {
   profile: { params: { hold: boolean }; result: { state: NonNullable<PerfEnvPayload['profiler']>['state'] } };
 }
 
+// ---------------------------------------------------------------------------
+// App commands
+// ---------------------------------------------------------------------------
+
+/**
+ * `plugin: 'app'` commands, keyed by method. SDKs that can run them list `app` in `SessionInfo.plugins`; older ones
+ * and apps read without an SDK cannot.
+ */
+export interface AppCommands {
+  /** Reload the page or the app's JavaScript, as its reload does, just after answering. It comes back as a new session. */
+  reload: { params: undefined; result: { reloading: true } };
+}
+
 /** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */
 export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number };
 
@@ -968,6 +992,11 @@ export interface ServerInfo {
   log?: string;
   /** This viewer may have source files opened in the editor (`edit`): only viewers on this computer may. Missing from older servers. */
   edit?: boolean;
+  /**
+   * What `clear` clears on its own. Missing from servers before 0.10, which clear `state` and `perf` on their own
+   * and everything for any other scope.
+   */
+  clear?: ClearScope[];
 }
 
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
@@ -986,6 +1015,13 @@ export interface NetworkDiagnosis {
   sent: string[];
 }
 
+/**
+ * Part of what a session recorded: `logs`, `network` (requests and WebSocket messages; sockets still open stay, so
+ * their next messages have a row), `state` (the state timeline; registered stores stay) or `perf` (performance
+ * entries; the Web Vitals of each navigation stay, as they belong to the page load).
+ */
+export type ClearScope = 'logs' | 'network' | 'state' | 'perf';
+
 export type ViewerToServer =
   /** `parts` asks for the history in parts; servers before 0.5.1 send it in one message whatever its size. */
   | { t: 'history'; sessionId: string; parts?: true }
@@ -993,10 +1029,10 @@ export type ViewerToServer =
   /** Answered with a CommandResult whose `result` is a NetworkDiagnosis. */
   | { t: 'diagnose'; id: string; sessionId: string; requestId: string }
   /**
-   * `scope: 'state'` clears only the state timeline, `'perf'` only performance entries (not the Web Vitals of each
-   * navigation). Servers that do not know a scope clear everything.
+   * Without a scope, clears everything the session recorded but the sockets still open, which stay without their
+   * messages. Servers that do not know a scope clear everything: `ServerInfo.clear` lists the ones a server knows.
    */
-  | { t: 'clear'; sessionId: string; scope?: 'state' | 'perf' }
+  | { t: 'clear'; sessionId: string; scope?: ClearScope }
   /**
    * Map script positions of a web session to its source files, through the source maps of the page's dev server on
    * this computer. Answered with a CommandResult whose `result` is `Array<SourcePosition | null>`, in order.
@@ -1035,7 +1071,7 @@ export type ServerToViewer =
   /** Every part but the last has `more`. */
   | { t: 'history'; sessionId: string; events: CapybaraEvent[]; more?: true }
   | { t: 'events'; sessionId: string; events: CapybaraEvent[] }
-  | { t: 'cleared'; sessionId: string; scope?: 'state' | 'perf' }
+  | { t: 'cleared'; sessionId: string; scope?: ClearScope }
   | CommandResult;
 
 export * from './dart-stack.js';

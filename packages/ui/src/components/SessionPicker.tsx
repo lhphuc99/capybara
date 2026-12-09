@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { describeSession, formatClock, platformLabel } from '../format';
 import { useListKeys } from '../listKeys';
-import { removeSession, selectSession, type SessionState } from '../store';
+import { clearSession, removeSession, selectSession, type SessionState } from '../store';
 import { AttachFlutterMenuItem } from './AttachFlutter';
 
 interface Props {
@@ -124,9 +124,37 @@ export function SessionPicker({ sessions, selectedId }: Props) {
               );
             })}
           </div>
+          {current && (
+            <>
+              <hr className="picker-sep" />
+              <div className="picker-attach">
+                <button
+                  type="button"
+                  className="picker-action"
+                  title="Logs, requests, WebSocket messages, state changes and performance entries; WebSocket connections still open stay"
+                  onClick={() => {
+                    clearSession(current.meta.info.id);
+                    setOpen(false);
+                    buttonRef.current?.focus();
+                  }}
+                >
+                  <ClearIcon />
+                  <span>Clear everything recorded for {current.meta.info.appName}</span>
+                </button>
+              </div>
+            </>
+          )}
           <AttachFlutterMenuItem onAttached={() => setOpen(false)} />
         </div>
       )}
     </div>
+  );
+}
+
+function ClearIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
+      <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 8.6a1 1 0 0 0 1 .9h4.3a1 1 0 0 0 1-.9l.6-8.6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }

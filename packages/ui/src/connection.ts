@@ -2,6 +2,7 @@ import {
   COMMAND_TIMEOUT_MS,
   DEFAULT_PORT,
   VIEWER_PATH,
+  type AppCommands,
   type CommandResult,
   type NetworkDiagnosis,
   type PerformanceCommands,
@@ -132,6 +133,14 @@ export function perfCommand<M extends keyof PerformanceCommands>(
   params: PerformanceCommands[M]['params'],
 ): Promise<PerformanceCommands[M]['result']> {
   return command(sessionId, 'performance', method, params);
+}
+
+export function appCommand<M extends keyof AppCommands>(
+  sessionId: string,
+  method: M,
+  params: AppCommands[M]['params'],
+): Promise<AppCommands[M]['result']> {
+  return command(sessionId, 'app', method, params);
 }
 
 /** Maps places in scripts the page loaded to source files, through the dev server's source maps; null where it can't. */

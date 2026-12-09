@@ -10,14 +10,15 @@ import { receive, type NetworkEntry } from '../src/store';
 import profilesJson from '../../protocol/test/fixtures/perf/profiles.json?raw';
 import { BUNDLE, SAVE, event, pageEvents, perfSession, productionEvents, safariEvents } from './perf-fixture';
 
-const { send, perfCommand, locate, editSource, takeBaseline } = vi.hoisted(() => ({
+const { send, perfCommand, locate, editSource, takeBaseline, appCommand } = vi.hoisted(() => ({
   send: vi.fn(() => true),
+  appCommand: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ reloading: true })),
   perfCommand: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ found: true })),
   locate: vi.fn(async (..._args: unknown[]): Promise<unknown> => []),
   editSource: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
   takeBaseline: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
 }));
-vi.mock('../src/connection', () => ({ send, perfCommand, locate, editSource, takeBaseline, stateCommand: vi.fn(), storageCommand: vi.fn(), diagnose: vi.fn(), attachFlutter: vi.fn() }));
+vi.mock('../src/connection', () => ({ send, perfCommand, locate, editSource, takeBaseline, appCommand, stateCommand: vi.fn(), storageCommand: vi.fn(), diagnose: vi.fn(), attachFlutter: vi.fn() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -130,6 +131,17 @@ describe('the Performance overview', () => {
     await render();
     await click(find('.toolbar button', 'Clear'));
     expect(send).toHaveBeenCalledWith({ t: 'clear', sessionId: 'web1', scope: 'perf' });
+  });
+
+  it('reloads the page where its SDK can, to measure it from its start', async () => {
+    await render();
+    expect(find('.toolbar button', 'Reload page')).toBeUndefined();
+    await render(pageEvents(), { plugins: ['performance', 'app'] });
+    await click(find('.toolbar button', 'Reload page'));
+    expect(appCommand).toHaveBeenCalledWith('web1', 'reload', undefined);
+    // Offline, there is nothing to reload.
+    await render(pageEvents(), { plugins: ['performance', 'app'] }, false);
+    expect(find('.toolbar button', 'Reload page')).toBeUndefined();
   });
 
   it('highlights the element a metric points at in the page', async () => {

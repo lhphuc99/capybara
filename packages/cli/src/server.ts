@@ -15,6 +15,7 @@ import {
   perfInsights,
   wholePage,
   type ClientToServer,
+  type ClearScope,
   type CommandResult,
   type CapybaraEvent,
   type EventKind,
@@ -339,6 +340,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     stop: options.onStop !== undefined && viewer !== undefined && localViewers.get(viewer) === true,
     edit: viewer !== undefined && localViewers.get(viewer) === true,
     ...(options.log && viewer !== undefined && localViewers.get(viewer) === true && { log: options.log }),
+    clear: [...CLEAR_SCOPES],
   });
 
   const broadcastServer = () => {
@@ -762,14 +764,15 @@ export function createServer(options: ServerOptions): CapybaraServer {
         case 'clear': {
           const session = sessions.get(message.sessionId);
           if (!session) break;
-          const scope = message.scope === 'state' || message.scope === 'perf' ? message.scope : undefined;
+          // As documented for servers that do not know a scope: everything.
+          const scope = CLEAR_SCOPES.includes(message.scope as ClearScope) ? message.scope : undefined;
           const clear = () => {
             // lastSeq stays, so events the app replays later are still recognised as already seen.
-            if (!scope) session.events = [];
+            if (!scope || scope === 'logs' || scope === 'network') session.events = clearEvents(session.events, scope);
             // Registered stores stay: the app still has them, and their current state can still be read.
-            if (scope !== 'perf') session.state.events = [];
+            if (!scope || scope === 'state') session.state.events = [];
             // Pins stay: Web Vitals belong to a page load, and are measured again by reloading.
-            if (scope !== 'state') {
+            if (!scope || scope === 'perf') {
               session.perf.events = [];
               session.perf.samples = [];
               session.perf.profiles = [];
@@ -901,6 +904,29 @@ export function createServer(options: ServerOptions): CapybaraServer {
       };
     },
   };
+}
+
+/** In the order viewers list them. */
+const CLEAR_SCOPES: readonly ClearScope[] = ['logs', 'network', 'state', 'perf'];
+
+const isNetworkKind = (kind: string) => kind.startsWith('network.') || kind.startsWith('ws.');
+
+/**
+ * What stays of the shared ring when `scope` (or everything) is cleared. A socket still open keeps the events that
+ * open it, without its messages: a viewer that loads the history later still has a row for its next messages.
+ */
+function clearEvents(events: CapybaraEvent[], scope: 'logs' | 'network' | undefined): CapybaraEvent[] {
+  if (scope === 'logs') return events.filter((event) => event.kind !== 'log');
+  const open = new Map<string, CapybaraEvent[]>();
+  for (const event of events) {
+    const id = (event.payload as { id?: unknown } | undefined)?.id;
+    if (typeof id !== 'string') continue;
+    if (event.kind === 'ws.connect') open.set(id, [event]);
+    else if (event.kind === 'ws.open') open.get(id)?.push(event);
+    else if (event.kind === 'ws.close') open.delete(id);
+  }
+  const opening = new Set([...open.values()].flat());
+  return events.filter((event) => opening.has(event) || (scope === 'network' && !isNetworkKind(event.kind)));
 }
 
 /** Where a `perf.*` event is pinned, through clears and past the ring; undefined for those the ring keeps. */

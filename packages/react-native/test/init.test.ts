@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getActiveClient } from '@capybara-devtools/core';
 
+const devSettings = vi.hoisted(() => ({ reload: vi.fn() as ((reason?: string) => void) | undefined }));
+
 // The real package is Flow and native code; init only reads these.
 vi.mock('react-native', () => ({
+  DevSettings: devSettings,
   NativeModules: { SourceCode: { scriptURL: 'http://192.168.1.20:8081/index.bundle?platform=ios' } },
   Platform: {
     OS: 'ios',
@@ -21,7 +24,7 @@ class FakeSocket {
   constructor(url: string) {
     urls.push(url);
   }
-  send() {}
+  send(_data: string) {}
   close() {}
 }
 
@@ -57,6 +60,39 @@ describe('init', () => {
       runtime: 'JSC · RN 0.86.3',
     });
     // Storage is on without adapters, so the UI can say how to add them.
-    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'storage', 'state']);
+    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'storage', 'state', 'app']);
+  });
+
+  it("reloads the JS as the dev menu's Reload does, where React Native can", async () => {
+    vi.stubGlobal('__DEV__', true);
+    vi.useFakeTimers();
+    const { init } = await import('../src/index.js');
+    let socket: FakeSocket | undefined;
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: string) {
+          super(url);
+          socket = this;
+        }
+      },
+    );
+    init();
+    const sent: string[] = [];
+    socket!.readyState = 1;
+    socket!.send = (data: string) => void sent.push(data);
+    (socket as unknown as { onmessage: (event: { data: string }) => void }).onmessage({
+      data: JSON.stringify({ t: 'command', id: 'c1', plugin: 'app', method: 'reload' }),
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent.map((data) => JSON.parse(data))).toContainEqual({ t: 'result', id: 'c1', ok: true, result: { reloading: true } });
+    expect(devSettings.reload).toHaveBeenCalledWith('Capybara');
+    vi.useRealTimers();
+
+    getActiveClient()?.stop();
+    const reload = devSettings.reload;
+    devSettings.reload = undefined;
+    expect(init()?.session.plugins).not.toContain('app');
+    devSettings.reload = reload;
   });
 });

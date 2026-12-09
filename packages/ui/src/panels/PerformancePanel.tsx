@@ -1,7 +1,7 @@
 import { inNavigation, inpInteraction, perfAppKey, wholePage, type PerfBaseline, type PerfMetricName, type PerfNavigationView, type PerfSlice } from '@capybara-devtools/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { SearchInput } from '../components/SearchInput';
-import { takeBaseline } from '../connection';
+import { appCommand, takeBaseline } from '../connection';
 import { formatClock, formatTime, makeMatcher, splitUrl } from '../format';
 import { navigationLabel, navigationsNewestFirst, pathOf, perfAvailability } from '../perf';
 import { readPref, writePref } from '../prefs';
@@ -237,6 +237,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
           <Order value={filters.resourceOrder} onChange={(value) => set('resourceOrder', value)} options={[['time', 'In order'], ['slowest', 'Slowest first']]} />
         )}
         {view === 'overview' && navigation && <span className="note">{navigationNote(navigation, env?.timeOrigin, session, picked ? 0 : slice.navigations.length - 1)}</span>}
+        <ReloadButton session={session} />
         <BaselineButton sessionId={sessionId} baseline={baseline} />
         <button type="button" className="btn" onClick={() => clearPerformance(sessionId)} disabled={recorded === 0} title="Clear what was recorded, to measure again after a change. Web Vitals stay until the page reloads.">
           Clear
@@ -297,6 +298,28 @@ function PerformanceTab({ session }: { session: SessionState }) {
         <RendersView ctx={ctx} mode={filters.renders} selectedKey={selectedKey} onSelect={select} />
       )}
     </section>
+  );
+}
+
+/**
+ * Reloads the page, which LCP, FCP and TTFB compare with a baseline after. The page comes back as a new session, and
+ * the UI follows it. Only SDKs that can reload say so.
+ */
+function ReloadButton({ session }: { session: SessionState }) {
+  if (!session.meta.connected || !session.meta.info.plugins?.includes('app')) return null;
+  const reload = async () => {
+    try {
+      await appCommand(session.meta.info.id, 'reload', undefined);
+    } catch (error) {
+      // The page may go before its answer leaves.
+      if (error instanceof Error && /disconnected/.test(error.message)) return;
+      showToast(error instanceof Error ? error.message : String(error), 'error');
+    }
+  };
+  return (
+    <button type="button" className="btn" title="Reload the page to measure it from its start; the tabs follow it" onClick={() => void reload()}>
+      Reload page
+    </button>
   );
 }
 

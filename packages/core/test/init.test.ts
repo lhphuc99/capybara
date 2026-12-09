@@ -58,6 +58,11 @@ describe('initClient', () => {
     expect(initClient({ logs: false, network: false, state: false }, false, platform())?.session.plugins).toEqual([]);
   });
 
+  it('can reload the app where the platform says how', () => {
+    const client = initClient({ plugins: [{ name: 'custom' }] }, false, platform({ reload: () => {} }));
+    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'state', 'app', 'custom']);
+  });
+
   it("leaves the platform's dev tool traffic out, next to the app's own ignores", () => {
     initClient({ network: { ignoreUrls: ['/health'] } }, false, platform());
     expect(vi.mocked(networkPlugin).mock.calls.at(-1)![0]?.ignoreUrls).toEqual([/\/__nextjs_/, '/health']);

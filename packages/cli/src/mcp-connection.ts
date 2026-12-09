@@ -2,7 +2,9 @@ import {
   COMMAND_TIMEOUT_MS,
   VIEWER_PATH,
   perfAppKey,
+  type AppCommands,
   type CapybaraEvent,
+  type ClearScope,
   type CommandResult,
   type NetworkDiagnosis,
   type PerfBaseline,
@@ -41,6 +43,8 @@ export class ViewerConnection {
   private readonly parts = new Map<string, CapybaraEvent[]>();
   /** Told when the server reports a session cleared or removed, keyed by the message and session. */
   private readonly done = new Map<string, Array<{ resolve: () => void; reject: (error: Error) => void }>>();
+  /** Told of every session the server reports, new or changed. */
+  private readonly sessionWatchers = new Set<(session: SessionMeta) => void>();
   private counter = 0;
 
   constructor(
@@ -82,6 +86,33 @@ export class ViewerConnection {
     return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'state', method, params }), COMMAND_WAIT_MS);
   }
 
+  app<M extends keyof AppCommands>(sessionId: string, method: M, params: AppCommands[M]['params']): Promise<AppCommands[M]['result']> {
+    return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'app', method, params }), COMMAND_WAIT_MS);
+  }
+
+  /**
+   * The first session the server reports from now on that `match` takes, or undefined after `timeout` ms. Waiting
+   * starts at once, so a session that connects while the caller does something else is not missed.
+   */
+  async nextSession(match: (session: SessionMeta) => boolean, timeout: number, signal?: AbortSignal): Promise<SessionMeta | undefined> {
+    await this.open();
+    return new Promise((resolve) => {
+      const done = (session?: SessionMeta) => {
+        clearTimeout(timer);
+        this.sessionWatchers.delete(watcher);
+        signal?.removeEventListener('abort', stop);
+        resolve(session);
+      };
+      const watcher = (session: SessionMeta) => {
+        if (match(session)) done(session);
+      };
+      const stop = () => done();
+      const timer = setTimeout(stop, timeout);
+      this.sessionWatchers.add(watcher);
+      signal?.addEventListener('abort', stop, { once: true });
+    });
+  }
+
   diagnose(sessionId: string, requestId: string): Promise<NetworkDiagnosis> {
     return this.request((id) => ({ t: 'diagnose', id, sessionId, requestId }), DIAGNOSE_TIMEOUT_MS);
   }
@@ -102,8 +133,8 @@ export class ViewerConnection {
     return this.request((id) => ({ t: 'baseline', id, sessionId, ...(clear && { clear: true as const }) }), TIMEOUT_MS);
   }
 
-  /** Clears what the server recorded of the session, or only its state changes or performance entries, as the UI's Clear does. */
-  clear(sessionId: string, scope?: 'state' | 'perf'): Promise<void> {
+  /** Clears what the server recorded of the session, or one tab's part of it, as the UI's Clear buttons do. */
+  clear(sessionId: string, scope?: ClearScope): Promise<void> {
     return this.confirmed(`cleared ${sessionId}`, scope ? { t: 'clear', sessionId, scope } : { t: 'clear', sessionId });
   }
 
@@ -231,6 +262,7 @@ export class ViewerConnection {
         break;
       case 'session':
         this.sessions.set(message.session.info.id, message.session);
+        for (const watcher of [...this.sessionWatchers]) watcher(message.session);
         break;
       case 'session.removed':
         this.sessions.delete(message.sessionId);

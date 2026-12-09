@@ -302,7 +302,7 @@ describe('capybara mcp', () => {
       'get_websocket',
       'list_sessions',
     ];
-    const writes = ['act_on_query', 'clear_session', 'clear_storage', 'remove_session', 'remove_storage', 'set_storage'];
+    const writes = ['act_on_query', 'clear_session', 'clear_storage', 'reload_app', 'remove_session', 'remove_storage', 'set_storage'];
     // Keeps something in Capybara, and takes nothing away from the app or its records.
     const keeps = ['set_performance_baseline'];
     expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
@@ -824,12 +824,25 @@ describe('capybara mcp', () => {
       { seq: 1, ts: 1_700_000_000_000, kind: 'log', payload: { level: 'log', source: 'console', args: ['hello'] } },
       { seq: 2, ts: 1_700_000_000_001, kind: 'state.store', payload: { store: { id: 'zustand:1', library: 'zustand', label: 'tabs', via: 'subscribe', actions: false } } },
       { seq: 3, ts: 1_700_000_000_002, kind: 'state.change', payload: { store: 'zustand:1', rev: 1, cause: 'set', ops: [{ op: 'set', path: ['tab'], prev: 'a', value: 'b' }] } },
+      { seq: 4, ts: 1_700_000_000_003, kind: 'network.request', payload: { id: 'tr1', initiator: 'fetch', method: 'GET', url: 'http://api.test/tabs', headers: {} } },
+      { seq: 5, ts: 1_700_000_000_004, kind: 'log', payload: { level: 'log', source: 'console', args: ['again'] } },
     ]);
     const { call } = await connect();
     await until(() => call('get_state_actions', { session: 'web-4' }), ({ text }) => text.includes('1 of 1 changes match'));
-    expect((await call('clear_session', { session: 'web-4', scope: 'state' })).text).toBe('Cleared the state changes recorded for Temp (session web-4).');
+    expect((await call('clear_session', { session: 'web-4', scope: 'state' })).text).toBe(
+      'Cleared the state changes recorded for Temp (session web-4); the stores stay, and their current state can still be read.',
+    );
     expect((await call('get_state_actions', { session: 'web-4' })).text).toBe('Temp (session web-4): no state changes recorded.');
-    expect((await call('get_logs', { session: 'web-4' })).text).toContain('1 of 1 log entries match.');
+    expect((await call('get_logs', { session: 'web-4' })).text).toContain('2 of 2 log entries match.');
+    expect((await call('clear_session', { session: 'web-4', scope: 'logs' })).text).toBe(
+      'Cleared the logs recorded for Temp (session web-4); requests, state changes and performance entries stay.',
+    );
+    expect((await call('get_logs', { session: 'web-4' })).text).toContain('0 of 0 log entries match.');
+    expect((await call('get_network', { session: 'web-4' })).text).toContain('tr1');
+    expect((await call('clear_session', { session: 'web-4', scope: 'network' })).text).toMatch(/^Cleared the requests and WebSocket messages recorded for Temp \(session web-4\); WebSocket connections still open stay/);
+    expect((await call('get_network', { session: 'web-4' })).text).not.toContain('tr1');
+    temp.send(JSON.stringify({ t: 'events', events: [{ seq: 6, ts: 1_700_000_000_005, kind: 'log', payload: { level: 'log', source: 'console', args: ['hello'] } }] }));
+    await until(() => call('get_logs', { session: 'web-4' }), ({ text }) => text.includes('1 of 1 log entries match.'));
     expect((await call('clear_session', { session: 'web-4' })).text).toBe(
       'Cleared the logs, requests, WebSocket messages, state changes and performance entries recorded for Temp (session web-4).',
     );
@@ -842,6 +855,65 @@ describe('capybara mcp', () => {
     await until(() => call('get_logs', { session: 'web-4' }), ({ text }) => text.includes('disconnected'));
     expect((await call('remove_session', { session: 'web-4' })).text).toBe('Removed Temp (session web-4, disconnected).');
     expect((await call('get_logs', { session: 'web-4' })).text).toMatch(/^There is no session web-4\./);
+  });
+
+  it('reloads an app that runs an SDK able to, and reads the session it comes back as', async () => {
+    const info = { appName: 'Reloader', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '0.10.0' }, startedAt: 0, userAgent: 'test', plugins: ['console', 'app'] };
+    const first = await otherApp({ ...info, id: 'reload-1' });
+    let second: WebSocket | undefined;
+    first.on('message', (data) => {
+      const message = JSON.parse(String(data));
+      if (message.t !== 'command' || message.plugin !== 'app') return;
+      first.send(JSON.stringify({ t: 'result', id: message.id, ok: true, result: { reloading: true } }));
+      // As a page does: the old one goes, then the new one connects.
+      setTimeout(() => {
+        first.close();
+        void otherApp({ ...info, id: 'reload-2' }).then((socket) => (second = socket));
+      }, 30);
+    });
+    const { call } = await connect();
+    await until(() => call('list_sessions'), ({ text }) => text.includes('reload-1'));
+    const reloaded = await call('reload_app', { session: 'reload-1' });
+    expect(reloaded.text).toMatch(/^Reloaded Reloader \(session reload-1\): it connected again after \d+ ms as Reloader \(session reload-2\), which tools without a session now read\.$/);
+
+    // An SDK that cannot, and an app read without one.
+    expect(await call('reload_app', { session: 'web-1' })).toEqual({
+      isError: true,
+      text: 'Shop (session web-1) runs test 0, which cannot be reloaded from Capybara. Its latest version can.',
+    });
+    const metro = await otherApp({ id: 'metro-9', appName: 'Native', platform: 'ios', sdk: { name: 'metro', version: '0' }, startedAt: 0 });
+    await until(() => call('list_sessions'), ({ text }) => text.includes('metro-9'));
+    expect((await call('reload_app', { session: 'metro-9' })).text).toBe(
+      'Native (session metro-9) is read through Metro, without the Capybara SDK, so Capybara cannot reload it. Ask the user to reload it.',
+    );
+    for (const socket of [second, metro]) socket?.close();
+    await until(() => call('list_sessions'), ({ text }) => !/reload-2: Reloader.*· connected/.test(text) && !/metro-9: Native.*· connected/.test(text));
+    for (const id of ['reload-1', 'reload-2', 'metro-9']) await call('remove_session', { session: id });
+  });
+
+  it('does not ask a server that would clear everything to clear one part', async () => {
+    // A Capybara from before 0.10, which clears everything for a scope it does not know.
+    const { WebSocketServer } = await import('ws');
+    const old = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise((resolve) => old.once('listening', resolve));
+    const received: unknown[] = [];
+    old.on('connection', (socket) => {
+      socket.on('message', (data) => received.push(JSON.parse(String(data))));
+      socket.send(JSON.stringify({
+        t: 'init',
+        server: { version: '0.9.0', port: 0, addresses: [] },
+        sessions: [{ info: { id: 'old-1', appName: 'Old', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 1 }, connected: true, lastSeen: 1, eventCount: 0 }],
+      }));
+    });
+    closers.push(() => {
+      for (const socket of old.clients) socket.terminate();
+      return new Promise((resolve) => old.close(resolve));
+    });
+    const { call } = await connect({ port: (old.address() as AddressInfo).port });
+    const result = await call('clear_session', { session: 'old-1', scope: 'logs' });
+    expect(result.isError).toBe(true);
+    expect(result.text).toMatch(/^The Capybara running \(0\.9\.0\) clears logs and requests only together with everything else, and nothing was cleared\./);
+    expect(received.filter((message) => (message as { t: string }).t === 'clear')).toEqual([]);
   });
 
   it('says how to add Capybara to an app, without Capybara running', async () => {

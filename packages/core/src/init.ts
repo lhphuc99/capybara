@@ -1,5 +1,6 @@
 import { CLIENT_PATH, DEFAULT_PORT } from '@capybara-devtools/protocol';
 import { createClient, getActiveClient, type CapybaraClient, type ClientOptions, type Plugin } from './client.js';
+import { appPlugin } from './plugins/app.js';
 import { consolePlugin } from './plugins/console.js';
 import { networkPlugin, type NetworkPluginOptions } from './plugins/network.js';
 import { performancePlugin, type PerformancePlatform, type PerformancePluginOptions } from './plugins/performance/index.js';
@@ -43,6 +44,8 @@ export interface PlatformSetup {
   storage?: StorageAdapter[];
   /** What the platform measures performance with; without it there is no performance plugin. */
   performance?: PerformancePlatform;
+  /** Reloads the page or the app's JavaScript; without it the app cannot be reloaded from Capybara. */
+  reload?: () => void;
 }
 
 /** The part of `init()` the SDKs share: whether to run, the plugins to turn on, and the connection. */
@@ -65,6 +68,7 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
   if (options.performance !== false && setup.performance) {
     plugins.push(performancePlugin(typeof options.performance === 'object' ? options.performance : {}, setup.performance));
   }
+  if (setup.reload) plugins.push(appPlugin(setup.reload));
   plugins.push(...(options.plugins ?? []));
 
   const host = options.host ?? setup.host;

@@ -1,6 +1,6 @@
 import { initClient, type CapybaraClient, type CommonInitOptions, type StorageAdapter } from '@capybara-devtools/core';
 import type { DeviceInfo, Platform as CapybaraPlatform } from '@capybara-devtools/protocol';
-import { NativeModules, Platform } from 'react-native';
+import { DevSettings, NativeModules, Platform } from 'react-native';
 import { errorUtilsPlugin } from './errors.js';
 import { devToolSockets, hostFromUrl, portFromUrl } from './host.js';
 
@@ -38,7 +38,18 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     networkNoise: [...DEV_SERVER_NOISE, ...devToolSockets(portFromUrl(bundleUrl() ?? ''))],
     // Registered even when empty so the UI can explain how to add adapters.
     storage: options.storage ?? [],
+    reload: reloader(),
   }));
+}
+
+/** What the dev menu's Reload does; missing where the app's React Native has no DevSettings, as in a release build. */
+function reloader(): (() => void) | undefined {
+  try {
+    const settings = DevSettings as { reload?: (reason?: string) => void } | undefined;
+    return typeof settings?.reload === 'function' ? () => settings.reload!('Capybara') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function bundleUrl(): string | undefined {

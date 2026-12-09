@@ -56,6 +56,7 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     networkNoise: [...DEV_SERVER_NOISE, ...metroSockets()],
     storage: options.storage === false ? undefined : [...defaultStorages(), ...(Array.isArray(options.storage) ? options.storage : [])],
     performance: webPerformance(production, [...DEV_SERVER_NOISE, ...metroSockets()]),
+    reload: () => window.location.reload(),
   }));
 }
 

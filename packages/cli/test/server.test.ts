@@ -94,6 +94,16 @@ const stateChange = (seq: number) => ({
 
 const stateEntries = (seq: number) => ({ seq, ts: seq, kind: 'state.entries', payload: { store: 'swr:1', upserts: [], removed: [] } });
 
+const request = (seq: number) => ({
+  seq,
+  ts: seq,
+  kind: 'network.request',
+  payload: { id: `r${seq}`, initiator: 'fetch', method: 'GET', url: `http://api.test/${seq}`, headers: {} },
+});
+
+/** An event of a WebSocket; `ws.connect`, `ws.open`, `ws.message` and `ws.close` need only these fields here. */
+const socketEvent = (seq: number, kind: string, id: string, payload: Record<string, unknown> = {}) => ({ seq, ts: seq, kind, payload: { id, ...payload } });
+
 async function connectApp(id = 'app-1') {
   const app = connect('/client');
   await app.opened;
@@ -223,6 +233,48 @@ describe('event relay', () => {
     await ui.next((m) => m.t === 'session' && !m.session.connected);
     ui.send({ t: 'remove', sessionId: 'app-1' });
     expect(await ui.next((m) => m.t === 'session.removed')).toEqual({ t: 'session.removed', sessionId: 'app-1' });
+  });
+
+  it('clears the logs or the requests on their own, and keeps the sockets still open', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    expect((await ui.next((m) => m.t === 'init')).server.clear).toEqual(['logs', 'network', 'state', 'perf']);
+    const { app } = await connectApp();
+    const open = [socketEvent(3, 'ws.connect', 's1', { url: 'ws://api.test/live' }), socketEvent(4, 'ws.open', 's1', { duration: 1 })];
+    await deliver(app, ui, [
+      log(1),
+      request(2),
+      ...open,
+      socketEvent(5, 'ws.message', 's1', { direction: 'received', data: { kind: 'text', text: 'hi' } }),
+      socketEvent(6, 'ws.connect', 's2', { url: 'ws://api.test/done' }),
+      socketEvent(7, 'ws.close', 's2', { code: 1000, reason: '', wasClean: true, duration: 2 }),
+      stateChange(8),
+      log(9),
+    ]);
+
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'logs' });
+    expect(await ui.next((m) => m.t === 'cleared')).toEqual({ t: 'cleared', sessionId: 'app-1', scope: 'logs' });
+    expect((await load()).events.map((e: any) => e.seq)).toEqual([2, 3, 4, 5, 6, 7, 8]);
+
+    ui.messages.length = 0;
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'network' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === 'network');
+    expect((await load()).events).toEqual([...open, stateChange(8)]);
+
+    // Messages of the socket still open land in its row, for this viewer and those that load the history later.
+    await deliver(app, ui, [socketEvent(10, 'ws.message', 's1', { direction: 'received', data: { kind: 'text', text: 'again' } }), log(11)]);
+    ui.messages.length = 0;
+    ui.send({ t: 'clear', sessionId: 'app-1' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === undefined);
+    expect((await load()).events).toEqual(open);
+
+    // As documented for servers that do not know a scope.
+    await deliver(app, ui, [log(12)]);
+    ui.messages.length = 0;
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'storage' });
+    expect(await ui.next((m) => m.t === 'cleared' && m.scope === undefined)).toEqual({ t: 'cleared', sessionId: 'app-1' });
+    expect((await load()).events).toEqual(open);
   });
 });
 

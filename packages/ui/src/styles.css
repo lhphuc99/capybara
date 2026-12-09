@@ -2022,7 +2022,8 @@ code {
   border-radius: var(--radius);
 }
 
-.picker-attach-head {
+.picker-attach-head,
+.picker-action {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr);
   align-items: center;
@@ -2040,11 +2041,13 @@ code {
 }
 
 .picker-attach-head:hover,
-.picker-attach-head[aria-expanded='true'] {
+.picker-attach-head[aria-expanded='true'],
+.picker-action:hover {
   background: var(--bg-hover);
 }
 
-.picker-attach-head svg {
+.picker-attach-head svg,
+.picker-action svg {
   color: var(--text-muted);
 }
 

@@ -159,7 +159,13 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         >
           {pausedAt === undefined ? 'Pause' : 'Resume'}
         </button>
-        <button type="button" className="btn" onClick={() => clearSession(sessionId)} disabled={network.length === 0}>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => clearSession(sessionId, 'network')}
+          disabled={network.length === 0}
+          title="Clear the requests and WebSocket messages; sockets still open stay, and logs, state changes and performance entries too"
+        >
           Clear
         </button>
       </div>
