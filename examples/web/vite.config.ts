@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { deflateSync } from 'node:zlib';
+import capybara from '@capybara-devtools/web/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { WebSocketServer } from 'ws';
@@ -196,12 +197,24 @@ function safeParse(text: string): unknown {
   }
 }
 
-// Lets Chrome sample the page's JavaScript, so the Performance tab says which functions ran in a slow interaction.
-// VITE_CAPYBARA_PROFILE=0 serves the page without it, to measure without sampling.
-const profiling = process.env.VITE_CAPYBARA_PROFILE === '0' ? {} : { 'Document-Policy': 'js-profiling' };
+// The plugin runs init() first in the page while the dev server runs. VITE_CAPYBARA=1 keeps the SDK in a production
+// build too (`vite build`, `vite preview`), e.g. to measure performance without the dev server's overhead.
+// VITE_CAPYBARA_PORT matches a Capybara started with --port. VITE_CAPYBARA_PERFORMANCE=0 turns the Performance tab's
+// measuring off, and VITE_CAPYBARA_PROFILE=0 the header that lets Chrome sample which functions ran, to compare the
+// page with and without them.
+const { VITE_CAPYBARA, VITE_CAPYBARA_PORT, VITE_CAPYBARA_PERFORMANCE, VITE_CAPYBARA_PROFILE } = process.env;
 
 export default defineConfig({
-  plugins: [react(), mockApi(), noStore()],
-  server: { headers: profiling },
-  preview: { headers: profiling },
+  plugins: [
+    react(),
+    capybara({
+      appName: 'Example web app',
+      port: Number(VITE_CAPYBARA_PORT) || undefined,
+      init: { performance: VITE_CAPYBARA_PERFORMANCE !== '0' },
+      build: VITE_CAPYBARA === '1',
+      profile: VITE_CAPYBARA_PROFILE !== '0',
+    }),
+    mockApi(),
+    noStore(),
+  ],
 });

@@ -38,6 +38,8 @@ export interface AppProject {
   manager: PackageManager;
   /** The file that loads first, relative to `dir`, when it was found. */
   entry?: string;
+  /** Vite's config file, relative to `dir`, when there is one. */
+  viteConfig?: string;
   /** Expo Router starts from `expo-router/entry`, so the app needs an entry file of its own to load Capybara first. */
   expoRouter: boolean;
   next?: NextInfo;
@@ -484,6 +486,7 @@ export function detectProject(dir: string): Detection {
   else {
     project.entry =
       htmlEntry(dir) ?? (kind === 'vite' ? undefined : firstExisting(dir, [...withExtensions('src/main'), ...withExtensions('src/index')]));
+    if (kind === 'vite') project.viteConfig = firstExisting(dir, ['ts', 'mts', 'js', 'mjs', 'cts', 'cjs'].map((extension) => `vite.config.${extension}`));
   }
   return { type: 'app', project };
 }
@@ -589,8 +592,31 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
     return imports;
   };
   const initSource = initCode(native && project.asyncStorage ? ['asyncStorage', 'init'] : ['init']).concat('', `if (${dev}) ${call};`).join('\n');
+  // A Vite app with an index.html gets the plugin, which runs init() before anything else on the page. One that calls
+  // init() itself already keeps doing so.
+  const plugin = project.kind === 'vite' && project.entry !== undefined && !existsSync(join(project.dir, initFile));
 
-  if (project.next?.instrumentation) {
+  if (plugin) {
+    const config = project.viteConfig;
+    step('Add the Vite plugin');
+    lines.push(
+      config ? `In ${config}, add the plugin next to the ones the config has:` : `Create vite.config.${project.typescript ? 'ts' : 'js'}:`,
+      '',
+      ...code(
+        project.typescript ? 'ts' : 'js',
+        [
+          "import capybara from '@capybara-devtools/web/vite';",
+          ...(config ? [] : ["import { defineConfig } from 'vite';"]),
+          '',
+          'export default defineConfig({',
+          `  plugins: [${config ? '/* the plugins already there, */ ' : ''}capybara({ appName: ${quote(project.name)} })],`,
+          '});',
+        ].join('\n'),
+      ),
+      '',
+      "While the dev server runs, it puts init() in the page before the app's own scripts, so nothing in the app has to import it, and `vite build` leaves the SDK out. Restart the dev server after changing the config.",
+    );
+  } else if (project.next?.instrumentation) {
     step('Call init() in instrumentation-client');
     lines.push(
       project.next.existing
@@ -713,9 +739,11 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
         case 'swr': {
           const defaultCache = code(
             project.typescript ? 'ts' : 'js',
-            initCode(native && project.asyncStorage ? ['asyncStorage', 'init', 'watchSWR'] : ['init', 'watchSWR'])
-              .concat("import { SWRConfig } from 'swr';", '', `if (${dev}) {`, `  ${call};`, '  watchSWR(SWRConfig);', '}')
-              .join('\n'),
+            plugin
+              ? [sdkImport('watchSWR'), "import { SWRConfig } from 'swr';", '', `if (${dev}) watchSWR(SWRConfig);`].join('\n')
+              : initCode(native && project.asyncStorage ? ['asyncStorage', 'init', 'watchSWR'] : ['init', 'watchSWR'])
+                  .concat("import { SWRConfig } from 'swr';", '', `if (${dev}) {`, `  ${call};`, '  watchSWR(SWRConfig);', '}')
+                  .join('\n'),
           );
           const middleware = code(
             'tsx',
@@ -735,7 +763,7 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
                   ...defaultCache,
                 ]
               : [
-                  `**SWR**: for SWR's default cache, make ${initFile} watch it:`,
+                  `**SWR**: for SWR's default cache, ${plugin ? `add this to ${project.entry}` : `make ${initFile} watch it`}:`,
                   '',
                   ...defaultCache,
                   '',
@@ -784,7 +812,9 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
       ? '3. Call list_sessions: the app is listed as connected. From then on get_logs, get_network, get_state and the other tools read it.'
       : "3. The app shows up in Capybara's window.",
     '',
-    `If it doesn't, check that ${initFile} runs first, that the app runs in development, and that it can reach port ${DEFAULT_PORT} on this computer.`,
+    plugin
+      ? `If it doesn't, check that the dev server was restarted after the config changed, and that the page can reach port ${DEFAULT_PORT} on this computer.`
+      : `If it doesn't, check that ${initFile} runs first, that the app runs in development, and that it can reach port ${DEFAULT_PORT} on this computer.`,
   );
 
   lines.push('', '## Notes', '');
@@ -793,14 +823,23 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
       '- Simulators and phones on the same Wi-Fi find Capybara through the address of Metro. For Android devices on USB, Capybara runs `adb reverse`.',
       '- In a release build (`__DEV__` false) init() does nothing.',
     );
+  } else if (plugin) {
+    lines.push(
+      '- The plugin runs with the dev server only, so a production build has no SDK in it. `capybara({ build: true })` keeps it in `vite build` and `vite preview`, to measure a production build.',
+      "- It also sends `Document-Policy: js-profiling` from the dev server, so Chrome, Edge and Android WebView sample which functions ran in a slow interaction; `capybara({ profile: false })` leaves that out.",
+      "- Options of init() that are functions, such as `sanitizeState`, need a file of its own that calls init(): pass it as `capybara({ setup: './src/capybara.ts' })`.",
+    );
   } else {
     lines.push(
       `- The \`${dev}\` check keeps the SDK out of production bundles. init() does nothing in a production build anyway, unless it gets \`allowProduction: true\`.`,
     );
   }
   if (project.next) lines.push('- Only the browser side is recorded: logs and requests of server components and route handlers are not.');
-  if (!native) lines.push(...profilingNote(project));
-  lines.push(`- If Capybara runs on another port (\`--port\` or \`CAPYBARA_PORT\`), pass the same \`port\` to init().`, `- Docs: ${DOCS}`);
+  if (!native && !plugin) lines.push(...profilingNote(project));
+  lines.push(
+    `- If Capybara runs on another port (\`--port\` or \`CAPYBARA_PORT\`), pass the same \`port\` to ${plugin ? 'capybara() in the Vite config' : 'init()'}.`,
+    `- Docs: ${DOCS}`,
+  );
 
   if (options.via === 'cli') lines.push(...assistantSection());
   return lines;
