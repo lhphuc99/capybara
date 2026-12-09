@@ -976,10 +976,28 @@ describe('capybara mcp', () => {
     expect(checked.text).toContain('Verdict: status. It answers 403 Forbidden from this computer too');
     expect(checked.text).toContain('• Body: <Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>');
     expect((await tool('diagnose_request', { session: 'rn-img' })).text).toBe('Pass the id of a request from get_network, or a url to check.');
+
+    // With the SDK's image watcher, <Image> loads show as rows of their own.
+    const at = 1_700_000_400_000;
+    const watched = await otherApp({ id: 'rn-img2', appName: 'Native', platform: 'android', sdk: { name: '@capybara-devtools/react-native', version: '0.10.0' }, startedAt: 0, plugins: ['network', 'images'] }, [
+      { seq: 1, ts: at, kind: 'network.request', payload: { id: 'i1', initiator: 'image', method: 'GET', url: 'http://cdn.test/a.png', headers: {}, observed: 'events' } },
+      { seq: 2, ts: at + 40, kind: 'network.response', payload: { id: 'i1', status: 0, headers: {}, duration: 40, loaded: true, body: { kind: 'binary', summary: 'Image 4×4' } } },
+      { seq: 3, ts: at + 50, kind: 'network.request', payload: { id: 'i2', initiator: 'image', method: 'GET', url, headers: {}, observed: 'events' } },
+      { seq: 4, ts: at + 80, kind: 'network.error', payload: { id: 'i2', message: 'Unexpected HTTP code Response{protocol=http/1.1, code=403, message=Forbidden}', duration: 30, status: 403 } },
+    ]);
+    const list = await until(() => tool('get_network', { session: 'rn-img2', type: 'image' }), ({ text }) => text.includes('2 of 2'));
+    expect(list.text).toMatch(/i1 .* loaded .* image +http:\/\/cdn\.test\/a\.png/);
+    expect(list.text).toMatch(/i2 .* 403 .* ← Unexpected HTTP code/);
+    expect(list.text).not.toContain('Not listed');
+    expect(list.text).toContain("Only images <Image> failed to load are listed, from its error events: the SDK does not record those that load unless init() has network: { images: 'all' }.");
+    expect((await tool('get_request', { session: 'rn-img2', id: 'i2' })).text).toContain("React Native's native code loaded this image, so Capybara saw it only through the <Image>'s events");
+    expect((await tool('diagnose_request', { session: 'rn-img2', id: 'i2' })).text).toContain('Verdict: status. It answers 403 Forbidden from this computer too');
+    watched.close();
     app.close();
     await new Promise((resolve) => images.close(resolve));
-    await until(() => tool('list_sessions'), ({ text }) => !/rn-img: Native.*· connected/.test(text));
+    await until(() => tool('list_sessions'), ({ text }) => !/rn-img2?: Native.*· connected/.test(text));
     await tool('remove_session', { session: 'rn-img' });
+    await tool('remove_session', { session: 'rn-img2' });
   });
 
   it('reloads an app that runs an SDK able to, and reads the session it comes back as', async () => {

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkUrl, diagnoseRequest, type DiagnoseInput } from '../src/diagnose.js';
+import { checkUrl, diagnoseRequest, urlFromHere, type DiagnoseInput } from '../src/diagnose.js';
 
 const PAGE = 'http://localhost:6868';
 const servers: http.Server[] = [];
@@ -190,5 +190,19 @@ describe('checkUrl', () => {
     const gone = await checkUrl({ url: `http://127.0.0.1:${port}/a.png` });
     expect(gone).toMatchObject({ verdict: 'unreachable', summary: `Nothing is listening on 127.0.0.1:${port} (connection refused), from this computer too.` });
     expect((await checkUrl({ url: 'file:///etc/hosts' })).summary).toBe('Only http and https URLs can be checked, not file:');
+  });
+});
+
+describe('urlFromHere', () => {
+  it("asks this computer for what an Android emulator's app called 10.0.2.2, and leaves other addresses alone", () => {
+    expect(urlFromHere('http://10.0.2.2:8080/a.png?x=1', { android: true, emulator: true })).toEqual({
+      url: 'http://127.0.0.1:8080/a.png?x=1',
+      note: '10.0.2.2 is this computer as the Android emulator sees it, so Capybara asked 127.0.0.1.',
+    });
+    expect(urlFromHere('http://10.0.3.2/a.png', { android: true })).toMatchObject({ url: 'http://127.0.0.1/a.png' });
+    // A phone on a network that happens to use 10.0.2.x reaches a real machine there.
+    expect(urlFromHere('http://10.0.2.2/a.png', { android: true, emulator: false })).toEqual({ url: 'http://10.0.2.2/a.png' });
+    expect(urlFromHere('http://10.0.2.2/a.png', { android: false })).toEqual({ url: 'http://10.0.2.2/a.png' });
+    expect(urlFromHere('https://cdn.test/a.png', { android: true, emulator: true })).toEqual({ url: 'https://cdn.test/a.png' });
   });
 });

@@ -145,6 +145,17 @@ describe('applySessionEvents', () => {
     expect(next.network[0]!.stream!.events.map((item) => item.data)).toEqual(['3', '4']);
   });
 
+  it("keeps what an image's events tell: loaded without a status, or failed with one and the answer's headers", () => {
+    const { network } = apply([
+      event('network.request', { id: 'i1', initiator: 'image', method: 'GET', url: 'https://cdn.test/a.png', headers: {}, observed: 'events' }),
+      event('network.response', { id: 'i1', status: 0, headers: {}, duration: 40, loaded: true, body: { kind: 'binary', summary: 'Image 4×4' } }),
+      event('network.request', { id: 'i2', initiator: 'image', method: 'GET', url: 'https://cdn.test/b.png', headers: {}, observed: 'events' }),
+      event('network.error', { id: 'i2', message: 'Failed to load https://cdn.test/b.png', duration: 30, status: 403, headers: { 'Content-Type': 'application/xml' } }),
+    ]);
+    expect(network[0]).toMatchObject({ observed: 'events', state: 'done', loaded: true, status: 0 });
+    expect(network[1]).toMatchObject({ observed: 'events', state: 'failed', status: 403, responseHeaders: { 'Content-Type': 'application/xml' }, error: 'Failed to load https://cdn.test/b.png' });
+  });
+
   it('skips events it has applied, and leaves the model it was given as it was', () => {
     const first = apply([
       event('log', { level: 'info', source: 'console', args: ['one'] }),

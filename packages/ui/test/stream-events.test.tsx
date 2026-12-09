@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NetworkPanel } from '../src/panels/NetworkPanel';
 import type { SessionState } from '../src/store';
 
+const { checkUrl } = vi.hoisted(() => ({ checkUrl: vi.fn(() => new Promise(() => {})) }));
+vi.mock('../src/connection', async (original) => ({ ...(await original<typeof import('../src/connection')>()), checkUrl }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let seq = 0;
@@ -63,6 +66,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('Images in the Network tab', () => {
+  it("shows a React Native image as loaded or with its error status, says why it has no headers, and checks its URL", async () => {
+    const images = [
+      at(1_000, 'network.request', { id: 'i1', initiator: 'image', method: 'GET', url: 'https://cdn.test/a.png', headers: {}, observed: 'events' }),
+      at(1_040, 'network.response', { id: 'i1', status: 0, headers: {}, duration: 40, loaded: true, body: { kind: 'binary', summary: 'Image 4×4' } }),
+      at(1_100, 'network.request', { id: 'i2', initiator: 'image', method: 'GET', url: 'https://cdn.test/b.png', headers: {}, observed: 'events' }),
+      at(1_130, 'network.error', { id: 'i2', message: 'Unexpected HTTP code Response{code=403, message=Forbidden}', duration: 30, status: 403 }),
+    ];
+    const native = session(images);
+    native.meta = { ...native.meta, info: { ...native.meta.info, platform: 'ios', sdk: { name: '@capybara-devtools/react-native', version: '0.10.0' } } };
+    await act(async () => root.render(<NetworkPanel session={native} />));
+    expect(all('.net-row').map((row) => row.querySelector('.net-status')?.textContent)).toEqual(['loaded', '403']);
+    await click(find('.net-row', '/b.png'));
+    expect(tabs()).toEqual(['Headers', 'Response']);
+    expect(container.querySelector('.detail .callout strong')?.textContent).toBe('The image did not load: the server answered 403');
+    await click(find('.detail button', 'Find out why'));
+    expect(checkUrl).toHaveBeenCalledWith('s1', 'https://cdn.test/b.png');
+  });
+});
+
 describe('Streams in the Network tab', () => {
   it('opens a streamed answer on its events, labels them, and puts the answer together', async () => {
     await act(async () => root.render(<NetworkPanel session={session(answer())} />));
@@ -103,6 +126,19 @@ describe('Streams in the Network tab', () => {
 
     await click(find('.chip', 'Streams'));
     expect(all('.net-row .net-path').map((path) => path.textContent)).toEqual(['/v1/messages', '/updates']);
+  });
+
+  it('shows in the Response tab what a text body still arriving has brought so far', async () => {
+    const poll = [
+      at(1_000, 'network.request', { id: 'p', initiator: 'fetch', method: 'GET', url: 'http://api.test/poll', headers: {} }),
+      at(1_500, 'network.response', { id: 'p', status: 200, headers: { 'content-type': 'text/plain' }, duration: 500, streaming: true }),
+      at(1_510, 'network.chunk', { id: 'p', text: 'still ', size: 6 }),
+      at(2_510, 'network.chunk', { id: 'p', text: 'thinking', size: 8 }),
+    ];
+    await act(async () => root.render(<NetworkPanel session={session(poll)} />));
+    await click(find('.net-row', '/poll'));
+    await click(find('.detail .tab', 'Response'));
+    expect(container.querySelector('.detail-body pre, .detail-body .code')?.textContent).toBe('still thinking');
   });
 
   it('says to update an SDK that sends no parts of a stream', async () => {

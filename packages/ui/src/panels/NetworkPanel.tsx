@@ -221,9 +221,12 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           {network.length === 0 ? (
             <EmptyMessage title="No requests yet">
               <p>Requests made with fetch, XMLHttpRequest or axios, and WebSocket connections, show up here.</p>
-              {reactNative && (
-                <p>Images that React Native's &lt;Image&gt; loads do not: native code loads them, and records none of them.</p>
-              )}
+              {reactNative &&
+                (info.plugins?.includes('images') ? (
+                  <p>Images that React Native's &lt;Image&gt; fails to load show up too; those that load do not.</p>
+                ) : (
+                  <p>Images that React Native's &lt;Image&gt; loads do not: native code loads them, and records none of them.</p>
+                ))}
             </EmptyMessage>
           ) : (
             <div className="net-body" ref={bodyRef} role="listbox" aria-label="Requests" onScroll={onScroll} onWheel={onWheel}>
@@ -314,7 +317,9 @@ function NetworkRow({
 function statusCell(entry: NetworkEntry): string | number | undefined {
   // "not queued" does not fit the column; the row's title and the detail say it in full.
   if (entry.oneWay) return entry.queued === false ? 'refused' : 'sent';
-  if (entry.state === 'failed') return failedLabel(entry);
+  if (entry.loaded) return 'loaded';
+  // An image that failed with a status, as a 403: the status says more than "failed".
+  if (entry.state === 'failed') return entry.status ?? failedLabel(entry);
   if (entry.initiator === 'eventsource') return entry.state === 'open' ? 'open' : entry.state === 'pending' ? 'connecting' : 'closed';
   if (entry.state === 'pending') return entry.streaming ? entry.status : 'pending';
   return entry.status;

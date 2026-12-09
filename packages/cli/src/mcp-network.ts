@@ -114,6 +114,9 @@ function statusLabel(entry: NetworkEntry): string {
     const state = SOCKET_STATES[entry.state];
     return entry.socket.closeCode !== undefined ? `${state} ${entry.socket.closeCode}` : state;
   }
+  if (entry.loaded) return 'loaded';
+  // An image that failed with a status, as a 403.
+  if (entry.state === 'failed' && entry.status !== undefined) return String(entry.status);
   if (entry.state === 'failed') return entry.failure?.aborted ? 'aborted' : entry.failure?.timeout ? 'timeout' : 'failed';
   if (entry.streaming) return `${entry.status} streaming`;
   return entry.status === undefined ? 'pending' : String(entry.status);
@@ -211,7 +214,7 @@ const BODY_PREVIEW = 4_000;
 
 export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyMode): string {
   const lines = [`${entry.method} ${redact.url(entry.url)}`];
-  const status = entry.socket
+  const status = entry.socket || entry.loaded
     ? statusLabel(entry)
     : entry.state === 'failed'
       ? statusLabel(entry)
@@ -239,6 +242,16 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
     return lines.join('\n');
   }
   if (entry.oneWay) lines.push(entry.queued === false ? 'A beacon the browser would not queue, as past 64 KB: it was not sent.' : 'A beacon: the browser queued it, and the app gets no response.');
+  if (entry.observed === 'events') {
+    lines.push(
+      "React Native's native code loaded this image, so Capybara saw it only through the <Image>'s events: what it loaded and how it ended, with no request headers or body. diagnose_request with this id asks for its URL from this computer and shows what the server answers.",
+    );
+    if (entry.responseHeaders && Object.keys(entry.responseHeaders).length > 0) {
+      lines.push('', 'Response headers (as the error gave them):', ...headerLines(redact.headers(entry.responseHeaders)));
+    }
+    if (entry.loaded && entry.responseBody?.summary) lines.push(`Loaded: ${entry.responseBody.summary}.`);
+    return lines.join('\n');
+  }
   if (entry.initiator !== 'eventsource') {
     lines.push('', 'Request headers:', ...headerLines(redact.headers(entry.requestHeaders)));
     if (body !== 'none') lines.push('', `Request body${bodyMeta(entry.requestBody)}:`, indent(bodyText(entry.requestBody, redact, body), '  '));

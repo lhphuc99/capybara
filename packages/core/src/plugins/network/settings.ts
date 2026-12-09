@@ -27,6 +27,12 @@ export interface NetworkPluginOptions {
   eventSource?: boolean;
   /** Record navigator.sendBeacon. Default true. */
   beacon?: boolean;
+  /**
+   * React Native: record the images <Image> fails to load, which native code fetches out of fetch's and XHR's sight,
+   * from the component's error events. Default true. `'all'` records those that load too: a long list of pictures
+   * then fills the history that logs and requests share.
+   */
+  images?: boolean | 'all';
 }
 
 export interface Settings {

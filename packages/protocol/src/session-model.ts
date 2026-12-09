@@ -48,6 +48,10 @@ export interface NetworkEntry {
   /** What sendBeacon returned. */
   queued?: boolean;
   keepalive?: true;
+  /** Seen only through a component's events: no headers or body. */
+  observed?: 'events';
+  /** Loaded, its status not known. */
+  loaded?: true;
 }
 
 export interface StreamInfo {
@@ -214,6 +218,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           ...(p.oneWay && { oneWay: true as const }),
           ...(p.queued !== undefined && { queued: p.queued }),
           ...(p.keepalive && { keepalive: true as const }),
+          ...(p.observed && { observed: p.observed }),
         });
         break;
       }
@@ -235,6 +240,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           duration: p.duration,
           ...(p.cut && { cut: p.cut }),
           ...(p.initiator && { initiator: p.initiator }),
+          ...(p.loaded && { loaded: true as const }),
         };
         // A last line without a newline still counts once the body is in.
         if (!p.streaming && entry.stream?.format === 'ndjson' && entry.stream.parser) {
@@ -340,6 +346,8 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           error: p.message,
           duration: p.duration,
           failure: { cause: p.cause, credentials: p.credentials, aborted: p.aborted, timeout: p.timeout },
+          ...(p.status !== undefined && { status: p.status }),
+          ...(p.headers && { responseHeaders: p.headers }),
         };
         break;
       }

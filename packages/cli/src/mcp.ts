@@ -301,9 +301,11 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         }
         if (omitted > 0) lines.push(`Showing the newest ${shown.length}; pass before: ${shown[0]!.seq} for older ones.`);
         if (shown.length > 0) lines.push('id  time  method  status  duration  type  url', ...shown.map((entry) => requestLine(entry, redact)));
-        // React Native's <Image> loads in native code, which reports to no inspector: say so rather than list nothing.
+        // React Native's <Image> loads in native code, which reports to no inspector: say what is listed of it.
         const reactNative = (meta.info.platform === 'ios' || meta.info.platform === 'android') && !isFlutterSession(meta.info);
-        if (reactNative && !requests.some((entry) => entry.initiator === 'image') && (args.type === undefined || args.type === 'image')) {
+        if (reactNative && meta.info.plugins?.includes('images')) {
+          if (args.type === 'image') lines.push("Only images <Image> failed to load are listed, from its error events: the SDK does not record those that load unless init() has network: { images: 'all' }. ImageBackground, Animated.Image and expo-image are not watched.");
+        } else if (reactNative && !requests.some((entry) => entry.initiator === 'image') && (args.type === undefined || args.type === 'image')) {
           lines.push(
             `${args.type === 'image' ? 'No images: ' : 'Not listed: images '}React Native's <Image> loads in native code, which records none of them. diagnose_request with url asks for one from this computer and says what its server answers.`,
           );
@@ -358,6 +360,8 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         }
         const entry = findRequest(requests, args.id);
         if (entry.socket) throw new Error('WebSocket connections cannot be diagnosed; get_websocket shows their error and close code.');
+        // Nothing of its request was recorded but its URL: ask for that.
+        if (entry.observed === 'events') return `${sessionHeader(meta)}\n${urlCheckText(entry.url, 'GET', await connection.checkUrl(meta.info.id, entry.url), redact)}`;
         return `${sessionHeader(meta)}\n${diagnosisText(entry, await connection.diagnose(meta.info.id, entry.id), redact)}`;
       }),
   );

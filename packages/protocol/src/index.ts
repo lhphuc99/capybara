@@ -173,6 +173,11 @@ export interface NetworkRequestPayload {
   queued?: boolean;
   /** A fetch with `keepalive`, which may go on after the page is gone. */
   keepalive?: true;
+  /**
+   * Seen only through a component's events, as an image React Native's native code loaded: no headers, no body, and
+   * a status only when the error gave one.
+   */
+  observed?: 'events';
 }
 
 /**
@@ -214,6 +219,8 @@ export interface NetworkResponsePayload {
   cut?: NetworkCut;
   /** What the request turned out to be once its response came, as an image told by its content type. */
   initiator?: NetworkInitiator;
+  /** The body loaded, as an image does, and its status is not known: `status` is 0. */
+  loaded?: true;
 }
 
 /**
@@ -232,6 +239,10 @@ export interface NetworkErrorPayload {
   cause?: NetworkFailureCause;
   /** Cookies were sent cross-origin, which CORS allows only with Access-Control-Allow-Credentials. */
   credentials?: boolean;
+  /** The HTTP status of an answer the app refused, as an image that got a 403. */
+  status?: number;
+  /** That answer's headers, when the app was given them. */
+  headers?: Record<string, string>;
 }
 
 /**

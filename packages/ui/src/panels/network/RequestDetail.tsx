@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { CopyButton } from '../../components/CopyButton';
 import { formatDuration, formatTime, responseErrors, toCurl } from '../../format';
+import type { BodyPreview } from '@capybara-devtools/protocol';
 import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
@@ -15,6 +16,7 @@ const TAB_LABELS: Record<DetailTab, string> = { events: 'Events', headers: 'Head
 /** An EventSource has events and no body; a beacon has no response; a body that streamed has events first. */
 function tabsOf(entry: NetworkEntry): DetailTab[] {
   if (entry.initiator === 'eventsource') return ['events', 'headers'];
+  if (entry.observed === 'events') return ['headers', 'response'];
   if (entry.oneWay) return ['headers', 'request'];
   const streamed = entry.stream !== undefined || entry.responseBody?.kind === 'stream';
   return streamed ? ['events', 'headers', 'request', 'response', 'timing'] : ['headers', 'request', 'response', 'timing'];
@@ -83,7 +85,7 @@ export function RequestDetail({
               {entry.stream && <StreamResponse entry={entry as StreamEntry} />}
               {/* An event stream's body is its events, shown above and in the Events tab. */}
               {!(entry.stream && entry.responseBody?.kind === 'stream') && (
-                <BodyView body={entry.responseBody} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
+                <BodyView body={entry.responseBody ?? arrivedSoFar(entry)} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
               )}
             </>
           ))}
@@ -93,7 +95,17 @@ export function RequestDetail({
   );
 }
 
+/** The text a body still arriving has brought so far, from its parts, until the last response carries all of it. */
+function arrivedSoFar(entry: NetworkEntry): BodyPreview | undefined {
+  const stream = entry.stream;
+  if (!entry.streaming || !stream || stream.format === 'sse' || stream.events.length === 0) return undefined;
+  const text = stream.events.map((event) => event.data).join(stream.format === 'ndjson' ? '\n' : '');
+  return { kind: 'text', text, size: stream.bytes, contentType: entry.responseHeaders?.['content-type'] ?? entry.responseHeaders?.['Content-Type'] };
+}
+
 function statusText(entry: NetworkEntry): string {
+  if (entry.loaded) return 'Loaded; React Native does not tell the status';
+  if (entry.observed === 'events' && entry.state === 'failed') return `Failed${entry.status ? ` with ${entry.status}` : ''}: ${entry.error ?? ''}`;
   if (entry.oneWay) return entry.queued === false ? 'Not queued: the browser would not take it, as past 64 KB' : 'Queued by the browser; a beacon gets no response';
   if (entry.initiator === 'eventsource') {
     if (entry.state === 'open') return 'Open';
@@ -118,6 +130,12 @@ function HeadersTab({ entry }: { entry: NetworkEntry }) {
   return (
     <>
       <KeyValues title="General" rows={general} />
+      {entry.observed === 'events' && (
+        <p className="note">
+          React Native's native code loaded this image, out of reach of the SDK's fetch and XHR hooks, so Capybara saw it through the &lt;Image&gt;'s events:
+          what it loaded and how it ended, without request headers or body.
+        </p>
+      )}
       {params.length > 0 && <KeyValues title="Query parameters" rows={params} />}
       {entry.responseHeaders && <KeyValues title="Response headers" rows={Object.entries(entry.responseHeaders)} />}
       <KeyValues title="Request headers" rows={Object.entries(entry.requestHeaders)} empty="No headers set by the app" />

@@ -31,7 +31,7 @@ import {
   type ViewerToServer,
 } from '@capybara-devtools/protocol';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { checkUrl, diagnoseRequest } from './diagnose.js';
+import { checkUrl, diagnoseRequest, urlFromHere } from './diagnose.js';
 import { openInEditor } from './editor.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
@@ -647,8 +647,11 @@ export function createServer(options: ServerOptions): CapybaraServer {
     if (typeof message.url === 'string') {
       // The server sends a request to whatever URL it is given, so only this computer may ask.
       if (!localViewers.get(viewer)) return fail('Only the computer Capybara runs on can check a URL');
+      const info = sessions.get(message.sessionId)?.info;
+      const { url, note } = urlFromHere(message.url, { android: info?.platform === 'android', emulator: info?.device?.isEmulator });
       try {
-        const result = await checkUrl({ url: message.url, method: message.method === 'HEAD' ? 'HEAD' : 'GET' });
+        const result = await checkUrl({ url, method: message.method === 'HEAD' ? 'HEAD' : 'GET' });
+        if (note) result.checks.unshift({ label: 'Address', outcome: 'info', detail: note });
         return send(viewer, { t: 'result', id: message.id, ok: true, result });
       } catch (error) {
         return fail(error instanceof Error ? error.message : String(error));

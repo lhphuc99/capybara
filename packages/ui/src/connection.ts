@@ -106,6 +106,11 @@ export function diagnose(sessionId: string, requestId: string): Promise<NetworkD
   return request((id) => ({ t: 'diagnose', id, sessionId, requestId }), 60_000);
 }
 
+/** Asks the server for a URL from its computer, with nothing of the app's: for what no inspector records. */
+export function checkUrl(sessionId: string, url: string): Promise<NetworkDiagnosis> {
+  return request((id) => ({ t: 'diagnose', id, sessionId, url, method: 'GET' }), 60_000);
+}
+
 /** Asks the server to read the Flutter app at this Dart VM service address; resolves to the app's name. */
 export function attachFlutter(uri: string): Promise<{ appName: string }> {
   return request((id) => ({ t: 'attach', id, uri }), 20_000);

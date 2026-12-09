@@ -226,6 +226,26 @@ export async function diagnoseRequest(input: DiagnoseInput): Promise<NetworkDiag
   return result('ok', `The server allows ${origin} when asked with OPTIONS. Capybara did not send the ${method} again, since that could change data, so it cannot see that answer: if it lacks Access-Control-Allow-Origin (common for error responses), the browser hides it. Other causes: ${ELSEWHERE}.`);
 }
 
+/** This computer as an Android emulator's apps reach it: the emulator's own alias, and Genymotion's. */
+const EMULATOR_HOSTS = new Set(['10.0.2.2', '10.0.3.2']);
+
+/**
+ * The URL as this computer reaches what the app reached: an Android emulator calls this computer 10.0.2.2, which
+ * from here is 127.0.0.1. `note` says so when it is rewritten.
+ */
+export function urlFromHere(url: string, device: { android: boolean; emulator?: boolean }): { url: string; note?: string } {
+  if (!device.android || device.emulator === false) return { url };
+  try {
+    const parsed = new URL(url);
+    if (!EMULATOR_HOSTS.has(parsed.hostname)) return { url };
+    const alias = parsed.hostname;
+    parsed.hostname = '127.0.0.1';
+    return { url: parsed.href, note: `${alias} is this computer as the Android emulator sees it, so Capybara asked 127.0.0.1.` };
+  } catch {
+    return { url };
+  }
+}
+
 /** Headers worth a line when a URL is checked on its own: what the body is, where it goes, and why it was refused. */
 const TOLD_HEADERS = ['content-type', 'content-length', 'location', 'www-authenticate', 'cache-control', 'server'];
 const BODY_EXCERPT = 2_048;
