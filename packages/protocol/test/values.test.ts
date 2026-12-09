@@ -65,10 +65,12 @@ describe('state changes', () => {
   });
 
   it('titles libraries in a fixed order', () => {
-    expect(STATE_LIBRARIES).toEqual(['redux', 'zustand', 'xstate', 'mobx', 'tanstack-query', 'swr', 'context', 'riverpod', 'bloc', 'watch']);
+    expect(STATE_LIBRARIES).toEqual(['redux', 'zustand', 'xstate', 'mobx', 'valtio', 'jotai', 'tanstack-query', 'swr', 'context', 'riverpod', 'bloc', 'watch', 'devtools']);
     expect(libraryTitle('watch')).toBe('Watched');
     expect(libraryTitle('tanstack-query')).toBe('TanStack Query');
-    expect(libraryTitle('jotai')).toBe('jotai');
+    expect(libraryTitle('jotai')).toBe('Jotai');
+    expect(libraryTitle('devtools')).toBe('Other stores');
+    expect(libraryTitle('recoil')).toBe('recoil');
   });
 });
 

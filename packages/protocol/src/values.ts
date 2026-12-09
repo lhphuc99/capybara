@@ -249,12 +249,15 @@ const LIBRARY_TITLES: Record<string, string> = {
   zustand: 'Zustand',
   xstate: 'XState',
   mobx: 'MobX',
+  valtio: 'Valtio',
+  jotai: 'Jotai',
   'tanstack-query': 'TanStack Query',
   swr: 'SWR',
   context: 'React Context',
   riverpod: 'Riverpod',
   bloc: 'Bloc',
   watch: 'Watched',
+  devtools: 'Other stores',
 } satisfies Record<StateLibrary, string>;
 
 /** State libraries in the order stores are listed. */

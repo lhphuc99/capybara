@@ -369,10 +369,14 @@ describe('Redux DevTools shim over the real extension', () => {
       ['unsubscribe'],
       ['init', { other: true }],
     ]);
-    expect(of('state.store').map(({ store }) => store.label)).toEqual(['Cart', expect.stringMatching(/^zustand #\d+$/)]);
-    expect(of('state.change').filter((change) => change.store === 'zustand:1')).toEqual([
-      { store: 'zustand:1', rev: 1, cause: 'init', ops: [] },
-      { store: 'zustand:1', rev: 2, cause: 'action', action: { type: 'cart/add' }, ops: [{ op: 'add', path: ['items', 0], value: 'milk' }] },
+    // Connected from here, as an app would, rather than from a library: Other stores.
+    expect(of('state.store').map(({ store }) => [store.id, store.label])).toEqual([
+      ['devtools:1', 'Cart'],
+      ['devtools:2', expect.stringMatching(/^Store #\d+$/)],
+    ]);
+    expect(of('state.change').filter((change) => change.store === 'devtools:1')).toEqual([
+      { store: 'devtools:1', rev: 1, cause: 'init', ops: [] },
+      { store: 'devtools:1', rev: 2, cause: 'action', action: { type: 'cart/add' }, ops: [{ op: 'add', path: ['items', 0], value: 'milk' }] },
     ]);
   });
 

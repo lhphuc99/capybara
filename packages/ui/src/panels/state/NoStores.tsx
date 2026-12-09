@@ -19,8 +19,8 @@ export function NoStores({
       return (
         <EmptyPanel title="State needs the SDK">
           <p>
-            Without the SDK, Capybara reads logs, network and storage through Metro, but not Redux, Zustand, XState, MobX, TanStack Query, SWR or
-            React Context state. Add it to the app to see its stores:
+            Without the SDK, Capybara reads logs, network and storage through Metro, but not Redux, Zustand, XState, MobX, Valtio, Jotai, TanStack
+            Query, SWR or React Context state. Add it to the app to see its stores:
           </p>
           <Code>{`import { init } from '@capybara-devtools/react-native';\n\nif (__DEV__) init();`}</Code>
         </EmptyPanel>
@@ -47,8 +47,8 @@ void main() => Capybara.run(() {
       return (
         <EmptyPanel title="Update the SDK to see state">
           <p>
-            {info.appName} uses {info.sdk.name} {info.sdk.version}, which does not report Redux, Zustand, XState, MobX, TanStack Query, SWR or React
-            Context state.
+            {info.appName} uses {info.sdk.name} {info.sdk.version}, which does not report Redux, Zustand, XState, MobX, Valtio, Jotai, TanStack Query,
+            SWR or React Context state.
           </p>
           <pre className="code">npm install {info.sdk.name}@latest</pre>
         </EmptyPanel>
@@ -138,7 +138,7 @@ watchZustand(useCartStore, { name: 'cart' });
   return (
     <EmptyPanel title="No state stores yet" className="state-empty">
       <p>
-        Redux, Zustand, XState, MobX, TanStack Query, SWR and React Context show up here once the app registers them.
+        Redux, Zustand, XState, MobX, Valtio, Jotai, TanStack Query, SWR and React Context show up here once the app registers them.
         <br />
         Keep <code>init()</code> in the first file your app imports,{' '}
         {web ? 'before your store modules and react-dom load.' : 'before your store modules load.'}
@@ -161,9 +161,11 @@ import { init } from ${sdk};
 
 if (${web ? 'import.meta.env.DEV' : '__DEV__'}) init();
 
-// Redux Toolkit configureStore(), zustand
-// devtools() and React Context providers
-// need nothing else.`}
+// Redux Toolkit configureStore(),
+// devtools() of zustand and Valtio,
+// jotai-devtools' useAtomsDevtools()
+// and React Context providers need
+// nothing else.`}
           </Code>
         </div>
         <div>

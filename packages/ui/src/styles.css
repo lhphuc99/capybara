@@ -29,6 +29,8 @@
   --syntax-muted: #6e7781;
   --lib-xstate: #0f766e;
   --lib-mobx: #c2410c;
+  --lib-valtio: #be185d;
+  --lib-jotai: #4d7c0f;
   --lib-riverpod: #0891b2;
   --lib-bloc: #2563eb;
   --lib-watch: #7c3aed;
@@ -76,6 +78,8 @@
   --syntax-muted: #8b949e;
   --lib-xstate: #2dd4bf;
   --lib-mobx: #fb923c;
+  --lib-valtio: #f472b6;
+  --lib-jotai: #a3e635;
   --lib-riverpod: #22d3ee;
   --lib-bloc: #60a5fa;
   --lib-watch: #a78bfa;
@@ -1569,6 +1573,14 @@ code {
 
 .state-dot.mobx {
   background: var(--lib-mobx);
+}
+
+.state-dot.valtio {
+  background: var(--lib-valtio);
+}
+
+.state-dot.jotai {
+  background: var(--lib-jotai);
 }
 
 .state-dot.tanstack-query {

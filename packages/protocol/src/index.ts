@@ -282,12 +282,16 @@ export type StateLibrary =
   | 'zustand'
   | 'xstate'
   | 'mobx'
+  | 'valtio'
+  | 'jotai'
   | 'tanstack-query'
   | 'swr'
   | 'context'
   | 'riverpod'
   | 'bloc'
-  | 'watch';
+  | 'watch'
+  /** Stores another library, or the app, reports through the Redux DevTools extension's connect(). */
+  | 'devtools';
 
 /** Keys from the root of a store's state or an entry's data, e.g. `['todos', 0, 'title']`. */
 export type StatePath = Array<string | number>;
