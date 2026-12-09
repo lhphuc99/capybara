@@ -88,6 +88,38 @@ describe('Clear', () => {
     expect(text()).toBe('logs 0, requests 0, sockets 1 with 0 messages');
   });
 
+  it('keeps an EventSource and a response still streaming without what came, and goes on parsing the stream', async () => {
+    let seen: SessionState | undefined;
+    function Capture() {
+      seen = useStore((s) => s.sessions.s1);
+      return null;
+    }
+    act(() => root.render(<Capture />));
+    await deliver({ t: 'init', server: { version: 'test', port: 7357, addresses: [] }, sessions: [meta] });
+    const at = (seq: number, kind: CapybaraEvent['kind'], payload: object) => ({ seq, ts: seq, kind, payload }) as CapybaraEvent;
+    await deliver({
+      t: 'history',
+      sessionId: 's1',
+      events: [
+        at(1, 'network.request', { id: 'chat', initiator: 'fetch', method: 'POST', url: 'http://api.test/chat', headers: {} }),
+        at(2, 'network.response', { id: 'chat', status: 200, headers: { 'content-type': 'text/event-stream' }, duration: 5, streaming: true }),
+        // Cut in the middle of the second event.
+        at(3, 'network.chunk', { id: 'chat', text: 'data: one\n\ndata: tw', size: 20 }),
+        at(4, 'sse.connect', { id: 'feed', url: 'http://api.test/feed' }),
+        at(5, 'sse.open', { id: 'feed', duration: 2 }),
+        at(6, 'sse.events', { id: 'feed', events: [{ event: 'message', data: 'x', lastEventId: '', at: 6 }] }),
+        request(7),
+      ],
+    });
+    await deliver({ t: 'cleared', sessionId: 's1', scope: 'network' });
+    await deliver({ t: 'events', sessionId: 's1', events: [at(8, 'network.chunk', { id: 'chat', text: 'o\n\n', size: 3 })] });
+    const { network } = seen!;
+    expect(network.map((entry) => entry.id)).toEqual(['chat', 'feed']);
+    expect(network[0]!.stream).toMatchObject({ received: 1, bytes: 3 });
+    expect(network[0]!.stream!.events.map((event) => event.data)).toEqual(['two']);
+    expect(network[1]!.stream).toMatchObject({ received: 0, events: [] });
+  });
+
   it('asks for the tab its button is in, and for everything from the app menu', async () => {
     const session = { meta, loaded: true, lastSeq: 2, logs: [], network: [], storageVersions: {}, state: {} as SessionState['state'], perf: emptyPerfSlice() } as SessionState;
     const withLog = { ...session, logs: [{ seq: 1, ts: 1, level: 'log' as const, source: 'console' as const, args: ['#1'] }] };

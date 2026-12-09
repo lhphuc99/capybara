@@ -142,13 +142,18 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       if (!session) break;
       const { scope } = message;
       const all = scope === undefined;
-      // lastSeq is kept: the app keeps counting, so later events still apply. Live sockets stay,
-      // without their messages, so the ones that arrive next still have a row to land in.
-      const live = (entry: NetworkEntry) => entry.socket && (entry.state === 'open' || entry.state === 'pending');
-      const network = () =>
-        session.network
-          .filter(live)
-          .map((entry) => ({ ...entry, socket: { ...entry.socket!, messages: [], dropped: 0, sent: 0, received: 0, bytes: 0 } }));
+      // lastSeq is kept: the app keeps counting, so later events still apply. Live sockets, EventSources and
+      // streamed responses stay, without what came so far, so what arrives next still has a row to land in. A
+      // stream keeps its parser, which may be halfway through an event.
+      const live = (entry: NetworkEntry) =>
+        entry.streaming === true || ((entry.socket !== undefined || entry.initiator === 'eventsource') && (entry.state === 'open' || entry.state === 'pending'));
+      const emptied = (entry: NetworkEntry): NetworkEntry => {
+        if (entry.socket) return { ...entry, socket: { ...entry.socket, messages: [], dropped: 0, sent: 0, received: 0, bytes: 0 } };
+        if (!entry.stream) return entry;
+        const { skippedBytes: _bytes, skippedEvents: _events, ...stream } = entry.stream;
+        return { ...entry, stream: { ...stream, events: [], dropped: 0, received: 0, bytes: 0 } };
+      };
+      const network = () => session.network.filter(live).map(emptied);
       updateSession({
         ...session,
         ...((all || scope === 'logs') && { logs: [] }),

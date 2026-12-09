@@ -51,6 +51,27 @@ class FakeXHR extends EventTarget {
   }
 }
 
+/** A body the test writes into as it goes, and whose cancel it can await. */
+function pushable() {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let onCancel!: (reason: unknown) => void;
+  const cancelled = new Promise<unknown>((resolve) => (onCancel = resolve));
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+    cancel: (reason) => onCancel(reason),
+  });
+  return {
+    stream,
+    cancelled,
+    push: (text: string) => controller.enqueue(encoder.encode(text)),
+    close: () => controller.close(),
+    fail: (error: unknown) => controller.error(error),
+  };
+}
+
 const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -89,35 +110,144 @@ describe('networkPlugin: fetch', () => {
     teardown();
   });
 
-  it('reports a body that takes a while as it arrives, then all of it', async () => {
+  it('reads an NDJSON body as the app reads it, sending each new part, then ends with all of it', async () => {
     vi.useFakeTimers();
     try {
-      const encoder = new TextEncoder();
-      let push!: (text: string) => void;
-      let close!: () => void;
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          push = (text) => controller.enqueue(encoder.encode(text));
-          close = () => controller.close();
-        },
-      });
+      const { stream, push, close } = pushable();
       globalThis.fetch = vi.fn(async () => new Response(stream, { headers: { 'content-type': 'application/x-ndjson' } }));
       const { of, teardown } = harness();
       const response = await fetch('https://api.test/chat', { method: 'POST' });
+      expect(of('network.response')).toMatchObject([{ status: 200, streaming: true }]);
+      expect(of('network.response')[0].body).toBeUndefined();
       push('{"t":"Hel"}\n');
       await vi.advanceTimersByTimeAsync(600);
-      expect(of('network.response')).toMatchObject([{ status: 200, streaming: true, body: { kind: 'text', text: '{"t":"Hel"}\n' } }]);
+      // The app has read nothing, so neither has the SDK: the server's stream waits for the app.
+      expect(of('network.chunk')).toEqual([]);
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('{"t":"Hel"}\n');
+      expect(of('network.chunk')).toEqual([{ id: of('network.request')[0].id, text: '{"t":"Hel"}\n', size: 12 }]);
       push('{"t":"lo"}\n');
+      await reader.read();
       close();
-      expect(await response.text()).toBe('{"t":"Hel"}\n{"t":"lo"}\n');
-      await vi.advanceTimersByTimeAsync(10);
+      expect((await reader.read()).done).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(of('network.chunk').map((chunk) => chunk.text)).toEqual(['{"t":"Hel"}\n', '{"t":"lo"}\n']);
       const [, last] = of('network.response');
-      expect(last).toMatchObject({ status: 200, body: { kind: 'text', text: '{"t":"Hel"}\n{"t":"lo"}\n' } });
+      expect(last).toMatchObject({ status: 200, body: { kind: 'text', text: '{"t":"Hel"}\n{"t":"lo"}\n', size: 23 } });
       expect('streaming' in last).toBe(false);
       teardown();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('sends a slow text body in parts once it takes a while, then all of it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { stream, push, close } = pushable();
+      globalThis.fetch = vi.fn(async () => new Response(stream, { headers: { 'content-type': 'text/plain' } }));
+      const { of, teardown } = harness();
+      const response = await fetch('https://api.test/poll');
+      push('thinking');
+      await vi.advanceTimersByTimeAsync(600);
+      expect(of('network.response')).toMatchObject([{ status: 200, streaming: true }]);
+      expect(of('network.chunk')).toMatchObject([{ text: 'thinking', size: 8 }]);
+      push(' done');
+      close();
+      expect(await response.text()).toBe('thinking done');
+      await vi.advanceTimersByTimeAsync(150);
+      expect(of('network.chunk').map((chunk) => chunk.text)).toEqual(['thinking', ' done']);
+      expect(of('network.response').at(-1)).toMatchObject({ body: { kind: 'text', text: 'thinking done' } });
+      expect('streaming' in of('network.response').at(-1)).toBe(false);
+      teardown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives the app an event stream that looks like the real one, and tells the server when the app stops reading', async () => {
+    const { stream, push, cancelled } = pushable();
+    const real = new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    Object.defineProperty(real, 'url', { value: 'https://api.test/v1/messages' });
+    globalThis.fetch = vi.fn(async () => real);
+    const { of, teardown } = harness();
+    const response = await fetch('https://api.test/v1/messages', { method: 'POST' });
+    expect(response).not.toBe(real);
+    expect(response).toBeInstanceOf(Response);
+    expect([response.url, response.type, response.redirected, response.status, response.ok]).toEqual([real.url, real.type, real.redirected, 200, true]);
+    expect(response.headers).toBe(real.headers);
+    push('event: content_block_delta\ndata: {"delta":{"text":"Hi"}}\n\n');
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel('stop');
+    // The cancel goes to the real body, which ends the request on the server.
+    expect(await cancelled).toBe('stop');
+    await vi.waitFor(() => expect(of('network.response')).toHaveLength(2));
+    expect(of('network.chunk')).toMatchObject([{ text: 'event: content_block_delta\ndata: {"delta":{"text":"Hi"}}\n\n' }]);
+    expect(of('network.response')[1]).toMatchObject({
+      body: { kind: 'stream', summary: 'Event stream', size: 58 },
+      cut: { reason: 'cancelled', message: 'stop', after: expect.any(Number) },
+    });
+    teardown();
+  });
+
+  it('gives clones of a streamed response the real one\'s address, and both read the whole stream', async () => {
+    const { stream, push, close } = pushable();
+    const real = new Response(stream, { headers: { 'content-type': 'application/x-ndjson' } });
+    Object.defineProperty(real, 'url', { value: 'https://api.test/feed' });
+    globalThis.fetch = vi.fn(async () => real);
+    const { teardown } = harness();
+    const response = await fetch('https://api.test/feed');
+    const copy = response.clone();
+    expect([copy.url, copy.type, copy.headers]).toEqual([real.url, real.type, real.headers]);
+    push('{"a":1}\n');
+    close();
+    expect(await Promise.all([response.text(), copy.text()])).toEqual(['{"a":1}\n', '{"a":1}\n']);
+    teardown();
+  });
+
+  it('keeps what came of a stream the app aborts, and throws the abort reason as the real body does', async () => {
+    const abort = new AbortController();
+    globalThis.fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      const { stream, push, fail } = pushable();
+      push('data: one\n\n');
+      init!.signal!.addEventListener('abort', () => fail(init!.signal!.reason));
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const { of, teardown } = harness();
+    const response = await fetch('https://api.test/stream', { signal: abort.signal });
+    const text = response.text();
+    await vi.waitFor(() => expect(of('network.chunk')).toHaveLength(1));
+    abort.abort(new Error('user pressed stop'));
+    await expect(text).rejects.toThrow('user pressed stop');
+    await vi.waitFor(() => expect(of('network.response')).toHaveLength(2));
+    expect(of('network.response')[1].cut).toMatchObject({ reason: 'aborted', message: 'user pressed stop' });
+    teardown();
+  });
+
+  it('throws the error of a failed fetch from a promise of its own, so one the app does not catch is still unhandled', async () => {
+    const error = new TypeError('Failed to fetch');
+    const original = Promise.reject(error);
+    original.catch(() => {});
+    globalThis.fetch = vi.fn(() => original);
+    const { teardown } = harness();
+    const promise = fetch('https://api.test/down');
+    expect(promise).not.toBe(original);
+    await expect(promise).rejects.toBe(error);
+    teardown();
+  });
+
+  it('sends a keepalive request at once, marked, as the page may be going', async () => {
+    globalThis.fetch = vi.fn(async () => new Response('ok'));
+    const flush = vi.fn();
+    const events: Recorded[] = [];
+    const teardown = networkPlugin({ timing: false }).setup!({ emit: (kind, payload) => events.push({ kind, payload }), serialize, console, flush }) as () => void;
+    await fetch('https://api.test/collect', { method: 'POST', keepalive: true, body: 'bye' });
+    expect(events[0]).toMatchObject({ kind: 'network.request', payload: { keepalive: true } });
+    expect(flush).toHaveBeenCalledTimes(1);
+    await fetch('https://api.test/plain');
+    expect(flush).toHaveBeenCalledTimes(1);
+    teardown();
   });
 
   it('truncates large bodies and redacts headers', async () => {

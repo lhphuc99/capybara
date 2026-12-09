@@ -2,7 +2,7 @@ import type { BodyPreview } from '@capybara-devtools/protocol';
 import { utf8Length } from '../../utils.js';
 
 const TEXTUAL =
-  /^(text\/|application\/([\w.+-]*\+)?(json|xml|javascript|ecmascript|x-www-form-urlencoded|graphql|x-ndjson)\b)/i;
+  /^(text\/|application\/([\w.+-]*\+)?(json|xml|javascript|ecmascript|x-www-form-urlencoded|graphql|x-ndjson|ndjson|jsonl|x-jsonl|jsonlines|json-seq)\b)/i;
 
 export function isTextual(contentType: string | undefined): boolean {
   return !contentType || TEXTUAL.test(contentType.trim());

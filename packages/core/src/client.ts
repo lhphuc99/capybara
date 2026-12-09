@@ -21,6 +21,8 @@ export interface PluginContext {
   serialize(value: unknown): SerializedValue;
   /** Console methods saved before any plugin patched them. SDK diagnostics written here are not captured. */
   console: { log: ConsoleMethod; warn: ConsoleMethod; error: ConsoleMethod };
+  /** Sends what was recorded now rather than with the next batch, as for a request the page sends while it goes. */
+  flush?(): void;
 }
 
 export interface Plugin {
@@ -217,7 +219,12 @@ export function createClient(options: ClientOptions): CapybaraClient {
     },
   });
 
-  const ctx: PluginContext = { emit, serialize: serializeValue, console: originalConsole };
+  const flushNow = () => {
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = null;
+    flush();
+  };
+  const ctx: PluginContext = { emit, serialize: serializeValue, console: originalConsole, flush: flushNow };
   const teardowns: Array<() => void> = [];
   for (const plugin of plugins) {
     try {

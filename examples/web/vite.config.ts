@@ -85,6 +85,69 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
     return res.end(photo(clamp(url.searchParams.get('w'), 400, 1_600), clamp(url.searchParams.get('h'), 300, 1_200)));
   }
+  if (url.pathname === '/sse/messages' || url.pathname === '/sse/chat') {
+    // An AI answer streamed as server-sent events, one word at a time: named events as some APIs send them
+    // (/sse/messages), or unnamed ones whose JSON carries a type, ending with [DONE] (/sse/chat).
+    const named = url.pathname === '/sse/messages';
+    const words = 'Capybaras are the largest living rodents, and they spend much of the day in water.'.split(' ');
+    const count = Math.min(Number(url.searchParams.get('words')) || words.length, 200);
+    const every = Math.min(Number(url.searchParams.get('every')) || 150, 2_000);
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      ...(!named && { 'x-vercel-ai-ui-message-stream': 'v1' }),
+    });
+    let closed = false;
+    req.on('close', () => (closed = true));
+    const send = (event: string | undefined, data: unknown) => {
+      if (!closed) res.write(`${event ? `event: ${event}\n` : ''}data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`);
+    };
+    if (named) {
+      send('message_start', { type: 'message_start', message: { id: 'msg_demo', model: 'demo-model', role: 'assistant' } });
+      send('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+    } else {
+      send(undefined, { type: 'start', messageId: 'msg_demo' });
+      send(undefined, { type: 'text-start', id: 'text-1' });
+    }
+    for (let i = 0; i < count && !closed; i++) {
+      await new Promise((resolve) => setTimeout(resolve, every));
+      const word = `${words[i % words.length]}${i < count - 1 ? ' ' : ''}`;
+      if (named) {
+        if (i % 5 === 4) send('ping', { type: 'ping' });
+        send('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: word } });
+      } else {
+        send(undefined, { type: 'text-delta', id: 'text-1', delta: word });
+      }
+    }
+    if (named) {
+      send('content_block_stop', { type: 'content_block_stop', index: 0 });
+      send('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: count } });
+      send('message_stop', { type: 'message_stop' });
+    } else {
+      send(undefined, { type: 'text-end', id: 'text-1' });
+      send(undefined, { type: 'finish' });
+      send(undefined, '[DONE]');
+    }
+    return res.end();
+  }
+  if (url.pathname === '/sse/updates') {
+    // For EventSource: price updates as named events with ids, a plain message, then the end of the response, after
+    // which the browser connects again in 2 s with Last-Event-ID.
+    const last = Number(req.headers['last-event-id']) || 0;
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    res.write('retry: 2000\n\n');
+    for (let i = 1; i <= 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const id = last + i;
+      res.write(i === 4 ? `id: ${id}\ndata: {"note":"prices checked"}\n\n` : `id: ${id}\nevent: price\ndata: {"sku":"tea-0${i}","price":${(10 + id * 0.25).toFixed(2)}}\n\n`);
+    }
+    return res.end();
+  }
+  if (url.pathname === '/beacon' && req.method === 'POST') {
+    await readBody(req);
+    res.writeHead(204);
+    return res.end();
+  }
   if (url.pathname === '/stream') {
     // One line every 300 ms, as AI APIs stream an answer.
     res.writeHead(200, { 'content-type': 'application/x-ndjson' });

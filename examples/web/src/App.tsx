@@ -27,6 +27,13 @@ class Cart {
 }
 
 let socket: WebSocket | undefined;
+let updates: EventSource | undefined;
+
+/** Reads an event stream to its end and counts the events in it. */
+async function readEvents(response: Response): Promise<string> {
+  const text = await response.text();
+  return `${text.split('\n\n').filter((block) => block.includes('data:')).length} events`;
+}
 
 const groups: Group[] = [
   {
@@ -155,6 +162,61 @@ const groups: Group[] = [
             () => 'unexpectedly succeeded',
             () => 'failed, as intended',
           ),
+      },
+    ],
+  },
+  {
+    title: 'Streams',
+    actions: [
+      {
+        label: 'AI answer, named events (SSE)',
+        run: () => fetch('/api/sse/messages', { method: 'POST', body: JSON.stringify({ prompt: 'Tell me about capybaras' }) }).then(readEvents),
+      },
+      { label: 'AI answer, typed JSON (SSE)', run: () => fetch('/api/sse/chat', { method: 'POST' }).then(readEvents) },
+      {
+        label: 'Stop an answer (abort)',
+        run: async () => {
+          const stop = new AbortController();
+          setTimeout(() => stop.abort(), 1_200);
+          try {
+            await fetch('/api/sse/messages?words=60&every=200', { signal: stop.signal }).then(readEvents);
+            return 'finished before the stop';
+          } catch {
+            return 'stopped after 1.2 s';
+          }
+        },
+      },
+      {
+        label: 'Stop reading (cancel)',
+        run: async () => {
+          const response = await fetch('/api/sse/chat?words=60&every=200');
+          const reader = response.body!.getReader();
+          for (let i = 0; i < 4; i++) await reader.read();
+          await reader.cancel('enough');
+          return 'cancelled after four parts';
+        },
+      },
+      {
+        label: 'Open an EventSource',
+        run: () =>
+          new Promise((resolve) => {
+            updates?.close();
+            updates = new EventSource('/api/sse/updates');
+            updates.addEventListener('price', () => {});
+            updates.onopen = () => resolve('open; it connects again after each response');
+          }),
+      },
+      {
+        label: 'Close the EventSource',
+        run: () => {
+          updates?.close();
+          updates = undefined;
+          return 'closed';
+        },
+      },
+      {
+        label: 'Send a beacon',
+        run: () => (navigator.sendBeacon('/api/beacon', JSON.stringify({ event: 'checkout-left', cart: 2 })) ? 'queued' : 'not queued'),
       },
     ],
   },

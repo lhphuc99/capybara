@@ -146,7 +146,8 @@ export interface LogPayload {
 }
 
 /** Through Metro, `other` is a request reported without the JS stack that tells fetch from XHR, as Expo Go reports them. */
-export type NetworkInitiator = 'fetch' | 'xhr' | 'image' | 'other';
+/** `eventsource`: the browser's EventSource; `beacon`: navigator.sendBeacon, whose response the app never sees. */
+export type NetworkInitiator = 'fetch' | 'xhr' | 'image' | 'eventsource' | 'beacon' | 'other';
 
 export interface BodyPreview {
   /** Only `text` and `form` bodies carry `text`; the rest are described by `summary`. */
@@ -166,6 +167,33 @@ export interface NetworkRequestPayload {
   url: string;
   headers: Record<string, string>;
   body?: BodyPreview;
+  /** The app never sees a response, as with sendBeacon: none follows. */
+  oneWay?: true;
+  /** What sendBeacon returned: false when the browser would not queue the data, as past 64 KiB. */
+  queued?: boolean;
+  /** A fetch with `keepalive`, which may go on after the page is gone. */
+  keepalive?: true;
+}
+
+/**
+ * The part of a response body that arrived since the last one, for a body still coming in: a stream of events, a long
+ * answer. Its `ts` is when the first byte of it came. The `network.response` that ends the request follows.
+ */
+export interface NetworkChunkPayload {
+  id: string;
+  text: string;
+  /** Bytes it came in. */
+  size: number;
+  /** Bytes after these that the SDK left out, past what one part carries. */
+  skipped?: number;
+}
+
+/** Why a response's body stopped before its end, after its headers came. */
+export interface NetworkCut {
+  reason: 'cancelled' | 'aborted' | 'failed';
+  message?: string;
+  /** Milliseconds from the start of the request. */
+  after: number;
 }
 
 export interface NetworkResponsePayload {
@@ -177,10 +205,13 @@ export interface NetworkResponsePayload {
   /** Milliseconds from request start to response headers. */
   duration: number;
   /**
-   * The body is still arriving: `body` holds what came so far, and another `network.response` for the request
-   * follows with all of it. Older viewers take the first one as the whole response until the next comes.
+   * The body is still arriving, and another `network.response` for the request follows with all of it. SDKs since
+   * 0.10 send its parts as `network.chunk` and no `body` here; older ones sent what came so far each second.
+   * Older viewers take the first one as the whole response until the next comes.
    */
   streaming?: true;
+  /** The body stopped before its end; `body` holds what came. */
+  cut?: NetworkCut;
 }
 
 /**
@@ -783,11 +814,44 @@ export interface PerfSamplesPayload {
   samples: Array<{ t: number; values: Record<string, number> }>;
 }
 
+/** An EventSource the app created. Later `sse.*` events refer to it by `id`. */
+export interface SseConnectPayload {
+  id: string;
+  url: string;
+  withCredentials?: boolean;
+}
+
+export interface SseOpenPayload {
+  id: string;
+  /** Milliseconds from creation, or from the last error when it connected again. */
+  duration: number;
+}
+
+/** Events the app's listeners were given, as the browser parsed them: named events only when the app listens to them. */
+export interface SseEventsPayload {
+  id: string;
+  events: Array<{ event: string; data: string; lastEventId: string; at: number }>;
+  /** Events left out, past what one part carries. */
+  skipped?: number;
+}
+
+export interface SseErrorPayload {
+  id: string;
+  /** 0: the browser will connect again; 2: it gave up, as on a status other than 200 or a wrong content type. */
+  readyState: number;
+}
+
+export interface SseClosePayload {
+  id: string;
+}
+
 export interface EventPayloads {
   log: LogPayload;
   'network.request': NetworkRequestPayload;
   'network.response': NetworkResponsePayload;
   'network.error': NetworkErrorPayload;
+  /** Kept apart from logs and requests by the server, with WebSocket messages, so a busy stream cannot push them out. */
+  'network.chunk': NetworkChunkPayload;
   /** Often after the request's last `network.response`: the browser reports timing once the body is in. */
   'network.timing': NetworkTimingPayload;
   'ws.connect': WebSocketConnectPayload;
@@ -795,6 +859,11 @@ export interface EventPayloads {
   'ws.message': WebSocketMessagePayload;
   'ws.error': WebSocketErrorPayload;
   'ws.close': WebSocketClosePayload;
+  'sse.connect': SseConnectPayload;
+  'sse.open': SseOpenPayload;
+  'sse.events': SseEventsPayload;
+  'sse.error': SseErrorPayload;
+  'sse.close': SseClosePayload;
   'storage.change': StorageChangePayload;
   /** The server keeps the latest one of each store in the history, through `clear` too. */
   'state.store': { store: StateStoreInfo };
@@ -1090,6 +1159,7 @@ export * from './perf-timeline.js';
 export * from './profile-model.js';
 export * from './render-why.js';
 export * from './session-model.js';
+export * from './sse.js';
 export * from './state-model.js';
 export * from './values.js';
 export * from './versions.js';

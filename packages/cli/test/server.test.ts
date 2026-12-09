@@ -276,6 +276,47 @@ describe('event relay', () => {
     expect(await ui.next((m) => m.t === 'cleared' && m.scope === undefined)).toEqual({ t: 'cleared', sessionId: 'app-1' });
     expect((await load()).events).toEqual(open);
   });
+
+  it('keeps messages and parts of streams in a ring of their own, which a network clear empties but for what is still open', async () => {
+    await start({ maxEventsPerSession: 7, maxMessageEvents: 4 });
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    const chunk = (seq: number, id: string) => socketEvent(seq, 'network.chunk', id, { text: `data: ${seq}\n\n`, size: 12 });
+    const streamOpen = [
+      socketEvent(2, 'network.request', 'r1', { initiator: 'fetch', method: 'POST', url: 'https://api.test/chat', headers: {} }),
+      socketEvent(3, 'network.response', 'r1', { status: 200, headers: {}, duration: 9, streaming: true }),
+    ];
+    const sourceOpen = [socketEvent(4, 'sse.connect', 'e1', { url: 'https://api.test/updates' }), socketEvent(5, 'sse.open', 'e1', { duration: 3 })];
+    await deliver(app, ui, [
+      log(1),
+      ...streamOpen,
+      ...sourceOpen,
+      ...[6, 7, 8, 9, 10, 11].map((seq) => chunk(seq, 'r1')),
+      socketEvent(12, 'sse.events', 'e1', { events: [{ event: 'message', data: 'x', lastEventId: '', at: 12 }] }),
+      socketEvent(13, 'sse.connect', 'e2', { url: 'https://api.test/gone' }),
+      socketEvent(14, 'sse.error', 'e2', { readyState: 2 }),
+    ]);
+    // Six parts and an EventSource's events did not push the log out of a ring of seven; the newest four of them stay.
+    const history = await load();
+    expect(history.events.map((e: any) => e.seq)).toEqual([1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14]);
+    expect(history.meta.eventCount).toBe(11);
+
+    ui.messages.length = 0;
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'network' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === 'network');
+    expect((await load()).events).toEqual([log(1), ...streamOpen, ...sourceOpen]);
+
+    // Once the stream ends and the EventSource closes, the next clear leaves nothing of them.
+    await deliver(app, ui, [
+      socketEvent(15, 'network.response', 'r1', { status: 200, headers: {}, duration: 9, body: { kind: 'stream', summary: 'Event stream' } }),
+      socketEvent(16, 'sse.close', 'e1'),
+    ]);
+    ui.messages.length = 0;
+    ui.send({ t: 'clear', sessionId: 'app-1', scope: 'network' });
+    await ui.next((m) => m.t === 'cleared' && m.scope === 'network');
+    expect((await load()).events).toEqual([log(1)]);
+  });
 });
 
 describe('taking over', () => {

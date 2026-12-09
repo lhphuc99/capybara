@@ -76,6 +76,75 @@ describe('applySessionEvents', () => {
     expect(model.logs.map((entry) => entry.args[0])).toEqual(['#2', '#3']);
   });
 
+  it('reads a body that comes in parts as events: SSE cut anywhere, NDJSON with its last line, text as it came', () => {
+    const response = (id: string, type: string, extra = {}) =>
+      event('network.response', { id, status: 200, headers: { 'Content-Type': type }, duration: 30, streaming: true, ...extra });
+    const { network } = apply([
+      event('network.request', { id: 's', initiator: 'fetch', method: 'POST', url: 'https://api.test/v1/messages', headers: {} }),
+      response('s', 'text/event-stream'),
+      event('network.chunk', { id: 's', text: 'event: message_start\ndata: {"a":1}\n\nid: 7\nevent: content_block_delta\ndata: {"del', size: 70 }),
+      event('network.chunk', { id: 's', text: 'ta":"Hi"}\r', size: 11, skipped: 4 }),
+      event('network.chunk', { id: 's', text: '\n\r\nevent: unfinished\ndata: x', size: 25 }),
+      event('network.response', { id: 's', status: 200, headers: { 'Content-Type': 'text/event-stream' }, duration: 30, body: { kind: 'stream', summary: 'Event stream' }, cut: { reason: 'aborted', after: 900 } }),
+      event('network.request', { id: 'n', initiator: 'fetch', method: 'GET', url: 'https://api.test/feed', headers: {} }),
+      response('n', 'application/x-ndjson'),
+      event('network.chunk', { id: 'n', text: '{"i":0}\n{"i":', size: 12 }),
+      event('network.chunk', { id: 'n', text: '1}', size: 2 }),
+      event('network.response', { id: 'n', status: 200, headers: { 'Content-Type': 'application/x-ndjson' }, duration: 30, body: { kind: 'text', text: '{"i":0}\n{"i":1}' } }),
+      event('network.request', { id: 't', initiator: 'fetch', method: 'GET', url: 'https://api.test/poll', headers: {} }),
+      response('t', 'text/plain'),
+      event('network.chunk', { id: 't', text: 'still ', size: 6 }),
+      event('network.chunk', { id: 't', text: 'thinking', size: 8 }),
+    ]);
+    const [sse, ndjson, text] = network;
+    expect(sse!.state).toBe('done');
+    expect(sse!.cut).toEqual({ reason: 'aborted', after: 900 });
+    expect(sse!.stream).toMatchObject({ format: 'sse', received: 2, bytes: 106, skippedBytes: 4, lastEventId: '7' });
+    expect(sse!.stream!.events).toEqual([
+      { ts: expect.any(Number), event: 'message_start', data: '{"a":1}' },
+      { ts: sse!.stream!.events[0]!.ts + 2, event: 'content_block_delta', data: '{"delta":"Hi"}', id: '7' },
+    ]);
+    expect(ndjson!.stream!.events.map((item) => item.data)).toEqual(['{"i":0}', '{"i":1}']);
+    expect(ndjson!.stream!.parser).toBeUndefined();
+    expect(text!.stream).toMatchObject({ format: 'text', received: 2, bytes: 14 });
+    expect(text!.stream!.events.map((item) => item.data)).toEqual(['still ', 'thinking']);
+    expect(text!.state).toBe('pending');
+  });
+
+  it('follows an EventSource through reconnects and its close, and a beacon that has no response', () => {
+    const at = 5_000;
+    const { network } = apply([
+      event('sse.connect', { id: 'e1', url: 'https://api.test/updates', withCredentials: false }),
+      event('sse.open', { id: 'e1', duration: 40 }),
+      event('sse.events', { id: 'e1', events: [{ event: 'message', data: 'a', lastEventId: '', at }, { event: 'price', data: '{"p":1}', lastEventId: '3', at: at + 5 }], skipped: 2 }),
+      event('sse.error', { id: 'e1', readyState: 0 }),
+      event('sse.open', { id: 'e1', duration: 12 }),
+      event('sse.close', { id: 'e1' }),
+      event('sse.connect', { id: 'e2', url: 'https://api.test/missing' }),
+      event('sse.error', { id: 'e2', readyState: 2 }),
+      event('network.request', { id: 'b', initiator: 'beacon', method: 'POST', url: 'https://api.test/collect', headers: {}, oneWay: true, queued: false }),
+    ]);
+    expect(network[0]).toMatchObject({ initiator: 'eventsource', method: 'GET', state: 'done', duration: 12 });
+    expect(network[0]!.stream).toMatchObject({ format: 'sse', received: 4, skippedEvents: 2, reconnects: 1, lastEventId: '3' });
+    expect(network[0]!.stream!.events).toEqual([
+      { ts: at, data: 'a' },
+      { ts: at + 5, event: 'price', data: '{"p":1}', id: '3' },
+    ]);
+    expect(network[1]).toMatchObject({ state: 'failed', error: 'The browser gave up on it' });
+    expect(network[2]).toMatchObject({ initiator: 'beacon', state: 'done', oneWay: true, queued: false });
+  });
+
+  it('keeps the newest events of a stream, and leaves the stream of the model it was given as it was', () => {
+    const request = event('network.request', { id: 's', initiator: 'fetch', method: 'GET', url: 'https://api.test/s', headers: {} });
+    const head = event('network.response', { id: 's', status: 200, headers: { 'content-type': 'text/event-stream' }, duration: 1, streaming: true });
+    const first = apply([request, head, event('network.chunk', { id: 's', text: 'data: 1\n\ndata: 2\n\ndata: 3', size: 24 })], { streamEvents: 2 });
+    const before = JSON.stringify(first.network);
+    const next = applySessionEvents(first, [event('network.chunk', { id: 's', text: '\n\ndata: 4\n\n', size: 10 })], { streamEvents: 2 });
+    expect(JSON.stringify(first.network)).toBe(before);
+    expect(next.network[0]!.stream).toMatchObject({ received: 4, dropped: 2 });
+    expect(next.network[0]!.stream!.events.map((item) => item.data)).toEqual(['3', '4']);
+  });
+
   it('skips events it has applied, and leaves the model it was given as it was', () => {
     const first = apply([
       event('log', { level: 'info', source: 'console', args: ['one'] }),

@@ -75,6 +75,12 @@ export interface ServerOptions {
   maxPerfEvents?: number;
   /** `perf.samples` kept per session, apart again: one comes each second while someone watches. Default 600. */
   maxPerfSamples?: number;
+  /**
+   * WebSocket messages, parts of streamed bodies and EventSource events kept per session, apart from the others so a
+   * busy stream cannot push logs and requests out; by count and by their size as JSON. Default 3000 and 4 MiB.
+   */
+  maxMessageEvents?: number;
+  maxMessageBytes?: number;
   /** `perf.profile` kept per session, by count and by their size as JSON. Default 200 and 6 MiB. */
   maxPerfProfiles?: number;
   maxPerfProfileBytes?: number;
@@ -160,6 +166,8 @@ interface Session {
     /** What stays through a clear, by `pinKey`, oldest first. */
     pins: Map<string, CapybaraEvent>;
   };
+  /** `ws.message`, `network.chunk` and `sse.events`, with their size as JSON. */
+  messages: { events: CapybaraEvent[]; bytes: number };
   /** The app's own seq of the newest event it sent, so what it replays after a reconnect is recognised. */
   lastSeq: number;
   /**
@@ -206,6 +214,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const maxStateEvents = options.maxStateEvents ?? 2_000;
   const maxPerfEvents = options.maxPerfEvents ?? 3_000;
   const maxPerfSamples = options.maxPerfSamples ?? 600;
+  const maxMessageEvents = options.maxMessageEvents ?? 3_000;
+  const maxMessageBytes = options.maxMessageBytes ?? 4 * 1024 * 1024;
   // At most 30 a minute come, so this is many minutes of them.
   const maxProfiles = options.maxPerfProfiles ?? 200;
   const maxProfileBytes = options.maxPerfProfileBytes ?? 6 * 1024 * 1024;
@@ -318,15 +328,30 @@ export function createServer(options: ServerOptions): CapybaraServer {
     info: s.info,
     connected: s.socket !== null,
     lastSeen: s.lastSeen,
-    eventCount: s.events.length + s.state.events.length + s.state.stores.size + s.perf.events.length + s.perf.samples.length + s.perf.profiles.length + s.perf.pins.size,
+    eventCount:
+      s.events.length +
+      s.messages.events.length +
+      s.state.events.length +
+      s.state.stores.size +
+      s.perf.events.length +
+      s.perf.samples.length +
+      s.perf.profiles.length +
+      s.perf.pins.size,
     ...(s.address && { address: s.address }),
   });
 
   // The UI skips events at or below the last seq it applied, so the lists must merge in seq order.
   const history = (s: Session): CapybaraEvent[] =>
-    [...s.events, ...s.state.stores.values(), ...s.state.events, ...s.perf.pins.values(), ...s.perf.events, ...s.perf.samples, ...s.perf.profiles].sort(
-      (a, b) => a.seq - b.seq,
-    );
+    [
+      ...s.events,
+      ...s.messages.events,
+      ...s.state.stores.values(),
+      ...s.state.events,
+      ...s.perf.pins.values(),
+      ...s.perf.events,
+      ...s.perf.samples,
+      ...s.perf.profiles,
+    ].sort((a, b) => a.seq - b.seq);
 
   const serverInfo = (viewer?: WebSocket): ServerInfo => ({
     version: options.version ?? '0.0.0',
@@ -389,6 +414,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         events: [],
         state: { events: [], stores: new Map() },
         perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map() },
+        messages: { events: [], bytes: 0 },
         lastSeq: 0,
         seq: 0,
         socket: ws,
@@ -447,6 +473,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const keep = (session: Session, event: CapybaraEvent) => {
     if (event.kind.startsWith('perf.')) {
       keepPerf(session, event);
+    } else if (MESSAGE_KINDS.has(event.kind)) {
+      session.messages.events.push(event);
+      session.messages.bytes += JSON.stringify(event.payload ?? null).length;
     } else if (!event.kind.startsWith('state.')) {
       session.events.push(event);
     } else if (event.kind === 'state.store' && typeof event.payload?.store?.id === 'string') {
@@ -463,6 +492,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       events: [],
       state: { events: [], stores: new Map() },
       perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map() },
+      messages: { events: [], bytes: 0 },
       lastSeq: recorded.lastSeq,
       // Servers before 0.9 stored the app's own seq.
       seq: recorded.seq ?? recorded.events.reduce((highest, event) => Math.max(highest, event.seq), recorded.lastSeq),
@@ -504,6 +534,10 @@ export function createServer(options: ServerOptions): CapybaraServer {
     trimTo(session.state.events, maxStateEvents);
     trimTo(session.perf.events, maxPerfEvents);
     trimTo(session.perf.samples, maxPerfSamples);
+    const { messages } = session;
+    while (messages.events.length > 0 && (messages.events.length > maxMessageEvents || messages.bytes > maxMessageBytes)) {
+      messages.bytes -= JSON.stringify(messages.events.shift()!.payload ?? null).length;
+    }
     session.lastSeen = Date.now();
     broadcast({ t: 'events', sessionId: session.info.id, events: stored });
   };
@@ -769,6 +803,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
           const clear = () => {
             // lastSeq stays, so events the app replays later are still recognised as already seen.
             if (!scope || scope === 'logs' || scope === 'network') session.events = clearEvents(session.events, scope);
+            if (!scope || scope === 'network') session.messages = { events: [], bytes: 0 };
             // Registered stores stay: the app still has them, and their current state can still be read.
             if (!scope || scope === 'state') session.state.events = [];
             // Pins stay: Web Vitals belong to a page load, and are measured again by reloading.
@@ -909,21 +944,33 @@ export function createServer(options: ServerOptions): CapybaraServer {
 /** In the order viewers list them. */
 const CLEAR_SCOPES: readonly ClearScope[] = ['logs', 'network', 'state', 'perf'];
 
-const isNetworkKind = (kind: string) => kind.startsWith('network.') || kind.startsWith('ws.');
+const isNetworkKind = (kind: string) => kind.startsWith('network.') || kind.startsWith('ws.') || kind.startsWith('sse.');
+
+/** Kept in a ring of their own: one busy stream or socket sends many of them. */
+const MESSAGE_KINDS = new Set(['ws.message', 'network.chunk', 'sse.events']);
 
 /**
- * What stays of the shared ring when `scope` (or everything) is cleared. A socket still open keeps the events that
- * open it, without its messages: a viewer that loads the history later still has a row for its next messages.
+ * What stays of the shared ring when `scope` (or everything) is cleared. A socket, an EventSource or a streamed
+ * response still open keeps the events that open it, without its messages: a viewer that loads the history later
+ * still has a row for what comes next.
  */
 function clearEvents(events: CapybaraEvent[], scope: 'logs' | 'network' | undefined): CapybaraEvent[] {
   if (scope === 'logs') return events.filter((event) => event.kind !== 'log');
   const open = new Map<string, CapybaraEvent[]>();
+  const requests = new Map<string, CapybaraEvent>();
   for (const event of events) {
-    const id = (event.payload as { id?: unknown } | undefined)?.id;
+    const payload = (event.payload ?? {}) as { id?: unknown; streaming?: unknown; readyState?: unknown };
+    const id = payload.id;
     if (typeof id !== 'string') continue;
-    if (event.kind === 'ws.connect') open.set(id, [event]);
-    else if (event.kind === 'ws.open') open.get(id)?.push(event);
-    else if (event.kind === 'ws.close') open.delete(id);
+    if (event.kind === 'ws.connect' || event.kind === 'sse.connect') open.set(id, [event]);
+    else if (event.kind === 'ws.open' || event.kind === 'sse.open') open.get(id)?.push(event);
+    else if (event.kind === 'ws.close' || event.kind === 'sse.close' || (event.kind === 'sse.error' && payload.readyState === 2)) open.delete(id);
+    else if (event.kind === 'network.request') requests.set(id, event);
+    else if (event.kind === 'network.response' && payload.streaming === true) {
+      const request = requests.get(id);
+      // The latest of its responses is enough: each carries the headers.
+      if (request) open.set(id, [request, event]);
+    } else if (event.kind === 'network.response' || event.kind === 'network.error') open.delete(id);
   }
   const opening = new Set([...open.values()].flat());
   return events.filter((event) => opening.has(event) || (scope === 'network' && !isNetworkKind(event.kind)));
