@@ -1,4 +1,5 @@
 import type { BodyPreview, CapybaraEvent, LogPayload, NetworkErrorPayload, NetworkInitiator, NetworkTimingPayload } from './index.js';
+import { operationOf, type Operation } from './operation.js';
 import { applyPerfEvent, emptyPerfSlice, type PerfLimits, type PerfSlice } from './perf-model.js';
 import { applyStateEvent, emptyStateSlice, type StateLimits, type StateSlice } from './state-model.js';
 
@@ -18,6 +19,8 @@ export interface NetworkEntry {
   url: string;
   requestHeaders: Record<string, string>;
   requestBody?: BodyPreview;
+  /** The GraphQL or JSON-RPC operation the request runs, read from its URL and body. */
+  operation?: Operation;
   /** `open` is only used by WebSockets. */
   state: 'pending' | 'open' | 'done' | 'failed';
   /** Still pending, with its response headers in and its body arriving. */
@@ -136,6 +139,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         break;
       case 'network.request': {
         const p = event.payload;
+        const operation = operationOf({ method: p.method, url: p.url, requestBody: p.body });
         editableNetwork().push({
           id: p.id,
           seq: event.seq,
@@ -145,6 +149,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           url: p.url,
           requestHeaders: p.headers,
           requestBody: p.body,
+          ...(operation && { operation }),
           state: 'pending',
         });
         break;

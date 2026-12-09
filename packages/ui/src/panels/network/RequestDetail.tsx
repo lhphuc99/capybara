@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { CopyButton } from '../../components/CopyButton';
-import { formatDuration, formatTime, toCurl } from '../../format';
+import { formatDuration, formatTime, responseErrors, toCurl } from '../../format';
 import type { NetworkEntry, SessionState } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
+import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
 import { TimingTab } from './TimingTab';
 
 type DetailTab = 'headers' | 'request' | 'response' | 'timing';
@@ -50,7 +51,12 @@ export function RequestDetail({
       </div>
       <div className="detail-body">
         {tab === 'headers' && <HeadersTab entry={entry} />}
-        {tab === 'request' && <BodyView body={entry.requestBody} empty="No request body" />}
+        {tab === 'request' &&
+          (entry.operation?.kind === 'graphql' ? (
+            <GraphqlRequest entry={entry} operation={entry.operation} />
+          ) : (
+            <BodyView body={entry.requestBody} empty="No request body" />
+          ))}
         {tab === 'response' &&
           (entry.state === 'failed' ? (
             <FailureView entry={entry} session={session} />
@@ -59,6 +65,7 @@ export function RequestDetail({
           ) : (
             <>
               {entry.streaming && <p className="note">Still arriving; this is what has come so far.</p>}
+              {entry.operation && <OperationErrors errors={responseErrors(entry)} operation={entry.operation} status={entry.status} />}
               <BodyView body={entry.responseBody} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
             </>
           ))}
@@ -86,9 +93,11 @@ function HeadersTab({ entry }: { entry: NetworkEntry }) {
     ['Duration', formatDuration(entry.duration)],
     ['Initiator', entry.initiator],
   ];
+  const params = queryRows(entry.url);
   return (
     <>
       <KeyValues title="General" rows={general} />
+      {params.length > 0 && <KeyValues title="Query parameters" rows={params} />}
       {entry.responseHeaders && <KeyValues title="Response headers" rows={Object.entries(entry.responseHeaders)} />}
       <KeyValues title="Request headers" rows={Object.entries(entry.requestHeaders)} empty="No headers set by the app" />
     </>

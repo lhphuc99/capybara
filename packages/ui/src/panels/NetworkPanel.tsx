@@ -1,11 +1,11 @@
-import { isFlutterSession } from '@capybara-devtools/protocol';
+import { isFlutterSession, operationLabel } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { EmptyMessage } from '../components/EmptyMessage';
 import { ColumnHandle, ResizeHandle, useColumnWidth, usePaneWidth } from '../components/ResizeHandle';
 import { SearchInput } from '../components/SearchInput';
 import { useFollow } from '../follow';
-import { formatBytes, formatClock, formatDuration, isFetchOrXhr, makeMatcher, responseSize, splitUrl, statusTone } from '../format';
+import { formatBytes, formatClock, formatDuration, isFetchOrXhr, makeMatcher, responseErrors, responseSize, splitUrl, statusTone } from '../format';
 import { useListKeys } from '../listKeys';
 import { clearSession, type NetworkEntry, type SessionState } from '../store';
 import { RequestDetail } from './network/RequestDetail';
@@ -68,9 +68,11 @@ export function NetworkPanel({ session }: { session: SessionState }) {
       listed.filter((entry) => {
         if (filter === 'fetch-xhr' && !isFetchOrXhr(entry.initiator)) return false;
         if (filter === 'ws' && entry.initiator !== 'websocket') return false;
-        if (filter === 'failed' && statusTone(entry) !== 'error') return false;
+        // Like get_network's errors: a GraphQL or JSON-RPC answer holding errors under a 200 counts.
+        if (filter === 'failed' && !['error', 'warn'].includes(statusTone(entry))) return false;
         if (!matcher) return true;
-        return matcher.test(`${entry.method} ${entry.url} ${entry.status ?? ''}`) || (inContent && matcher.test(contentText(entry)));
+        const label = entry.operation ? ` ${operationLabel(entry.operation)}` : '';
+        return matcher.test(`${entry.method} ${entry.url} ${entry.status ?? ''}${label}`) || (inContent && matcher.test(contentText(entry)));
       }),
     [listed, filter, matcher, inContent],
   );
@@ -126,7 +128,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         <SearchInput
           value={query}
           onChange={setQuery}
-          placeholder={inContent ? 'Filter by URL, headers or body' : 'Filter by URL, method or status'}
+          placeholder={inContent ? 'Filter by URL, headers or body' : 'Filter by URL, method, status or operation'}
           invalid={matcher?.invalid}
         />
         <button
@@ -268,6 +270,9 @@ function NetworkRow({
 }) {
   const { path, host } = splitUrl(entry.url);
   const tone = statusTone(entry);
+  const errors = responseErrors(entry).length;
+  // The operation says more than a query string, which a GraphQL GET fills with the whole query.
+  const shownPath = entry.operation ? path.split('?')[0] : path;
   return (
     <div
       role="option"
@@ -284,7 +289,11 @@ function NetworkRow({
         {entry.state === 'pending' ? (entry.streaming ? entry.status : 'pending') : entry.state === 'failed' ? failedLabel(entry) : entry.status}
       </span>
       <span>{entry.method}</span>
-      <span className="net-path">{path || '/'}</span>
+      <span className="net-path">
+        {shownPath || '/'}
+        {entry.operation && <span className="net-op">{operationLabel(entry.operation)}</span>}
+        {errors > 0 && <span className="net-op-errors">{errors === 1 ? '1 error' : `${errors} errors`}</span>}
+      </span>
       <span className="muted">{host}</span>
       <span className="muted">{entry.initiator}</span>
       <span className="num muted">{formatBytes(responseSize(entry))}</span>

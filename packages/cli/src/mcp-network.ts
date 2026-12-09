@@ -1,5 +1,8 @@
 import {
   formatBytes,
+  graphqlSocketLabel,
+  operationErrors,
+  operationLabel,
   type BodyPreview,
   type NetworkDiagnosis,
   type NetworkEntry,
@@ -33,7 +36,8 @@ export function filterRequests(requests: NetworkEntry[], query: NetworkQuery, re
     if (query.after !== undefined && entry.seq <= query.after) return false;
     if (query.before !== undefined && entry.seq >= query.before) return false;
     if (!matcher) return true;
-    return matcher.test(`${entry.method} ${redact.url(entry.url)}`) || (query.inContent === true && matcher.test(contentText(entry, redact)));
+    const label = entry.operation ? ` ${operationLabel(entry.operation)}` : '';
+    return matcher.test(`${entry.method} ${redact.url(entry.url)}${label}`) || (query.inContent === true && matcher.test(contentText(entry, redact)));
   });
 }
 
@@ -46,8 +50,15 @@ function contentText(entry: NetworkEntry, redact: Redactor): string {
 }
 
 function isError(entry: NetworkEntry): boolean {
-  return entry.state === 'failed' || (!entry.socket && (entry.status ?? 0) >= 400);
+  return entry.state === 'failed' || (!entry.socket && (entry.status ?? 0) >= 400) || answerErrors(entry).length > 0;
 }
+
+/** Errors a GraphQL or JSON-RPC API answered with under a 2xx status. */
+function answerErrors(entry: NetworkEntry): string[] {
+  return entry.state === 'done' ? operationErrors(entry.operation, entry.responseBody) : [];
+}
+
+const ERRORS_OF = { graphql: 'GraphQL', 'json-rpc': 'JSON-RPC' } as const;
 
 function statusFilter(spec: string | undefined): ((entry: NetworkEntry) => boolean) | undefined {
   const value = spec?.trim().toLowerCase();
@@ -71,7 +82,8 @@ export function requestLine(entry: NetworkEntry, redact: Redactor): string {
     entry.initiator.padEnd(9),
     redact.url(entry.url),
   ];
-  return columns.join('  ') + requestNote(entry);
+  const operation = entry.operation ? `  [${operationLabel(entry.operation)}]` : '';
+  return columns.join('  ') + operation + requestNote(entry, redact);
 }
 
 const SOCKET_STATES: Record<NetworkEntry['state'], string> = { pending: 'connecting', open: 'open', done: 'closed', failed: 'failed' };
@@ -86,7 +98,11 @@ function statusLabel(entry: NetworkEntry): string {
   return entry.status === undefined ? 'pending' : String(entry.status);
 }
 
-function requestNote(entry: NetworkEntry): string {
+function requestNote(entry: NetworkEntry, redact: Redactor): string {
+  const errors = answerErrors(entry);
+  if (errors.length > 0 && entry.operation) {
+    return `  ← ${errors.length} ${ERRORS_OF[entry.operation.kind]} error${errors.length === 1 ? '' : 's'}: ${truncate(redact.text(errors[0]!), 200)}`;
+  }
   if (entry.socket) {
     const { closeReason } = entry.socket;
     const parts = [`${entry.socket.messages.length} messages`, entry.error, closeReason === entry.error ? undefined : closeReason];
@@ -110,6 +126,12 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
         ? 'pending'
         : `${entry.status}${entry.statusText ? ` ${entry.statusText}` : ''}${entry.streaming ? ', body still arriving' : ''}`;
   lines.push(`Status: ${status} · ${duration(entry.duration)} · ${entry.initiator} · started ${clock(entry.ts)} · request id ${entry.id}`);
+  if (entry.operation) {
+    const { kind, batch, persisted } = entry.operation;
+    lines.push(`Operation: ${operationLabel(entry.operation)} (${ERRORS_OF[kind]}${batch ? `, a batch of ${batch}` : ''}${persisted ? ', a persisted query sent by its hash' : ''})`);
+    const errors = answerErrors(entry);
+    if (errors.length > 0) lines.push(`${ERRORS_OF[kind]} errors under status ${entry.status}:`, ...errors.slice(0, 10).map((message) => `  - ${redact.text(message)}`));
+  }
   if (!entry.socket && entry.state === 'failed') {
     const cause = entry.failure?.cause ? ` (${entry.failure.cause})` : '';
     lines.push(`Failed: ${entry.error}${cause}${entry.failure?.credentials ? '; the request sent cookies' : ''}.`);
@@ -167,9 +189,11 @@ export function filterMessages(messages: SocketMessage[], query: SocketQuery, re
   });
 }
 
-export function messageLine(message: SocketMessage, redact: Redactor): string {
+/** `graphql`: the socket speaks GraphQL over WebSocket, whose messages get their type, operation and id first. */
+export function messageLine(message: SocketMessage, redact: Redactor, graphql = false): string {
   const arrow = message.direction === 'sent' ? '→ sent    ' : '← received';
-  return `#${message.seq} ${clock(message.ts)} ${arrow} ${truncate(messageText(message, redact), 600)}`;
+  const label = graphql ? graphqlSocketLabel(message.data.text) : undefined;
+  return `#${message.seq} ${clock(message.ts)} ${arrow} ${label ? `[${label}] ` : ''}${truncate(messageText(message, redact), 600)}`;
 }
 
 function messageText(message: SocketMessage, redact: Redactor): string {

@@ -3,6 +3,7 @@ import {
   DEFAULT_PORT,
   FLUTTER_VM_SDK,
   isFlutterSession,
+  isGraphqlSocket,
   isPubPackage,
   libraryTitle,
   parsePath,
@@ -258,17 +259,17 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     {
       title: 'List network requests',
       description:
-        'Lists HTTP requests (fetch, XHR) and WebSocket connections, one line each: id, time, method, status, duration, type, URL, and why it failed.',
+        'Lists HTTP requests (fetch, XHR) and WebSocket connections, one line each: id, time, method, status, duration, type, URL, the GraphQL operation or JSON-RPC method in brackets, and why it failed, or the errors a GraphQL or JSON-RPC API answered with under status 200.',
       inputSchema: {
         session,
-        search: z.string().optional().describe('Text or /pattern/ matched against the method and URL.'),
+        search: z.string().optional().describe('Text or /pattern/ matched against the method, URL and GraphQL operation or JSON-RPC method.'),
         inContent: z.boolean().optional().describe('Match search against request and response headers, bodies and WebSocket messages too.'),
         method: z.string().optional().describe('Only this method, e.g. POST.'),
         status: z
           .string()
           .optional()
           .describe('A status (404), a class (4xx, 5xx), "failed" for requests that got no response, or "pending".'),
-        errors: z.boolean().optional().describe('Only failed requests and responses with status 400 or above.'),
+        errors: z.boolean().optional().describe('Only failed requests, responses with status 400 or above, and GraphQL or JSON-RPC answers that hold errors.'),
         type: z.enum(['fetch', 'xhr', 'websocket', 'image', 'other']).optional().describe('Only this kind of request.'),
         minDuration: z.number().optional().describe('Only requests that took at least this many milliseconds.'),
         after,
@@ -362,7 +363,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           sessionHeader(meta),
           requestLine(entry, redact),
           `${matched.length} of ${entry.socket.messages.length} messages match.${omitted > 0 ? ` Showing the newest ${shown.length}.` : ''}`,
-          ...shown.map((message) => messageLine(message, redact)),
+          ...shown.map((message) => messageLine(message, redact, isGraphqlSocket(entry.socket?.protocol))),
         ];
         return lines.join('\n');
       }),

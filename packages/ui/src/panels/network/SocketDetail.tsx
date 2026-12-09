@@ -1,3 +1,4 @@
+import { graphqlSocketLabel, isGraphqlSocket } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from 'react';
 import { SearchInput } from '../../components/SearchInput';
@@ -48,15 +49,16 @@ function SocketMessages({ entry }: { entry: SocketEntry }) {
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const socketIo = entry.url.includes('/socket.io/');
+  const graphql = isGraphqlSocket(socket.protocol);
   const matcher = useMemo(() => makeMatcher(query), [query]);
   const visible = useMemo(
     () =>
       socket.messages.filter(
         (message) =>
           (direction === 'all' || message.direction === direction) &&
-          (!matcher || matcher.test(message.data.text ?? message.data.summary ?? '')),
+          (!matcher || matcher.test(`${(graphql && graphqlSocketLabel(message.data.text)) || ''} ${message.data.text ?? message.data.summary ?? ''}`)),
       ),
-    [socket.messages, direction, matcher],
+    [socket.messages, direction, matcher, graphql],
   );
   const selected = selectedSeq === null ? undefined : socket.messages.find((message) => message.seq === selectedSeq);
 
@@ -120,6 +122,7 @@ function SocketMessages({ entry }: { entry: SocketEntry }) {
                   index={item.index}
                   top={item.start}
                   socketIo={socketIo}
+                  graphql={graphql}
                   selected={message.seq === selectedSeq}
                   tabbable={message.seq === tabbable}
                   onSelect={() => setSelectedSeq(message.seq === selectedSeq ? null : message.seq)}
@@ -140,6 +143,7 @@ function MessageRow({
   index,
   top,
   socketIo,
+  graphql,
   selected,
   tabbable,
   onSelect,
@@ -149,6 +153,7 @@ function MessageRow({
   index: number;
   top: number;
   socketIo: boolean;
+  graphql: boolean;
   selected: boolean;
   tabbable: boolean;
   onSelect: () => void;
@@ -156,12 +161,15 @@ function MessageRow({
 }) {
   const { data } = message;
   const decoded = socketIo && data.text !== undefined ? decodeSocketIo(data.text) : undefined;
+  const operation = graphql ? graphqlSocketLabel(data.text) : undefined;
   const preview =
     data.text === undefined
       ? `${data.summary ?? data.kind} message`
       : decoded
         ? `${decoded.label}${decoded.payload ? ` ${decoded.payload}` : ''}`
-        : data.text;
+        : operation
+          ? `${operation}  ${data.text}`
+          : data.text;
   return (
     <div
       role="option"

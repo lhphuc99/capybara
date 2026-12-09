@@ -857,6 +857,42 @@ describe('capybara mcp', () => {
     expect((await call('get_logs', { session: 'web-4' })).text).toMatch(/^There is no session web-4\./);
   });
 
+  it('names GraphQL operations and JSON-RPC methods, and the errors they answer with under status 200', async () => {
+    const at = 1_700_000_100_000;
+    const call = (seq: number, id: string, body: object) => ({
+      seq,
+      ts: at + seq,
+      kind: 'network.request',
+      payload: { id, initiator: 'fetch', method: 'POST', url: 'http://api.test/graphql', headers: {}, body: { kind: 'text', text: JSON.stringify(body), contentType: 'application/json' } },
+    });
+    const answer = (seq: number, id: string, body: object) => ({
+      seq,
+      ts: at + seq,
+      kind: 'network.response',
+      payload: { id, status: 200, headers: {}, duration: 12, body: { kind: 'text', text: JSON.stringify(body), contentType: 'application/json' } },
+    });
+    const gql = await otherApp({ id: 'gql-1', appName: 'Graph', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 0 }, [
+      call(1, 'g1', { operationName: 'GetUser', query: 'query GetUser { me { email } }', variables: { token: 'secret-token-value' } }),
+      answer(2, 'g1', { data: { me: null }, errors: [{ message: 'Not signed in', path: ['me'] }] }),
+      call(3, 'g2', { query: 'mutation { addItem(id: 1) { id } }' }),
+      answer(4, 'g2', { data: { addItem: { id: 1 } } }),
+      call(5, 'r1', { jsonrpc: '2.0', id: 7, method: 'tools/list' }),
+    ]);
+    const { call: tool } = await connect();
+    const list = await until(() => tool('get_network', { session: 'gql-1' }), ({ text }) => text.includes('3 of 3'));
+    expect(list.text).toContain('http://api.test/graphql  [query GetUser]  ← 1 GraphQL error: Not signed in (at me)');
+    expect(list.text).toContain('http://api.test/graphql  [mutation { addItem }]');
+    expect(list.text).toContain('http://api.test/graphql  [tools/list]');
+    expect((await tool('get_network', { session: 'gql-1', search: 'GetUser' })).text).toContain('1 of 3');
+    expect((await tool('get_network', { session: 'gql-1', errors: true })).text).toContain('1 of 3');
+    const detail = await tool('get_request', { session: 'gql-1', id: 'g1' });
+    expect(detail.text).toContain('Operation: query GetUser (GraphQL)\nGraphQL errors under status 200:\n  - Not signed in (at me)');
+    expect(detail.text).not.toContain('secret-token-value');
+    gql.close();
+    await until(() => tool('list_sessions'), ({ text }) => !/gql-1: Graph.*· connected/.test(text));
+    await tool('remove_session', { session: 'gql-1' });
+  });
+
   it('reloads an app that runs an SDK able to, and reads the session it comes back as', async () => {
     const info = { appName: 'Reloader', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '0.10.0' }, startedAt: 0, userAgent: 'test', plugins: ['console', 'app'] };
     const first = await otherApp({ ...info, id: 'reload-1' });

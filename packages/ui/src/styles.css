@@ -1074,6 +1074,25 @@ code {
   color: var(--info);
 }
 
+.tone-warn .net-status {
+  color: var(--warn);
+}
+
+.net-op {
+  margin-left: 8px;
+  color: var(--text-muted);
+}
+
+.net-op-errors {
+  margin-left: 8px;
+  color: var(--warn);
+}
+
+.gql-query {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 .tone-error .net-status,
 .tone-error .net-path,
 .tone-error .entry-key {

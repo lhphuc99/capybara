@@ -1076,6 +1076,7 @@ export type ServerToViewer =
 
 export * from './dart-stack.js';
 export * from './limits.js';
+export * from './operation.js';
 export * from './perf-insights.js';
 export * from './perf-model.js';
 export * from './perf-timeline.js';
