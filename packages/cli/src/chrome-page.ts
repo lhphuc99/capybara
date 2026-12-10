@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { CLIENT_GLOBAL } from '@capybara-devtools/core';
+import { BRIDGE_GLOBAL, CLIENT_GLOBAL, NETWORK_GLOBAL, type BridgeNetworkInfo } from '@capybara-devtools/core';
 import { CHROME_SDK, MAX_BODY_SIZE, type SessionInfo } from '@capybara-devtools/protocol';
 import type { RemoteObject } from './cdp.js';
 import { parsePerfReport, PERF_BINDING } from './chrome-collector.js';
 import { ChromeConsole } from './chrome-console.js';
 import { ChromeNetwork } from './chrome-network.js';
+import { ChromeStorage } from './chrome-storage.js';
 import { debug } from './debug.js';
 import type { CdpCall, CdpEvent, EvaluateResult } from './metro-debugger.js';
 import { relayEvent, releaseEvent, siteOf, type Request, type SiteTable } from './metro-events.js';
@@ -25,6 +26,8 @@ export interface PageHost {
   join(sessionId: string, options?: JoinOptions): SessionSink | undefined;
   /** Pages read without being asked: the dev servers of this computer and its network. */
   isLocal(url: string): boolean;
+  /** The host names `isLocal` takes, for code that runs in the page. */
+  localHosts(): string[];
   /** Requests left out, e.g. those to Capybara itself. */
   ignore(url: string): boolean;
   /** A tab started or stopped being read. */
@@ -39,6 +42,47 @@ const NO_REQUESTS = new Map<string, Request>();
 /** A page load is decided once its DOM is in: an SDK starts before that, in the page's first scripts. */
 const DECIDE_AFTER_MS = 5_000;
 
+/**
+ * How long the SDK of a page leaves its fetch and XHR requests to the bridge without hearing from it again, and how
+ * often the bridge renews that. Set in the page's own clock: the SDK reads it there.
+ */
+const LEASE_MS = 15_000;
+const RENEW_MS = 10_000;
+const LEASE = `(function () {
+  var flag = globalThis.${BRIDGE_GLOBAL};
+  if (!flag || typeof flag !== 'object') { flag = {}; globalThis.${BRIDGE_GLOBAL} = flag; }
+  flag.network = true;
+  flag.until = Date.now() + ${LEASE_MS};
+  return true;
+})()`;
+const RELEASE = `(function () {
+  var flag = globalThis.${BRIDGE_GLOBAL};
+  if (flag && typeof flag === 'object') flag.until = 0;
+  return true;
+})()`;
+
+/** Runs before a page's own scripts: the SDK of a page the bridge reads leaves fetch and XHR to it from the first request. */
+function flagScript(hosts: string[], anyHost: boolean): string {
+  return `(function () {
+  if (globalThis.top !== globalThis || !/^https?:$/.test(location.protocol)) return;
+  var host = location.hostname;
+  if (!${anyHost} && ${JSON.stringify(hosts)}.indexOf(host) < 0 && !/\\.localhost$/.test(host)) return;
+  globalThis.${BRIDGE_GLOBAL} = { network: true, until: Date.now() + ${LEASE_MS} };
+})();`;
+}
+
+/** How long a page's SDK may take to open its session, while the bridge holds the page's events. */
+const JOIN_TRIES = 30;
+const JOIN_EVERY_MS = 100;
+
+/** Ids of the call sites the bridge defines in a session of the SDK, far above the SDK's own. */
+const JOINED_SITES = 1_000_000;
+/** What the SDK records itself on a page whose fetch and XHR the bridge records. */
+const SDK_RECORDS = new Set(['EventSource', 'WebSocket', 'Ping']);
+
+const OLD_SDK_NOTE =
+  "The page's fetch and XHR requests come from its SDK, without what the browser itself saw of them (the headers that went over the wire, cookies, redirects). A newer @capybara-devtools/web leaves them to Capybara's Chrome, which shows all of that.";
+
 const PROBE = `JSON.stringify({
   sdk: (function () {
     var client = globalThis.${CLIENT_GLOBAL};
@@ -48,7 +92,15 @@ const PROBE = `JSON.stringify({
   userAgent: navigator.userAgent,
   timeOrigin: typeof performance.timeOrigin === 'number' ? performance.timeOrigin : null,
   entryTypes: typeof PerformanceObserver === 'function' && PerformanceObserver.supportedEntryTypes ? PerformanceObserver.supportedEntryTypes.slice() : [],
-  hidden: document.visibilityState === 'hidden' && !document.prerendering
+  hidden: document.visibilityState === 'hidden' && !document.prerendering,
+  network: (function () {
+    var info = globalThis.${NETWORK_GLOBAL};
+    return info && typeof info === 'object' ? info : null;
+  })(),
+  flagged: (function () {
+    var flag = globalThis.${BRIDGE_GLOBAL};
+    return !!(flag && flag.network === true && typeof flag.until === 'number' && flag.until > Date.now());
+  })()
 })`;
 
 interface Probe {
@@ -58,6 +110,10 @@ interface Probe {
   timeOrigin: number | null;
   entryTypes: string[];
   hidden: boolean;
+  /** What the SDK's network plugin told the bridge; missing from SDKs that record fetch and XHR whatever happens. */
+  network?: BridgeNetworkInfo | null;
+  /** The bridge's flag was on in the page from its start, so the SDK recorded none of its fetch and XHR requests. */
+  flagged?: boolean;
 }
 
 /** One document of the tab's main frame: a page load. */
@@ -74,8 +130,17 @@ interface Doc {
   sink?: SessionSink;
   network?: ChromeNetwork;
   console?: ChromeConsole;
+  storage?: ChromeStorage;
   groups: { depth: number };
   sites: SiteTable;
+  /** A page of the SDK's: fetch and XHR requests numbered from here on are the bridge's to record. */
+  bridgedFrom?: number;
+  renew?: ReturnType<typeof setInterval>;
+  /**
+   * When the page's SDK left its requests to the bridge (epoch ms), as the bridge set and renewed the lease: a request
+   * that started while none held, as when this process was held up, the SDK recorded itself.
+   */
+  leases?: Array<{ from: number; until: number }>;
 }
 
 interface Child {
@@ -91,6 +156,12 @@ interface Child {
 export class PageWatcher {
   /** Asked to read this tab whatever its pages' hosts. */
   explicit = false;
+  /** The flag script of this tab, and whether it sets the flag for any host. */
+  private flagId: string | undefined;
+  private flagAnyHost = false;
+  /** Requests and sockets in the order they came, so a page of the SDK can tell its requests from the bridge's. */
+  private counter = 0;
+  private readonly order = new WeakMap<CdpEvent, number>();
   /** Its domains are on: what it loads from now is seen. */
   readonly ready: Promise<void>;
   private doc: Doc | undefined;
@@ -140,22 +211,41 @@ export class PageWatcher {
       call('Audits.enable', {}, on),
       call('Runtime.addBinding', { name: PERF_BINDING }, on),
       call('Page.addScriptToEvaluateOnNewDocument', { source: this.host.collector() }, on),
+      this.setFlag(),
     ].map((reply) => reply.catch((error: unknown) => debug(`Setting up a tab of ${this.host.browserName()} failed`, error)));
     await Promise.all(replies);
     if (waiting) await call('Runtime.runIfWaitingForDebugger', {}, on).catch(() => {});
-    if (this.ended) return;
-    // A tab that was already showing a page: what it did before is missing, but it is read from here on.
-    if (!waiting && url && url !== 'about:blank') {
-      const loaderId = await call<{ frameTree: { frame: { loaderId?: string } } }>('Page.getFrameTree', {}, on)
-        .then((tree) => tree.frameTree.frame.loaderId)
-        .catch(() => undefined);
-      if (!this.doc && !this.ended) this.begin(url, loaderId, true);
-    }
+    if (this.ended || this.doc) return;
+    // A tab that was already showing a page, or whose page committed before its domains were on, as one another
+    // client opened at an address: what it did before is missing, but it is read from here on.
+    const frame = await call<{ frameTree: { frame: { url: string; urlFragment?: string; loaderId?: string } } }>('Page.getFrameTree', {}, on)
+      .then((tree) => tree.frameTree.frame)
+      .catch(() => undefined);
+    const shown = frame?.url ?? url;
+    if (!this.doc && !this.ended && /^https?:/i.test(shown)) this.begin(shown + (frame?.urlFragment ?? ''), frame?.loaderId, true);
+  }
+
+  /** The flag script for the hosts this tab reads now, in place of the one before. */
+  private async setFlag(): Promise<void> {
+    const on = { sessionId: this.sessionId };
+    const before = this.flagId;
+    const added = await this.host.call<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', { source: flagScript(this.host.localHosts(), this.flagAnyHost) }, on);
+    this.flagId = added.identifier;
+    if (before) await this.host.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: before }, on).catch(() => {});
+  }
+
+  /** Reads the pages of any host in this tab from now on, whose SDK then leaves its requests to the bridge from the start. */
+  async readAnyHost(): Promise<void> {
+    this.explicit = true;
+    if (this.flagAnyHost) return;
+    this.flagAnyHost = true;
+    await this.setFlag().catch((error: unknown) => debug('Could not set the flag of a tab', error));
   }
 
   /** An event of this tab's session or of a frame or worker under it. */
   onEvent(event: CdpEvent): void {
     if (this.ended) return;
+    if (event.method === 'Network.requestWillBeSent' || event.method === 'Network.webSocketCreated') this.order.set(event, ++this.counter);
     const fromPage = event.sessionId === this.sessionId;
     switch (event.method) {
       case 'Target.attachedToTarget':
@@ -197,7 +287,9 @@ export class PageWatcher {
       event.method === 'Runtime.bindingCalled' ||
       event.method === 'Log.entryAdded' ||
       event.method === 'Audits.issueAdded' ||
-      event.method.startsWith('Network.');
+      event.method.startsWith('Network.') ||
+      event.method.startsWith('DOMStorage.') ||
+      event.method.startsWith('Storage.');
     if (!relevant) return;
     if (event.method === 'Network.requestWillBeSent') {
       const params = event.params as { requestId: string; loaderId?: string; type?: string; frameId?: string };
@@ -268,8 +360,14 @@ export class PageWatcher {
   private route(event: CdpEvent): void {
     const doc = this.doc;
     const release = () => releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
-    if (!doc || doc.state === 'skipped' || doc.state === 'sdk') {
+    if (!doc || doc.state === 'skipped') {
       release();
+      return;
+    }
+    if (doc.state === 'sdk') {
+      // The SDK records the page's logs and errors; the browser's own view of it is the bridge's.
+      if (doc.network && !event.method.startsWith('Runtime.')) this.enqueue(doc, event);
+      else release();
       return;
     }
     if (doc.state === 'deciding') {
@@ -295,13 +393,7 @@ export class PageWatcher {
       });
     if (doc.state !== 'deciding' || doc !== this.doc || this.ended) return;
     if (probe?.sdk) {
-      doc.state = 'sdk';
-      // The SDK records the page itself; what Chrome adds to its session comes through the sink.
-      doc.sink = this.host.join(probe.sdk);
-      for (const event of doc.held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
-      doc.held = [];
-      debug(`${doc.url} runs the SDK, so Chrome adds to its session`);
-      this.host.changed();
+      await this.joinSdk(doc, probe, probe.sdk);
       return;
     }
     const info: SessionInfo = {
@@ -313,7 +405,7 @@ export class PageWatcher {
       url: doc.url,
       ...(probe?.userAgent && { userAgent: probe.userAgent }),
       runtime: `${this.host.browserName()} · no SDK`,
-      plugins: ['console', 'errors', 'network', 'performance', 'app'],
+      plugins: ['console', 'errors', 'network', 'performance', 'storage', 'app'],
       ...(doc.late && { attachedLate: true }),
     };
     doc.state = 'reading';
@@ -323,9 +415,10 @@ export class PageWatcher {
       () => {
         if (this.doc === doc) this.finish();
       },
-      (command) => this.command(doc, command.plugin, command.method, command.params),
+      (command) => this.command(doc, command.plugin, command.method, command.params, command.local === true),
     );
     const session = doc.session;
+    doc.storage = this.storage(doc, false, (kind, payload) => session.emit(kind, payload));
     const site = (frames: Parameters<typeof siteOf>[0]) => siteOf(frames, { sites: doc.sites, session });
     doc.network = new ChromeNetwork({
       emit: (kind, payload, ts) => session.emit(kind, payload, ts),
@@ -333,6 +426,7 @@ export class PageWatcher {
       ignore: (url) => this.host.ignore(url),
       site,
       label: () => doc.url,
+      onCookies: () => doc.storage?.changed('cookies'),
     });
     const network = doc.network;
     doc.console = new ChromeConsole({
@@ -359,7 +453,118 @@ export class PageWatcher {
     this.host.changed();
   }
 
-  private command(doc: Doc, plugin: string, method: string, params: unknown): Promise<unknown> {
+  /**
+   * A page that runs the SDK keeps its session; the bridge adds what only the browser knows. A recent SDK leaves its
+   * fetch and XHR requests to the bridge, which records them with their wire headers and cookies; an older one records
+   * them itself, and the bridge only the rest the page loads.
+   */
+  private async joinSdk(doc: Doc, probe: Probe, sdk: string): Promise<void> {
+    const yields = probe.network?.version === 1;
+    // The SDK reads the page's stores but its HttpOnly cookies: those are the bridge's to answer for.
+    const join = () =>
+      this.host.join(sdk, {
+        plugins: ['browser'],
+        onCommand: (plugin, method, params, from) =>
+          plugin === 'browser' && doc.storage ? doc.storage.command(method, params, from) : Promise.reject(new Error(`Unknown command ${plugin}.${method}`)),
+        ...(!yields && { note: OLD_SDK_NOTE }),
+      });
+    let sink = join();
+    // Its SDK may still be connecting when the page's DOM is in: its events wait meanwhile.
+    for (let tries = 0; !sink && tries < JOIN_TRIES; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, JOIN_EVERY_MS));
+      if (doc !== this.doc || doc.state !== 'deciding' || this.ended) return;
+      sink = join();
+    }
+    if (!sink) {
+      // Its SDK reports to another Capybara: the page gets its requests back from it at once.
+      if (probe.flagged) void this.evaluate(RELEASE);
+      doc.state = 'sdk';
+      for (const event of doc.held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
+      doc.held = [];
+      debug(`${doc.url} runs the SDK of another Capybara`);
+      return;
+    }
+    if (yields && !probe.flagged) {
+      // Loaded before the flag: what the SDK started until the page got it is the SDK's.
+      let mark: number | undefined;
+      await this.evaluate(LEASE, () => {
+        mark = this.counter + 1;
+        doc.leases = [{ from: Date.now(), until: Date.now() + LEASE_MS }];
+      });
+      if (doc !== this.doc || doc.state !== 'deciding') {
+        sink.close();
+        return;
+      }
+      doc.bridgedFrom = mark;
+    } else if (yields) {
+      // The flag the page got at its start.
+      doc.bridgedFrom = 0;
+      doc.leases = [{ from: 0, until: doc.startedAt + LEASE_MS }];
+    }
+    doc.state = 'sdk';
+    doc.sink = sink;
+    doc.storage = this.storage(doc, true, (kind, payload) => sink.emit(kind, payload));
+    if (yields) {
+      doc.renew = setInterval(() => {
+        void this.evaluate(LEASE, () => {
+          const now = Date.now();
+          doc.leases = [...(doc.leases ?? []).filter((lease) => lease.until > now - 60_000), { from: now, until: now + LEASE_MS }];
+        });
+      }, RENEW_MS);
+      doc.renew.unref?.();
+    }
+    const settings = yields ? probe.network! : undefined;
+    const ignored = settings ? patterns(settings.ignoreUrls) : () => false;
+    const redacted = new Set(settings?.redactHeaders.map((name) => name.toLowerCase()) ?? []);
+    doc.sites.next = JOINED_SITES;
+    const site = (frames: Parameters<typeof siteOf>[0]) =>
+      siteOf(frames?.filter((frame) => !frame.url?.includes('@capybara-devtools')), { sites: doc.sites, session: sink });
+    doc.network = new ChromeNetwork({
+      emit: (kind, payload, ts) => sink.emit(kind, payload, ts),
+      call: (method, params, sessionId) => this.host.call(method, params, { sessionId }),
+      ignore: (url) => this.host.ignore(url) || ignored(url),
+      skip: (type, bridged) => (type === 'Fetch' || type === 'XHR' ? !(yields && bridged) : SDK_RECORDS.has(type ?? '')),
+      ...(redacted.size > 0 && { redacted }),
+      ...(settings && { maxBody: settings.maxBodySize }),
+      site,
+      label: () => doc.url,
+      onCookies: () => doc.storage?.changed('cookies'),
+    });
+    const network = doc.network;
+    doc.console = new ChromeConsole({
+      emit: (kind, payload, ts) => sink.emit(kind, payload, ts),
+      site,
+      requestFor: (url) => network.requestFor(url),
+    });
+    const held = doc.held;
+    doc.held = [];
+    for (const event of held) this.route(event);
+    debug(`${doc.url} runs the SDK, so Chrome adds to its session${yields ? ', and records its fetch and XHR' : ''}`);
+    this.host.changed();
+  }
+
+  /** What answers for the page's stores, and tells of their changes from now on. */
+  private storage(doc: Doc, cookiesOnly: boolean, emit: ConstructorParameters<typeof ChromeStorage>[0]['emit']): ChromeStorage {
+    const storage = new ChromeStorage({
+      call: (method, params) => this.host.call(method, params, { sessionId: this.sessionId }),
+      frameId: this.targetId,
+      pageUrl: () => doc.url,
+      cookiesOnly,
+      emit,
+    });
+    void storage.watch();
+    return storage;
+  }
+
+  /** Runs in the page's main world; `onReply` as the answer comes, before any later event. */
+  private evaluate(expression: string, onReply?: () => void): Promise<unknown> {
+    return this.host
+      .call('Runtime.evaluate', { expression, returnByValue: true, ...(this.contextId && { contextId: this.contextId }) }, { sessionId: this.sessionId, ...(onReply && { onReply }) })
+      .catch((error: unknown) => debug(`Could not run code in ${this.doc?.url ?? 'a tab'}`, error));
+  }
+
+  private command(doc: Doc, plugin: string, method: string, params: unknown, local: boolean): Promise<unknown> {
+    if (plugin === 'storage' && doc.storage) return doc.storage.command(method, params, { local });
     if (plugin === 'network' && method === 'body') {
       const id = (params as { id?: unknown } | undefined)?.id;
       if (typeof id !== 'string' || !doc.network) return Promise.reject(new Error('No such request'));
@@ -382,6 +587,16 @@ export class PageWatcher {
   private async handle(doc: Doc, event: CdpEvent): Promise<void> {
     const sessionId = event.sessionId ?? this.sessionId;
     const release = (objects: RemoteObject[]) => this.host.release(sessionId, objects);
+    if (event.method.startsWith('DOMStorage.') || event.method.startsWith('Storage.')) {
+      doc.storage?.onEvent(event.method, event.params);
+      return;
+    }
+    if (doc.state === 'sdk' && doc.network) {
+      if (event.method.startsWith('Network.')) await doc.network.onEvent(event.method, event.params, sessionId, this.bridged(doc, event));
+      else if (event.method === 'Log.entryAdded' || event.method === 'Audits.issueAdded') doc.console?.onEvent(event.method, event.params);
+      else releaseEvent(event, release);
+      return;
+    }
     const session = doc.session;
     if (!session || doc.state !== 'reading') {
       releaseEvent(event, release);
@@ -415,6 +630,16 @@ export class PageWatcher {
     });
   }
 
+  /** A request of a page of the SDK the SDK left to the bridge: it started once the page had the flag, while a lease held. */
+  private bridged(doc: Doc, event: CdpEvent): boolean {
+    const order = this.order.get(event);
+    if (order === undefined || doc.bridgedFrom === undefined || order < doc.bridgedFrom) return false;
+    const wall = (event.params as { wallTime?: number }).wallTime;
+    if (typeof wall !== 'number') return true;
+    const at = wall * 1000;
+    return (doc.leases ?? []).some((lease) => lease.from <= at && at < lease.until);
+  }
+
   /** Ends the current page load's session. */
   private finish(): void {
     const doc = this.doc;
@@ -422,7 +647,9 @@ export class PageWatcher {
     clearTimeout(doc.timer);
     for (const event of doc.held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
     doc.held = [];
+    clearInterval(doc.renew);
     doc.network?.dispose();
+    doc.storage?.dispose();
     const wasRead = doc.state === 'reading' || doc.state === 'sdk';
     doc.session?.close();
     doc.sink?.close();
@@ -433,13 +660,15 @@ export class PageWatcher {
 
   /** Reads the page this tab shows now, whatever its host, from here on. */
   watch(): void {
-    this.explicit = true;
+    void this.readAnyHost();
     const doc = this.doc;
     if (doc?.state === 'skipped' && doc.url && doc.url !== 'about:blank') this.begin(doc.url, doc.loaderId, true);
   }
 
   end(): void {
     if (this.ended) return;
+    // The SDK records the page's requests again at once, not only once the lease runs out.
+    if (this.doc?.renew) void this.evaluate(RELEASE);
     this.finish();
     this.ended = true;
   }
@@ -449,6 +678,20 @@ interface AttachedToTarget {
   sessionId: string;
   targetInfo: { targetId: string; type: string; url: string };
   waitingForDebugger: boolean;
+}
+
+/** The app's `ignoreUrls`, as the SDK reads them. */
+function patterns(list: BridgeNetworkInfo['ignoreUrls']): (url: string) => boolean {
+  const tests = list.flatMap((pattern): Array<(url: string) => boolean> => {
+    if (typeof pattern === 'string') return [(url) => url.includes(pattern)];
+    try {
+      const regex = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''));
+      return [(url) => regex.test(url)];
+    } catch {
+      return [];
+    }
+  });
+  return (url) => tests.some((test) => test(url));
 }
 
 function parseProbe(value: unknown): Probe | undefined {

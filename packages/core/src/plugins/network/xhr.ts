@@ -1,4 +1,5 @@
 import type { BodyPreview } from '@capybara-devtools/protocol';
+import { reachesNetwork } from '../../bridge.js';
 import type { PluginContext } from '../../client.js';
 import { now, randomId } from '../../utils.js';
 import { absoluteUrl, findHeader, isTextual, parseRawHeaders, previewRequestBody, textPreview } from './body.js';
@@ -146,7 +147,7 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
     const info: XhrInfo = { method: String(method).toUpperCase(), url: String(url), headers: {} };
     try {
       // One frame of the SDK's above the app's: this patch. A fetch over XHR took its own in the fetch the app called.
-      if (active && settings.sites && !settings.isIgnored(info.url)) info.site = fetching > 0 ? fetchSite : settings.sites.take('request', 1).site;
+      if (active && settings.sites && !settings.isIgnored(info.url) && !settings.yielded()) info.site = fetching > 0 ? fetchSite : settings.sites.take('request', 1).site;
     } catch {
       // never surface SDK failures to the app
     }
@@ -167,7 +168,8 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
 
   proto.send = function send(this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
     const info = requests.get(this);
-    if (active && info && !settings.isIgnored(info.url)) {
+    const left = info !== undefined && settings.yielded() && reachesNetwork(absoluteUrl(info.url), info.method, false, false);
+    if (active && info && !settings.isIgnored(info.url) && !left) {
       try {
         track(this, info, body);
       } catch {

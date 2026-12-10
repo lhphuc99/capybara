@@ -55,6 +55,17 @@ export interface NetworkHost {
   /** The call site of a stack, defined for the session the first time. */
   site(frames: CallFrame[] | undefined): number | undefined;
   label(): string;
+  /**
+   * Requests of these resource types are recorded by someone else, as the SDK of a page records its sockets.
+   * `bridged`: a fetch or XHR the SDK left to the bridge.
+   */
+  skip?(type: string | undefined, bridged: boolean): boolean;
+  /** Header names, lower case, whose values the app has hidden (`redactHeaders`). */
+  redacted?: ReadonlySet<string>;
+  /** Characters of a body kept, where the app set its own (`maxBodySize`). */
+  maxBody?: number;
+  /** A response set cookies, which the Storage tab then shows again. */
+  onCookies?(): void;
 }
 
 interface CdpRequest {
@@ -298,12 +309,49 @@ export class ChromeNetwork {
 
   constructor(private readonly host: NetworkHost) {}
 
-  /** A `Network.*` event of the tab's page, or of a frame or worker under it. */
-  async onEvent(method: string, params: unknown, sessionId: string): Promise<void> {
+  /** Sends an event as the app would have recorded it: headers it hides hidden, bodies cut where it cuts them. */
+  private emit<K extends EventKind>(kind: K, payload: EventPayloads[K], ts?: number): void {
+    const { redacted, maxBody } = this.host;
+    if (!redacted?.size && maxBody === undefined) {
+      this.host.emit(kind, payload, ts);
+      return;
+    }
+    const headers = (record: Record<string, string> | undefined) =>
+      record && redacted?.size ? Object.fromEntries(Object.entries(record).map(([name, value]) => [name, redacted.has(name.toLowerCase()) ? '[redacted]' : value])) : record;
+    const cookies = (list: NetworkCookie[] | undefined) => (list && redacted?.has('cookie') ? list.map((cookie) => ({ ...cookie, value: '[redacted]' })) : list);
+    const lines = (list: NetworkSetCookie[] | undefined) =>
+      list && redacted?.has('set-cookie') ? list.map((line) => ({ ...line, line: line.line.replace(/^([^=;]*=)[^;]*/, '$1[redacted]') })) : list;
+    const body = (preview: BodyPreview | undefined) =>
+      preview?.text !== undefined && maxBody !== undefined && preview.text.length > maxBody ? { ...preview, text: preview.text.slice(0, maxBody), truncated: true } : preview;
+    const p = payload as Record<string, any>;
+    let out: Record<string, any> = p;
+    switch (kind) {
+      case 'network.request':
+      case 'network.response':
+        out = { ...p, headers: headers(p.headers), ...(p.body && { body: body(p.body) }) };
+        break;
+      case 'network.redirect':
+        out = { ...p, hop: { ...p.hop, requestHeaders: headers(p.hop.requestHeaders), responseHeaders: headers(p.hop.responseHeaders), cookies: cookies(p.hop.cookies), setCookies: lines(p.hop.setCookies) } };
+        break;
+      case 'network.extra':
+        out = { ...p, requestHeaders: headers(p.requestHeaders), responseHeaders: headers(p.responseHeaders), cookies: cookies(p.cookies), setCookies: lines(p.setCookies) };
+        break;
+      case 'network.preflight':
+        out = { ...p, requestHeaders: headers(p.requestHeaders), responseHeaders: headers(p.responseHeaders) };
+        break;
+    }
+    // Fields the payload did not have stay out.
+    for (const key of Object.keys(out)) if (out[key] === undefined) delete out[key];
+    if (out.hop) for (const key of Object.keys(out.hop)) if (out.hop[key] === undefined) delete out.hop[key];
+    this.host.emit(kind, out as EventPayloads[K], ts);
+  }
+
+  /** A `Network.*` event of the tab's page, or of a frame or worker under it; `bridged` for a request the SDK left to it. */
+  async onEvent(method: string, params: unknown, sessionId: string, bridged = false): Promise<void> {
     if (this.disposed) return;
     switch (method) {
       case 'Network.requestWillBeSent':
-        return this.requestWillBeSent(params as RequestWillBeSent, sessionId);
+        return this.requestWillBeSent(params as RequestWillBeSent, sessionId, bridged);
       case 'Network.requestWillBeSentExtraInfo':
         return this.extraInfo(params as RequestExtra, 'request');
       case 'Network.responseReceivedExtraInfo':
@@ -339,7 +387,7 @@ export class ChromeNetwork {
       case 'Network.webSocketFrameReceived':
       case 'Network.webSocketFrameError':
       case 'Network.webSocketClosed':
-        return this.webSocket(method, params as { requestId: string; timestamp?: number }, sessionId);
+        return this.webSocket(method, params as { requestId: string; timestamp?: number }, sessionId, bridged);
     }
   }
 
@@ -369,7 +417,7 @@ export class ChromeNetwork {
         continue;
       }
       if (!chain.ignored) {
-        this.host.emit('network.error', {
+        this.emit('network.error', {
           id: chain.id,
           message: 'The frame or worker that made it went away before it ended',
           duration: 0,
@@ -380,7 +428,7 @@ export class ChromeNetwork {
     }
     for (const socket of this.sockets.values()) {
       if (socket.sessionId !== sessionId) continue;
-      this.host.emit('ws.close', { id: socket.id, duration: Math.max(0, Date.now() - socket.start) });
+      this.emit('ws.close', { id: socket.id, duration: Math.max(0, Date.now() - socket.start) });
       this.sockets.delete(socket.id);
     }
   }
@@ -397,7 +445,7 @@ export class ChromeNetwork {
     this.urls.clear();
   }
 
-  private async requestWillBeSent(params: RequestWillBeSent, sessionId: string): Promise<void> {
+  private async requestWillBeSent(params: RequestWillBeSent, sessionId: string, bridged: boolean): Promise<void> {
     const { requestId, request, timestamp } = params;
     if (params.initiator?.type === 'preflight') {
       this.preflightStarted(params);
@@ -416,7 +464,7 @@ export class ChromeNetwork {
       entry: requestId,
       sessionId,
       type: params.type,
-      ignored: offNetwork(url, params.type) || this.host.ignore(url),
+      ignored: offNetwork(url, params.type) || this.host.ignore(url) || this.host.skip?.(params.type, bridged) === true,
       sent: false,
       hops: [hop],
       requestExtras: [],
@@ -440,7 +488,7 @@ export class ChromeNetwork {
     const site = this.host.site(params.initiator?.stack?.callFrames);
     const body = await this.requestBody(chain, request);
     if (this.disposed) return;
-    this.host.emit(
+    this.emit(
       'network.request',
       {
         id: requestId,
@@ -513,7 +561,7 @@ export class ChromeNetwork {
         ...(request && { cookies: sentCookies(request) }),
         ...(wire && { setCookies: setCookies(wire) }),
       };
-      this.host.emit('network.redirect', { id: chain.id, hop: payload }, Math.round(chain.clock + next.start * 1000));
+      this.emit('network.redirect', { id: chain.id, hop: payload }, Math.round(chain.clock + next.start * 1000));
     }
     chain.hops.push(next);
     this.sync(chain);
@@ -521,6 +569,7 @@ export class ChromeNetwork {
 
   private extraInfo(params: RequestExtra | ResponseExtra, kind: 'request' | 'response'): void {
     const id = params.requestId;
+    if (kind === 'response' && setCookies(params as ResponseExtra).some((line) => !line.blocked)) this.host.onCookies?.();
     const preflight = this.preflights.get(id);
     if (preflight) {
       if (kind === 'request') preflight.requestExtra = params as RequestExtra;
@@ -530,7 +579,7 @@ export class ChromeNetwork {
     }
     const socket = this.sockets.get(id);
     if (socket) {
-      this.host.emit('network.extra', kind === 'request' ? requestWire(id, params as RequestExtra) : responseWire(id, params as ResponseExtra));
+      this.emit('network.extra', kind === 'request' ? requestWire(id, params as RequestExtra) : responseWire(id, params as ResponseExtra));
       return;
     }
     const chain = this.chains.get(id);
@@ -583,7 +632,7 @@ export class ChromeNetwork {
       hop.sentRequest = request ?? hop.sentRequest;
       hop.sentResponse = response ?? hop.sentResponse;
       if (Object.keys(fresh).length === 0) return;
-      this.host.emit('network.extra', { ...fresh, id: chain.entry, ...(index < last && { hop: index }) });
+      this.emit('network.extra', { ...fresh, id: chain.entry, ...(index < last && { hop: index }) });
     });
   }
 
@@ -657,7 +706,7 @@ export class ChromeNetwork {
       if (chain.ended || chain.stream !== stream || !chain.response) return;
       const response = chain.response;
       const body = this.streamedBody(chain, contentTypeOf(response));
-      this.host.emit('network.response', {
+      this.emit('network.response', {
         id: chain.id,
         status: response.status,
         ...(response.statusText && { statusText: response.statusText }),
@@ -674,7 +723,7 @@ export class ChromeNetwork {
     if (chain.streaming || !chain.response) return;
     chain.streaming = true;
     const response = chain.response;
-    this.host.emit('network.response', {
+    this.emit('network.response', {
       id: chain.id,
       status: response.status,
       ...(response.statusText && { statusText: response.statusText }),
@@ -737,7 +786,7 @@ export class ChromeNetwork {
     stream.sent = Date.now();
     const { text, size, skipped, first } = stream.part;
     if (text === '' && skipped === 0) return;
-    this.host.emit('network.chunk', { id: chain.id, text, size, ...(skipped > 0 && { skipped }) }, first);
+    this.emit('network.chunk', { id: chain.id, text, size, ...(skipped > 0 && { skipped }) }, first);
     stream.part = { text: '', size: 0, skipped: 0 };
   }
 
@@ -762,7 +811,7 @@ export class ChromeNetwork {
     }
     const response = chain.response;
     if (!response) {
-      this.host.emit('network.error', { id: chain.id, message: 'The browser reported no response', duration: ms(params.timestamp - chain.hops[0]!.start) });
+      this.emit('network.error', { id: chain.id, message: 'The browser reported no response', duration: ms(params.timestamp - chain.hops[0]!.start) });
       this.end(chain);
       return;
     }
@@ -774,7 +823,7 @@ export class ChromeNetwork {
       body = await this.readBody(chain, contentType, params.encodedDataLength);
     }
     if (this.disposed) return;
-    this.host.emit('network.response', {
+    this.emit('network.response', {
       id: chain.id,
       status: response.status,
       ...(response.statusText && { statusText: response.statusText }),
@@ -782,7 +831,7 @@ export class ChromeNetwork {
       ...(body && { body }),
       duration: ms((chain.responseAt ?? params.timestamp) - chain.hops[0]!.start),
     });
-    this.host.emit('network.timing', timingOf(chain, response, params.timestamp));
+    this.emit('network.timing', timingOf(chain, response, params.timestamp));
     this.end(chain);
   }
 
@@ -853,7 +902,7 @@ export class ChromeNetwork {
     this.sync(chain);
     // A subresource answered 204 or 205 ends this way: it got what it asked for.
     if (response && (response.status === 204 || response.status === 205) && !chain.stream) {
-      this.host.emit('network.response', {
+      this.emit('network.response', {
         id: chain.id,
         status: response.status,
         ...(response.statusText && { statusText: response.statusText }),
@@ -867,7 +916,7 @@ export class ChromeNetwork {
     if (response) {
       const contentType = contentTypeOf(response);
       const body = chain.stream ? this.streamedBody(chain, contentType) : undefined;
-      this.host.emit('network.response', {
+      this.emit('network.response', {
         id: chain.id,
         status: response.status,
         ...(response.statusText && { statusText: response.statusText }),
@@ -879,7 +928,7 @@ export class ChromeNetwork {
       this.end(chain);
       return;
     }
-    this.host.emit('network.error', { id: chain.id, ...failure(params), duration });
+    this.emit('network.error', { id: chain.id, ...failure(params), duration });
     this.end(chain);
   }
 
@@ -965,7 +1014,7 @@ export class ChromeNetwork {
       duration: ms(preflight.ended.at - preflight.start),
       ...(preflight.ended.error && { error: preflight.ended.error }),
     };
-    this.host.emit('network.preflight', payload);
+    this.emit('network.preflight', payload);
   }
 
   private eventSourceStarted(chain: Chain, params: RequestWillBeSent): void {
@@ -985,7 +1034,7 @@ export class ChromeNetwork {
     this.eventSources.set(chain.id, source);
     chain.sse = chain.id;
     chain.sent = true;
-    this.host.emit('sse.connect', { id: chain.id, url, ...(site !== undefined && { site }) }, now);
+    this.emit('sse.connect', { id: chain.id, url, ...(site !== undefined && { site }) }, now);
   }
 
   private eventSourceAnswered(chain: Chain, response: CdpResponse, at: number): void {
@@ -998,7 +1047,7 @@ export class ChromeNetwork {
       return;
     }
     const now = Math.round(chain.clock + at * 1000);
-    this.host.emit('sse.open', { id: source.id, duration: Math.max(0, now - source.since) });
+    this.emit('sse.open', { id: source.id, duration: Math.max(0, now - source.since) });
   }
 
   private eventSourceMessage(params: { requestId: string; timestamp: number; eventName?: string; eventId?: string; data?: string }): void {
@@ -1025,7 +1074,7 @@ export class ChromeNetwork {
     source.timer = undefined;
     source.sent = Date.now();
     if (source.batch.length === 0 && source.skipped === 0) return;
-    this.host.emit('sse.events', { id: source.id, events: source.batch, ...(source.skipped > 0 && { skipped: source.skipped }) });
+    this.emit('sse.events', { id: source.id, events: source.batch, ...(source.skipped > 0 && { skipped: source.skipped }) });
     source.batch = [];
     source.chars = 0;
     source.skipped = 0;
@@ -1035,7 +1084,7 @@ export class ChromeNetwork {
     const source = this.eventSources.get(id);
     if (!source) return;
     this.flushEvents(source);
-    this.host.emit('sse.error', { id, readyState });
+    this.emit('sse.error', { id, readyState });
     source.since = Date.now();
     source.retrying = readyState === 0;
     if (readyState === 2) this.eventSources.delete(id);
@@ -1045,19 +1094,19 @@ export class ChromeNetwork {
     const source = this.eventSources.get(id);
     if (!source) return;
     this.flushEvents(source);
-    if (closed) this.host.emit('sse.close', { id });
+    if (closed) this.emit('sse.close', { id });
     this.eventSources.delete(id);
   }
 
-  private webSocket(method: string, params: { requestId: string; timestamp?: number } & Record<string, any>, sessionId: string): void {
+  private webSocket(method: string, params: { requestId: string; timestamp?: number } & Record<string, any>, sessionId: string, bridged: boolean): void {
     const id = params.requestId;
     if (method === 'Network.webSocketCreated') {
       const url = String(params.url ?? '');
-      if (this.host.ignore(url)) return;
+      if (this.host.ignore(url) || this.host.skip?.('WebSocket', bridged)) return;
       const now = Date.now();
       const site = this.host.site(params.initiator?.stack?.callFrames);
       this.sockets.set(id, { id, sessionId, start: now, clock: 0 });
-      this.host.emit('ws.connect', { id, url, ...(site !== undefined && { site }) });
+      this.emit('ws.connect', { id, url, ...(site !== undefined && { site }) });
       return;
     }
     const socket = this.sockets.get(id);
@@ -1070,15 +1119,15 @@ export class ChromeNetwork {
           socket.start = at(params.timestamp);
         }
         const headers = params.request?.headers as Record<string, string> | undefined;
-        if (headers) this.host.emit('network.extra', { id, requestHeaders: headers });
+        if (headers) this.emit('network.extra', { id, requestHeaders: headers });
         return;
       }
       case 'Network.webSocketHandshakeResponseReceived': {
         const response = params.response as { status: number; headers?: Record<string, string> };
         const headers = response.headers ?? {};
-        this.host.emit('network.extra', { id, responseHeaders: headers, status: response.status });
+        this.emit('network.extra', { id, responseHeaders: headers, status: response.status });
         if (response.status !== 101) return;
-        this.host.emit('ws.open', {
+        this.emit('ws.open', {
           id,
           ...(headerValue(headers, 'sec-websocket-protocol') && { protocol: headerValue(headers, 'sec-websocket-protocol') }),
           ...(headerValue(headers, 'sec-websocket-extensions') && { extensions: headerValue(headers, 'sec-websocket-extensions') }),
@@ -1094,15 +1143,15 @@ export class ChromeNetwork {
           frame.opcode === 1
             ? socketText(frame.payloadData ?? '')
             : { kind: 'binary', size: Buffer.from(frame.payloadData ?? '', 'base64').length, summary: 'Binary' };
-        this.host.emit('ws.message', { id, direction: method === 'Network.webSocketFrameSent' ? 'sent' : 'received', data }, at(params.timestamp));
+        this.emit('ws.message', { id, direction: method === 'Network.webSocketFrameSent' ? 'sent' : 'received', data }, at(params.timestamp));
         return;
       }
       case 'Network.webSocketFrameError':
-        this.host.emit('ws.error', { id, message: String(params.errorMessage ?? 'WebSocket error') });
+        this.emit('ws.error', { id, message: String(params.errorMessage ?? 'WebSocket error') });
         return;
       case 'Network.webSocketClosed':
         // CDP gives neither the code nor the reason.
-        this.host.emit('ws.close', { id, duration: Math.max(0, at(params.timestamp) - socket.start) });
+        this.emit('ws.close', { id, duration: Math.max(0, at(params.timestamp) - socket.start) });
         this.sockets.delete(id);
         return;
     }

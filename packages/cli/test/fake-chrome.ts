@@ -18,6 +18,9 @@ export interface PageProbe {
   sdk?: string | null;
   title?: string;
   userAgent?: string;
+  /** What the SDK's network plugin tells the bridge, and whether the bridge's flag was on from the page's start. */
+  network?: Record<string, unknown> | null;
+  flagged?: boolean;
 }
 
 /**
@@ -186,7 +189,16 @@ export class FakeChrome {
         const probe = this.probes.get(this.targetOf.get(sessionId ?? '') ?? '') ?? {};
         return {
           result: {
-            value: JSON.stringify({ sdk: probe.sdk ?? null, title: probe.title ?? 'A page', userAgent: probe.userAgent ?? 'Mozilla/5.0 Chrome/158.0.0.0', timeOrigin: 1_000, entryTypes: ['navigation'], hidden: false }),
+            value: JSON.stringify({
+              sdk: probe.sdk ?? null,
+              title: probe.title ?? 'A page',
+              userAgent: probe.userAgent ?? 'Mozilla/5.0 Chrome/158.0.0.0',
+              timeOrigin: 1_000,
+              entryTypes: ['navigation'],
+              hidden: false,
+              network: probe.network ?? null,
+              flagged: probe.flagged ?? false,
+            }),
           },
         };
       }

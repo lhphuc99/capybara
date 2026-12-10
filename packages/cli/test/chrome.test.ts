@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createContext, runInContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { browserName, startChromeBridge, type ChromeBridgeOptions } from '../src/chrome.js';
@@ -93,11 +94,13 @@ describe('Chrome bridge', () => {
     const { sessionId } = fake.attachPage('about:blank');
     await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
     const methods = fake.calls.filter((call) => call.sessionId === sessionId).map((call) => call.method);
-    expect(methods.slice(0, 8).sort()).toEqual(
+    // The collector and the flag, then the tab runs on; after, it is asked what it shows.
+    expect(methods.slice(0, 9).sort()).toEqual(
       [
         'Audits.enable',
         'Log.enable',
         'Network.enable',
+        'Page.addScriptToEvaluateOnNewDocument',
         'Page.addScriptToEvaluateOnNewDocument',
         'Page.enable',
         'Runtime.addBinding',
@@ -105,11 +108,20 @@ describe('Chrome bridge', () => {
         'Target.setAutoAttach',
       ].sort(),
     );
-    expect(methods.at(-1)).toBe('Runtime.runIfWaitingForDebugger');
+    expect(methods[9]).toBe('Runtime.runIfWaitingForDebugger');
     expect(enabledAt).toBeGreaterThan(0);
     expect(fake.callsOf('Network.enable', sessionId)[0]!.params).toEqual({ maxPostDataSize: 128 * 1024 });
     expect(fake.callsOf('Runtime.addBinding', sessionId)[0]!.params).toEqual({ name: '__capybaraPerf' });
     expect(fake.callsOf('Page.addScriptToEvaluateOnNewDocument', sessionId)[0]!.params.source).toContain('webVitals');
+  });
+
+  it('reads a tab whose page another client opened at its address, which was shown before the tab ran on', async () => {
+    const { fake, sessions } = await setup();
+    // Committed before the domains were on: no frameNavigated comes for it.
+    fake.handlers['Page.getFrameTree'] = (_params, sessionId) => ({ frameTree: { frame: { id: fake.targetOf.get(sessionId ?? ''), url: 'http://localhost:5173/cart', loaderId: 'L7' } } });
+    fake.attachPage('http://localhost:5173/cart');
+    await until(() => sessions().length > 0);
+    expect(sessions()[0]!.info).toMatchObject({ url: 'http://localhost:5173/cart', attachedLate: true });
   });
 
   it('opens a page in the blank tab a new window starts with, then in new tabs, navigating once the tab is set up', async () => {
@@ -157,7 +169,7 @@ describe('Chrome bridge', () => {
       url: 'http://localhost:5173/',
       runtime: 'Chrome 158 · no SDK',
       userAgent: 'Mozilla/5.0 (Macintosh) Chrome/158.0.0.0',
-      plugins: ['console', 'errors', 'network', 'performance', 'app'],
+      plugins: ['console', 'errors', 'network', 'performance', 'storage', 'app'],
     });
     expect(first!.info.attachedLate).toBeUndefined();
     await until(() => kinds().includes('network.response'));
@@ -205,6 +217,147 @@ describe('Chrome bridge', () => {
     expect(joined[0]!.id).toBe('sdk-session-1');
     await delay(50);
     expect(sessions()).toHaveLength(0);
+  });
+
+  describe('a page that runs the SDK', () => {
+    const NETWORK = { version: 1, ignoreUrls: ['/skip', { source: 'metrics$', flags: 'i' }], redactHeaders: ['X-Token'], maxBodySize: 5 };
+
+    /** The page's SDK, connected as the web SDK connects. */
+    async function sdkSession(port: number, id: string) {
+      const app = new WebSocket(`ws://127.0.0.1:${port}/client`);
+      cleanup.push(() => app.close());
+      await new Promise((resolve) => app.once('open', resolve));
+      const welcome = new Promise((resolve) => app.once('message', resolve));
+      app.send(
+        JSON.stringify({
+          t: 'hello',
+          protocol: 1,
+          session: { id, appName: 'Shop', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '0.11.0' }, startedAt: 1, url: 'http://localhost:5173/', plugins: ['console', 'network', 'storage'] },
+        }),
+      );
+      await welcome;
+      return app;
+    }
+
+    const fetchRequest = (requestId: string, url: string, timestamp = 3, wallTime = Date.now() / 1000) => ({
+      requestId,
+      type: 'Fetch',
+      timestamp,
+      wallTime,
+      request: { url, method: 'GET', headers: { 'X-Token': 'secret', Accept: '*/*' } },
+      initiator: { type: 'script', stack: { callFrames: [{ functionName: 'fetch', url: 'http://localhost:5173/node_modules/.vite/deps/@capybara-devtools_web.js', lineNumber: 1, columnNumber: 1 }, { functionName: 'load', url: 'http://localhost:5173/src/api.ts', lineNumber: 4, columnNumber: 2 }] } },
+    });
+    const answer = (fake: FakeChrome, sessionId: string, requestId: string, body = '{"items":[1,2,3]}') => {
+      fake.handlers['Network.getResponseBody'] = () => ({ body, base64Encoded: false });
+      fake.emit('Network.responseReceived', { requestId, type: 'Fetch', timestamp: 3.1, response: { status: 200, headers: { 'content-type': 'application/json', 'x-token': 'echo' }, mimeType: 'application/json' } }, sessionId);
+      fake.emit('Network.loadingFinished', { requestId, timestamp: 3.2, encodedDataLength: 40 }, sessionId);
+    };
+
+    it('records the fetch and XHR a recent SDK leaves to it from the page’s start, as the app’s settings say', async () => {
+      const { fake, server, port, joined } = await setup();
+      await sdkSession(port, 'sdk-1');
+      fake.probes.set('T1', { sdk: 'sdk-1', network: NETWORK, flagged: true });
+      const { sessionId } = fake.attachPage('about:blank');
+      await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+      // The flag is set before the page's own scripts run, in the pages this tab reads.
+      const flag = fake.callsOf('Page.addScriptToEvaluateOnNewDocument', sessionId).find((call) => call.params.source.includes('__CAPYBARA_BRIDGE__'));
+      const flagged = (hostname: string, protocol = 'http:') => {
+        const page = createContext({ location: { hostname, protocol } });
+        page.top = runInContext('globalThis', page);
+        runInContext(flag!.params.source, page);
+        return (page.__CAPYBARA_BRIDGE__ as { network?: boolean; until?: number } | undefined)?.network === true;
+      };
+      expect(['localhost', '127.0.0.1', 'shop.localhost'].map((host) => flagged(host))).toEqual([true, true, true]);
+      expect(['xlocalhost', 'example.com'].map((host) => flagged(host))).toEqual([false, false]);
+      expect(flagged('localhost', 'file:')).toBe(false);
+      fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+      fake.emit('Network.requestWillBeSent', fetchRequest('F1', 'http://localhost:5173/api/cart'), sessionId);
+      fake.emit('Network.requestWillBeSent', fetchRequest('F2', 'http://localhost:5173/skip/this'), sessionId);
+      fake.emit('Network.requestWillBeSent', fetchRequest('F3', 'http://localhost:5173/Metrics'), sessionId);
+      // Started once the lease had run out, as while this process was held up: the SDK recorded it.
+      fake.emit('Network.requestWillBeSent', fetchRequest('F4', 'http://localhost:5173/api/late', 3, Date.now() / 1000 + 20), sessionId);
+      fake.emit('Network.requestWillBeSent', { requestId: 'I1', type: 'Image', timestamp: 3, request: { url: 'http://localhost:5173/logo.png', method: 'GET', headers: {} } }, sessionId);
+      fake.emit('Network.webSocketCreated', { requestId: 'W1', url: 'ws://localhost:5173/live' }, sessionId);
+      fake.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'the SDK logs this' }], executionContextId: 1, timestamp: Date.now() }, sessionId);
+      fake.domContent(sessionId);
+      await until(() => joined.length > 0);
+      answer(fake, sessionId, 'F1');
+      fake.emit('Log.entryAdded', { entry: { source: 'network', level: 'error', text: 'Failed to load resource', timestamp: Date.now(), url: 'http://localhost:5173/logo.png', networkRequestId: 'I1' } }, sessionId);
+      const recorded = () => server.recorded().find((one) => one.info.id === 'sdk-1')?.events ?? [];
+      const isAnswer = (event: { kind: string; payload: unknown }) => event.kind === 'network.response' && (event.payload as { id: string }).id === 'F1';
+      await until(() => recorded().some(isAnswer) && recorded().some((event) => event.kind === 'log'));
+      const requests = recorded().filter((event) => event.kind === 'network.request').map((event) => event.payload as { id: string; headers: Record<string, string>; site?: number });
+      expect(requests.map((request) => request.id)).toEqual(['L1', 'F1', 'I1']);
+      expect(requests[1]!.headers).toEqual({ 'X-Token': '[redacted]', Accept: '*/*' });
+      // A site of the bridge's, far from the SDK's own ids, without the SDK's frame.
+      expect(requests[1]!.site).toBeGreaterThan(1_000_000);
+      const site = recorded().find((event) => event.kind === 'code.site')?.payload as { stack: string };
+      expect(site.stack).not.toContain('@capybara-devtools');
+      const response = recorded().find(isAnswer)!.payload as { headers: Record<string, string>; body: { text: string; truncated: boolean } };
+      expect(response.headers['x-token']).toBe('[redacted]');
+      expect(response.body).toMatchObject({ text: '{"ite', truncated: true });
+      // The SDK records logs and sockets itself.
+      expect(recorded().filter((event) => event.kind === 'log').map((event) => (event.payload as { source: string }).source)).toEqual(['browser']);
+      expect(recorded().some((event) => event.kind === 'ws.connect')).toBe(false);
+      expect(joined[0]!.options?.note).toBeUndefined();
+    });
+
+    it('leaves what the SDK started before the page got the flag to the SDK, and records what starts after', async () => {
+      const { fake, server, port } = await setup();
+      await sdkSession(port, 'sdk-2');
+      fake.probes.set('T1', { sdk: 'sdk-2', network: NETWORK, flagged: false });
+      fake.handlers['Runtime.evaluate'] = (params, sessionId) => {
+        if (String(params.expression).includes('entryTypes')) {
+          return {
+            result: {
+              value: JSON.stringify({ sdk: 'sdk-2', title: 'Shop', userAgent: 'Chrome', timeOrigin: 1, entryTypes: [], hidden: false, network: NETWORK, flagged: false }),
+            },
+          };
+        }
+        if (String(params.expression).includes('flag.until = Date.now() +')) {
+          // Started before the answer: the SDK had recorded it.
+          fake.emit('Network.requestWillBeSent', fetchRequest('before', 'http://localhost:5173/api/before'), sessionId);
+          setTimeout(() => fake.emit('Network.requestWillBeSent', fetchRequest('after', 'http://localhost:5173/api/after', 4), sessionId), 0);
+        }
+        return { result: { value: true } };
+      };
+      // A tab that showed the page before Capybara came.
+      fake.attachPage('http://localhost:5173/', { waiting: false });
+      const recorded = () => server.recorded().find((one) => one.info.id === 'sdk-2')?.events ?? [];
+      await until(() => recorded().some((event) => event.kind === 'network.request'));
+      await delay(100);
+      expect(recorded().filter((event) => event.kind === 'network.request').map((event) => (event.payload as { id: string }).id)).toEqual(['after']);
+    });
+
+    it('records only what an older SDK does not, and says so with the session', async () => {
+      const { fake, server, port, joined } = await setup();
+      await sdkSession(port, 'sdk-3');
+      fake.probes.set('T1', { sdk: 'sdk-3' });
+      const { sessionId } = fake.attachPage('about:blank');
+      await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+      fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+      fake.emit('Network.requestWillBeSent', fetchRequest('F1', 'http://localhost:5173/api/cart'), sessionId);
+      fake.emit('Network.requestWillBeSent', { requestId: 'I1', type: 'Image', timestamp: 3, request: { url: 'http://localhost:5173/logo.png', method: 'GET', headers: {} } }, sessionId);
+      fake.domContent(sessionId);
+      const recorded = () => server.recorded().find((one) => one.info.id === 'sdk-3')?.events ?? [];
+      await until(() => recorded().some((event) => event.kind === 'network.request' && (event.payload as { id: string }).id === 'I1'));
+      expect(recorded().filter((event) => event.kind === 'network.request').map((event) => (event.payload as { id: string }).id)).toEqual(['L1', 'I1']);
+      expect(joined[0]!.options?.note).toContain('A newer @capybara-devtools/web');
+    });
+
+    it('gives the requests back to the SDK at once when it stops reading the page', async () => {
+      const { fake, bridge, port, joined } = await setup();
+      await sdkSession(port, 'sdk-4');
+      fake.probes.set('T1', { sdk: 'sdk-4', network: NETWORK, flagged: true });
+      const { sessionId } = fake.attachPage('about:blank');
+      await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+      fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+      fake.domContent(sessionId);
+      await until(() => joined.length > 0);
+      await delay(50);
+      await bridge.stop({ closeBrowser: false });
+      await until(() => fake.callsOf('Runtime.evaluate', sessionId).some((call) => String(call.params.expression).includes('flag.until = 0')));
+    });
   });
 
   it('reads logged values in the page, through the session that logged them', async () => {

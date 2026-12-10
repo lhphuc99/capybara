@@ -86,7 +86,7 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
     return meta;
   };
   const findAdapter = async (meta: SessionMeta, id: string): Promise<StorageAdapterInfo> => {
-    const adapters = await connection.storage(meta.info.id, 'list', undefined);
+    const adapters = await connection.stores(meta);
     const found = adapters.find((candidate) => candidate.id === id);
     if (found) return found;
     if (adapters.length === 0) throw new Error(`${sessionHeader(meta)} has no storage Capybara can read.`);
@@ -113,10 +113,10 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
         const store = writable(await findAdapter(meta, args.adapter));
         if (store.paged) {
-          const existing = await connection.storage(meta.info.id, 'get', { adapter: store.id, key: args.key });
+          const existing = await connection.store(meta.info.id, store, 'get', { adapter: store.id, key: args.key });
           if (existing?.readOnly) throw new Error(`${args.key} holds what JSON would change (a Date, a Map, binary data); setting it from here would lose that, so it is not set.`);
         }
-        await connection.storage(meta.info.id, 'set', { adapter: store.id, key: args.key, value: args.value });
+        await connection.store(meta.info.id, store, 'set', { adapter: store.id, key: args.key, value: args.value });
         return `${sessionHeader(meta)} · ${store.id}: set ${args.key} (${formatBytes(Buffer.byteLength(args.value))}).`;
       }),
   );
@@ -134,9 +134,9 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
       run(async () => {
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
         const store = removable(await findAdapter(meta, args.adapter));
-        const existing = await connection.storage(meta.info.id, 'get', { adapter: store.id, key: args.key });
+        const existing = await connection.store(meta.info.id, store, 'get', { adapter: store.id, key: args.key });
         if (!existing) return `${sessionHeader(meta)} · ${store.id} has no key ${args.key}; nothing was removed.`;
-        await connection.storage(meta.info.id, 'remove', { adapter: store.id, key: args.key });
+        await connection.store(meta.info.id, store, 'remove', { adapter: store.id, key: args.key });
         return `${sessionHeader(meta)} · ${store.id}: removed ${args.key}.`;
       }),
   );
@@ -154,11 +154,11 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
         const store = writable(await findAdapter(meta, args.adapter));
         if (!store.canClear) throw new Error(`${store.label} cannot be cleared; remove_storage removes its keys one at a time.`);
-        const keys = await connection.storage(meta.info.id, 'entries', { adapter: store.id }).then(
+        const keys = await connection.store(meta.info.id, store, 'entries', { adapter: store.id }).then(
           (listing) => listing.total,
           () => undefined,
         );
-        await connection.storage(meta.info.id, 'clear', { adapter: store.id });
+        await connection.store(meta.info.id, store, 'clear', { adapter: store.id });
         return `${sessionHeader(meta)} · ${store.id}: cleared${keys === undefined ? '' : ` ${count(keys, 'key')}`}.`;
       }),
   );

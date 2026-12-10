@@ -231,6 +231,7 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     capybaraUrl: `ws://127.0.0.1:${options.port}${CLIENT_PATH}`,
     version: options.version,
     join: options.join,
+    localHosts: () => [...LOCAL_HOSTS, ...(options.addresses?.() ?? [])],
     isLocal,
     ignore,
     changed,
@@ -308,7 +309,8 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     if (blank) blank.explicit = true;
     const targetId = blank?.targetId ?? (await browser.call<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId;
     const page = await browser.page(targetId);
-    page.explicit = true;
+    // Before the page loads: its SDK then leaves its requests to the bridge from the first.
+    await page.readAnyHost();
     await browser.call('Page.navigate', { url }, { sessionId: page.sessionId });
     await browser.call('Target.activateTarget', { targetId }).catch(() => {});
     return { targetId };

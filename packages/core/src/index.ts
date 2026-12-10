@@ -1,4 +1,5 @@
 export { CLIENT_GLOBAL, createClient, getActiveClient } from './client.js';
+export { BRIDGE_GLOBAL, NETWORK_GLOBAL, type BridgeNetworkInfo } from './bridge.js';
 export type { ClientOptions, CapybaraClient, Plugin, PluginContext } from './client.js';
 export { initClient } from './init.js';
 export { callSites, stackEngine, type CallSites, type SiteKind, type SiteRef, type StackEngine, type StackKeyer } from './call-sites.js';

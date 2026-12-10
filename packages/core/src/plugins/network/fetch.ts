@@ -1,6 +1,7 @@
 import { streamFormat, type BodyPreview, type NetworkCut } from '@capybara-devtools/protocol';
 import type { PluginContext } from '../../client.js';
 import { errorMessage, now, randomId } from '../../utils.js';
+import { reachesNetwork } from '../../bridge.js';
 import { absoluteUrl, findHeader, headersToRecord, isTextual, previewRequestBody, textPreview } from './body.js';
 import { cutOf, forwardResponse, watchBody } from './stream.js';
 import type { Explanation } from './failure.js';
@@ -34,6 +35,9 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
       return original.call(globalThis, input, init);
     }
     if (settings.isIgnored(request.url)) return original.call(globalThis, input, init);
+    if (settings.yielded() && reachesNetwork(request.url, request.method, request.hasBody, request.signal?.aborted === true)) {
+      return original.call(globalThis, input, init);
+    }
 
     // Taken here, where the app's call is one frame up: this patch.
     const site = settings.sites?.take('request', 1).site;
@@ -155,7 +159,8 @@ function describeFetch(input: RequestInfo | URL, init: RequestInit | undefined, 
   const credentials = (init?.credentials ?? request?.credentials) === 'include';
   const keepalive = (init?.keepalive ?? request?.keepalive) === true;
   const signal = (init?.signal ?? request?.signal) || undefined;
-  return { url: absoluteUrl(url), method, headers, body, credentials, keepalive, signal };
+  const hasBody = (init?.body !== undefined && init.body !== null) || Boolean(request?.body);
+  return { url: absoluteUrl(url), method, headers, body, credentials, keepalive, signal, hasBody };
 }
 
 /**

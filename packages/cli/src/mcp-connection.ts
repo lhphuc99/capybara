@@ -1,5 +1,6 @@
 import {
   COMMAND_TIMEOUT_MS,
+  mergeAdapters,
   VIEWER_PATH,
   perfAppKey,
   type AppCommands,
@@ -16,6 +17,7 @@ import {
   type SessionInfo,
   type SessionMeta,
   type StateCommands,
+  type StorageAdapterInfo,
   type StorageCommands,
   type ViewerToServer,
 } from '@capybara-devtools/protocol';
@@ -81,6 +83,24 @@ export class ViewerConnection {
 
   storage<M extends keyof StorageCommands>(sessionId: string, method: M, params: StorageCommands[M]['params']): Promise<StorageCommands[M]['result']> {
     return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'storage', method, params }), COMMAND_WAIT_MS);
+  }
+
+  /** The stores of a session: its app's, and those Capybara's Chrome reads beside its SDK, as cookies HttpOnly ones included. */
+  async stores(meta: SessionMeta): Promise<StorageAdapterInfo[]> {
+    const app = await this.storage(meta.info.id, 'list', undefined);
+    if (!meta.info.plugins?.includes('browser')) return app;
+    const chrome = await this.store(meta.info.id, { plugin: 'browser' }, 'list', undefined).catch(() => []);
+    return mergeAdapters(app, chrome);
+  }
+
+  /** A command for one store, to the plugin that answers it (`StorageAdapterInfo.plugin`). */
+  store<M extends keyof StorageCommands>(
+    sessionId: string,
+    store: Pick<StorageAdapterInfo, 'plugin'> | undefined,
+    method: M,
+    params: StorageCommands[M]['params'],
+  ): Promise<StorageCommands[M]['result']> {
+    return this.request((id) => ({ t: 'command', id, sessionId, plugin: store?.plugin ?? 'storage', method, params }), COMMAND_WAIT_MS);
   }
 
   state<M extends keyof StateCommands>(sessionId: string, method: M, params: StateCommands[M]['params']): Promise<StateCommands[M]['result']> {

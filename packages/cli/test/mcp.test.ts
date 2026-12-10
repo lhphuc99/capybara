@@ -449,6 +449,30 @@ describe('capybara mcp', () => {
     expect((await call('get_storage', { adapter: 'localStorage', key: 'user' })).text).toContain('  "name": "Ada",');
   });
 
+  it('reads the cookies Chrome reads beside the SDK, in place of the SDK’s, an HttpOnly one’s value hidden', async () => {
+    const { call } = await ready();
+    const cookies = {
+      entries: [{ key: '["sid","localhost","/",""]', keyLabel: 'sid', value: 'abc123', size: 9, truncated: false, secret: true, meta: { domain: 'localhost', flags: 'HttpOnly' } }],
+      total: 1,
+    };
+    const sink = server.join('web-1', {
+      plugins: ['browser'],
+      onCommand: async (_plugin, method) => (method === 'list' ? [{ id: 'cookies', label: 'Cookies', readOnly: false, canClear: true, valueColumn: true }] : method === 'entries' ? cookies : null),
+    })!;
+    try {
+      const list = await until(
+        () => call('get_storage'),
+        (result) => result.text.includes('- cookies'),
+      );
+      expect(list.text).toContain('- cookies: Cookies (1 key)');
+      const listing = (await call('get_storage', { adapter: 'cookies' })).text;
+      expect(listing).toContain('- sid · key ["sid","localhost","/",""] (9 B) [domain localhost, flags HttpOnly]: [hidden]');
+      expect(listing).not.toContain('abc123');
+    } finally {
+      sink.close();
+    }
+  });
+
   it('lists state stores, and reads one by id or label with credentials hidden', async () => {
     const { call } = await ready();
     const list = (await call('get_state')).text;

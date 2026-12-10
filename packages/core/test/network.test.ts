@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { networkPlugin, serialize, type NetworkPluginOptions, type PluginContext } from '../src/index.js';
+import { BRIDGE_GLOBAL, NETWORK_GLOBAL, networkPlugin, serialize, type NetworkPluginOptions, type PluginContext } from '../src/index.js';
 
 type Recorded = { kind: string; payload: any };
 
@@ -478,6 +478,63 @@ describe('networkPlugin: XMLHttpRequest', () => {
     expect(FakeXHR.prototype.open).toBe(open);
     expect(FakeXHR.prototype.send).toBe(send);
     expect(FakeXHR.prototype.setRequestHeader).toBe(setRequestHeader);
+  });
+});
+
+describe('networkPlugin: while Capybara’s Chrome bridge records the page', () => {
+  const scope = globalThis as Record<string, unknown>;
+  const lease = (ms: number) => {
+    scope[BRIDGE_GLOBAL] = { network: true, until: Date.now() + ms };
+  };
+  afterEach(() => {
+    delete scope[BRIDGE_GLOBAL];
+  });
+
+  it('tells the bridge its settings, and leaves fetch requests that reach the network to it while the lease holds', async () => {
+    const stub = vi.fn(async () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } }));
+    globalThis.fetch = stub;
+    const { events, of, teardown } = harness({ xhr: false, ignoreUrls: ['/health', /\/metrics$/i], redactHeaders: ['X-Token'], maxBodySize: 64 });
+    expect(scope[NETWORK_GLOBAL]).toEqual({ version: 1, ignoreUrls: ['/health', { source: '\\/metrics$', flags: 'i' }], redactHeaders: ['X-Token'], maxBodySize: 64 });
+    lease(15_000);
+    const response = await fetch('https://api.test/items', { method: 'POST', body: '{}' });
+    expect(await response.json()).toEqual({ ok: true });
+    expect(stub).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    // The lease ran out: the bridge is gone, and the SDK records again.
+    lease(-1);
+    await (await fetch('https://api.test/items')).text();
+    await vi.waitFor(() => expect(of('network.response')).toHaveLength(1));
+    teardown();
+    expect(scope[NETWORK_GLOBAL]).toBeUndefined();
+  });
+
+  it('still records what never reaches the network, which the browser never logs', async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    const { of, teardown } = harness({ xhr: false });
+    lease(15_000);
+    const aborted = new AbortController();
+    aborted.abort();
+    await fetch('chrome://settings').catch(() => {});
+    await fetch('https://api.test/a', { signal: aborted.signal }).catch(() => {});
+    await fetch('https://api.test/b', { method: 'GET', body: 'x' } as RequestInit).catch(() => {});
+    await fetch('https://api.test/c').catch(() => {});
+    await vi.waitFor(() => expect(of('network.error')).toHaveLength(3));
+    expect(of('network.request').map((request) => request.url)).toEqual(['chrome://settings', 'https://api.test/a', 'https://api.test/b']);
+    teardown();
+  });
+
+  it('leaves XHR requests to the bridge too', () => {
+    (globalThis as Record<string, unknown>).XMLHttpRequest = FakeXHR;
+    const { events, teardown } = harness({ fetch: false });
+    lease(15_000);
+    const xhr = new FakeXHR();
+    xhr.open('GET', 'https://api.test/users/2');
+    xhr.send(null);
+    xhr.respond(200, '{"id":2}', 'Content-Type: application/json\r\n');
+    expect(events).toEqual([]);
+    teardown();
   });
 });
 

@@ -1128,6 +1128,30 @@ describe('sources that join a session', () => {
     expect(after.method).toBe('cookies');
   });
 
+  it('say what they record with the session, and learn that the viewer asking is on this computer', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    const from: unknown[] = [];
+    const noted = server!.join('app-1', { note: 'Fetch requests come from the SDK.' })!;
+    expect((await ui.next((m) => m.t === 'session' && m.session.notes)).session.notes).toEqual(['Fetch requests come from the SDK.']);
+    server!.join('app-1', {
+      plugins: ['browser'],
+      onCommand: async (_plugin, _method, _params, asker) => {
+        from.push(asker);
+        return null;
+      },
+    });
+    ui.send({ t: 'command', id: 'c1', sessionId: 'app-1', plugin: 'browser', method: 'list' });
+    await ui.next((m) => m.t === 'result' && m.id === 'c1');
+    expect(from).toEqual([{ local: true }]);
+    ui.send({ t: 'command', id: 'c2', sessionId: 'app-1', plugin: 'storage', method: 'list' });
+    expect(await app.next((m) => m.t === 'command')).toMatchObject({ plugin: 'storage', local: true });
+    noted.close();
+    expect((await ui.next((m) => m.t === 'session' && !m.session.notes)).session.notes).toBeUndefined();
+  });
+
   it('leave the plugins of an app that lists none as they were', async () => {
     await start();
     const ui = viewer();

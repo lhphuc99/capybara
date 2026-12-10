@@ -128,7 +128,10 @@ export interface RecordedSession {
 /** What a source that joins a session answers itself: commands of these plugins go to it instead of the app. */
 export interface JoinOptions {
   plugins?: string[];
-  onCommand?(plugin: string, method: string, params: unknown): Promise<unknown>;
+  /** `from.local`: the viewer that asked runs on this computer. */
+  onCommand?(plugin: string, method: string, params: unknown, from: { local: boolean }): Promise<unknown>;
+  /** What viewers should know of what the source records, shown with the session (`SessionMeta.notes`). */
+  note?: string;
 }
 
 /** What reads pages through Chrome, as the server lets viewers on this computer use it (`ServerInfo.chrome`). */
@@ -170,10 +173,11 @@ export interface CapybaraServer {
   setChrome(control: ChromeControl | undefined): void;
 }
 
-/** A source that joined a session and answers the commands of its plugins. */
+/** A source that joined a session, answering the commands of its plugins. */
 interface Joined {
   plugins: string[];
-  onCommand(plugin: string, method: string, params: unknown): Promise<unknown>;
+  onCommand?(plugin: string, method: string, params: unknown, from: { local: boolean }): Promise<unknown>;
+  note?: string;
 }
 
 interface Session {
@@ -388,6 +392,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       s.perf.pins.size +
       s.sites.size,
     ...(s.address && { address: s.address }),
+    ...(s.joined?.some((source) => source.note) && { notes: s.joined.flatMap((source) => (source.note ? [source.note] : [])) }),
   });
 
   // The UI skips events at or below the last seq it applied, so the lists must merge in seq order.
@@ -709,8 +714,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
 
   const forward = (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'command' }>) => {
     const session = sessions.get(message.sessionId);
-    const joined = session?.joined?.find((source) => source.plugins.includes(message.plugin));
-    if (joined) {
+    const joined = session?.joined?.find((source) => source.plugins.includes(message.plugin) && source.onCommand);
+    if (joined?.onCommand) {
       let answered = false;
       const reply = (result: CommandResult) => {
         if (answered) return;
@@ -719,7 +724,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         send(viewer, result);
       };
       const timer = setTimeout(() => reply({ t: 'result', id: message.id, ok: false, error: 'No answer in time' }), commandTimeout);
-      joined.onCommand(message.plugin, message.method, message.params).then(
+      joined.onCommand(message.plugin, message.method, message.params, { local: localViewers.get(viewer) === true }).then(
         (result) => reply({ t: 'result', id: message.id, ok: true, result }),
         (error: unknown) => reply({ t: 'result', id: message.id, ok: false, error: error instanceof Error ? error.message : String(error) }),
       );
@@ -736,7 +741,14 @@ export function createServer(options: ServerOptions): CapybaraServer {
       commandTimeout,
     );
     pending.set(id, { viewer, viewerId: message.id, sessionId: session.info.id, timer });
-    send(session.socket, { t: 'command', id, plugin: message.plugin, method: message.method, params: message.params });
+    send(session.socket, {
+      t: 'command',
+      id,
+      plugin: message.plugin,
+      method: message.method,
+      params: message.params,
+      ...(localViewers.get(viewer) === true && { local: true as const }),
+    });
   };
 
   // The address grants running code in the app: it is taken only from this computer and never stored or sent on.
@@ -1068,8 +1080,11 @@ export function createServer(options: ServerOptions): CapybaraServer {
     join(sessionId, joinOptions) {
       const session = sessions.get(sessionId);
       if (!session) return undefined;
+      const answers = joinOptions?.onCommand !== undefined && (joinOptions.plugins?.length ?? 0) > 0;
       const source: Joined | undefined =
-        joinOptions?.onCommand && joinOptions.plugins?.length ? { plugins: joinOptions.plugins, onCommand: joinOptions.onCommand } : undefined;
+        answers || joinOptions?.note
+          ? { plugins: answers ? joinOptions!.plugins! : [], ...(answers && { onCommand: joinOptions!.onCommand }), ...(joinOptions?.note && { note: joinOptions.note }) }
+          : undefined;
       if (source) {
         session.joined = [...(session.joined ?? []), source];
         broadcast({ t: 'session', session: meta(session) });

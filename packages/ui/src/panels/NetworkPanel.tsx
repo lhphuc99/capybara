@@ -278,6 +278,11 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           )}
         </div>
       )}
+      {session.meta.notes?.map((note) => (
+        <p key={note} className="callout inline">
+          {note}
+        </p>
+      ))}
       {session.meta.info.attachedLate && (
         <p className="callout inline">
           Capybara started reading this app at {formatClock(session.meta.info.startedAt)}, after it had started, so earlier requests

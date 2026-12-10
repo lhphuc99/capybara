@@ -1,4 +1,5 @@
 import { MAX_SOCKET_MESSAGE_SIZE } from '@capybara-devtools/protocol';
+import { NETWORK_GLOBAL, type BridgeNetworkInfo } from '../bridge.js';
 import type { Plugin } from '../client.js';
 import { hookEventSource } from './eventsource.js';
 import { patchBeacon } from './network/beacon.js';
@@ -18,10 +19,23 @@ export function networkPlugin(options: NetworkPluginOptions = {}): Plugin {
     name: 'network',
     setup(ctx) {
       const settings = resolveSettings(options);
+      const ignoreUrls = (options.ignoreUrls ?? []).map((pattern) =>
+        typeof pattern === 'string' ? pattern : { source: pattern.source, flags: pattern.flags },
+      );
+      // For Capybara's Chrome bridge: it records fetch and XHR in the SDK's place while it reads the page.
+      const scope = globalThis as Record<string, unknown>;
+      const told: BridgeNetworkInfo = { version: 1, ignoreUrls, redactHeaders: options.redactHeaders ?? [], maxBodySize: settings.maxBody };
+      scope[NETWORK_GLOBAL] = told;
       if (options.timing !== false) settings.timing = requestTiming(ctx);
       if (options.callSites !== false && ctx.callSites) settings.sites = ctx.callSites;
       const { sites } = settings;
-      const teardowns: Array<() => void> = [() => settings.failures.stop(), () => settings.timing?.stop()];
+      const teardowns: Array<() => void> = [
+        () => settings.failures.stop(),
+        () => settings.timing?.stop(),
+        () => {
+          if (scope[NETWORK_GLOBAL] === told) delete scope[NETWORK_GLOBAL];
+        },
+      ];
       const fetchOverXhr = options.xhr !== false && isXhrFetch();
       if (options.fetch !== false && !fetchOverXhr) teardowns.push(patchFetch(ctx, settings));
       if (options.xhr !== false) teardowns.push(patchXhr(ctx, settings, fetchOverXhr));
@@ -32,9 +46,7 @@ export function networkPlugin(options: NetworkPluginOptions = {}): Plugin {
       if (options.websocket !== false) {
         teardowns.push(
           hookWebSockets(ctx.emit, {
-            ignoreUrls: (options.ignoreUrls ?? []).map((pattern) =>
-              typeof pattern === 'string' ? pattern : { source: pattern.source, flags: pattern.flags },
-            ),
+            ignoreUrls,
             ignoreProtocols: DEV_TOOL_PROTOCOLS,
             maxMessage: options.maxMessageSize ?? MAX_SOCKET_MESSAGE_SIZE,
             ...(takeSite && { takeSite }),

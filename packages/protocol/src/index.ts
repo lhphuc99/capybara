@@ -1110,6 +1110,29 @@ export interface StorageAdapterInfo {
   removable?: true;
   /** What removing an entry does where it is more than deleting a key, as unregistering a service worker. */
   removeAction?: { label: string; warning: string };
+  /** The value's preview is a column of its own, before `columns`, as a cookie's. */
+  valueColumn?: true;
+  /** Attributes of each entry, from its `meta`, that a viewer sets beside its value (`set` with `meta`), as a cookie's SameSite. */
+  fields?: StorageField[];
+  /** Read again this often (ms) while a viewer shows it: what changes it cannot be told of, as cookies a page's scripts write. */
+  refresh?: number;
+  /**
+   * The plugin that answers this store's commands when not `storage`: `browser` for what Capybara's Chrome reads beside a
+   * page's SDK, as cookies HttpOnly ones included. Set by `mergeAdapters` on the viewer's side.
+   */
+  plugin?: string;
+}
+
+/** An attribute of a store's entries that a viewer sets: text, a switch, or one of `choices` (`''` for none). */
+export interface StorageField {
+  id: string;
+  label: string;
+  type: 'text' | 'boolean' | 'choice';
+  choices?: string[];
+  /** Shown, not set, as a cookie's partition. */
+  readOnly?: true;
+  /** What it means, as `The page's scripts cannot read it` for HttpOnly. */
+  hint?: string;
 }
 
 export interface StorageEntry {
@@ -1148,7 +1171,8 @@ export interface StorageCommands {
   /** `after` and `limit` page through a `paged` store; others cap the listing at `MAX_STORAGE_KEYS`. */
   entries: { params: { adapter: string; after?: string; limit?: number }; result: StorageEntries };
   get: { params: { adapter: string; key: string }; result: StorageEntry | null };
-  set: { params: { adapter: string; key: string; value: string }; result: null };
+  /** `meta`: values for the store's `fields`. A change that gives the entry another key, as a cookie's new path, answers it. */
+  set: { params: { adapter: string; key: string; value: string; meta?: Record<string, string | boolean> }; result: null | { key: string } };
   remove: { params: { adapter: string; key: string }; result: null };
   clear: { params: { adapter: string }; result: null };
   /** Deletes the whole store, for one that says it can (`drop`). Missing from older SDKs. */
@@ -1213,6 +1237,12 @@ export interface AppCommands {
   reload: { params: undefined; result: { reloading: true } };
 }
 
+/**
+ * `plugin: 'browser'` commands: what Capybara's Chrome reads of a page beside its SDK, as the page's cookies, HttpOnly
+ * ones included. The same commands as `storage`; `mergeAdapters` puts its stores among the app's.
+ */
+export type BrowserCommands = StorageCommands;
+
 /** `plugin: 'network'` commands, keyed by method: pages read through Chrome. */
 export interface NetworkCommands {
   /** The body of a response left unread (`BodyPreview.lazy`), while the browser still keeps it. */
@@ -1250,7 +1280,8 @@ export type ClientToServer =
 export type ServerToClient =
   /** `lastSeq` is the newest event the server already has for this session. */
   | { t: 'welcome'; lastSeq: number }
-  | { t: 'command'; id: string; plugin: string; method: string; params?: unknown }
+  /** `local`: the viewer that asked runs on the server's computer, which Capybara's Chrome bridge requires to change cookies. */
+  | { t: 'command'; id: string; plugin: string; method: string; params?: unknown; local?: true }
   | { t: 'reject'; reason: string };
 
 export interface SessionMeta {
@@ -1265,6 +1296,8 @@ export interface SessionMeta {
    * this computer, whose dev server opens them. Missing from older servers.
    */
   editable?: boolean;
+  /** What sources that joined the session say of it, as what Capybara's Chrome bridge does not record of a page. */
+  notes?: string[];
 }
 
 export interface ServerInfo {
@@ -1464,5 +1497,6 @@ export * from './render-why.js';
 export * from './session-model.js';
 export * from './sse.js';
 export * from './state-model.js';
+export * from './storage-model.js';
 export * from './values.js';
 export * from './versions.js';

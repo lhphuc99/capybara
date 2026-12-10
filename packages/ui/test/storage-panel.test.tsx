@@ -6,8 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoragePanel } from '../src/panels/StoragePanel';
 import type { SessionState } from '../src/store';
 
-const { storageCommand } = vi.hoisted(() => ({ storageCommand: vi.fn() }));
-vi.mock('../src/connection', () => ({ storageCommand }));
+const { storageCommand, command } = vi.hoisted(() => ({ storageCommand: vi.fn(), command: vi.fn() }));
+vi.mock('../src/connection', () => ({
+  storageCommand,
+  command,
+  // As the real one: a store of Chrome's beside the SDK goes to the `browser` plugin.
+  adapterCommand: (sessionId: string, adapter: { plugin?: string } | undefined, method: string, params: unknown) =>
+    adapter?.plugin === 'browser' ? command(sessionId, 'browser', method, params) : storageCommand(sessionId, method, params),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -307,5 +313,79 @@ describe('StoragePanel with the page’s databases, caches and service workers',
     await wait(0);
     expect(confirm).toHaveBeenCalledWith('Unregister https://shop.test/? The page keeps its worker until it reloads.');
     expect(storageCommand).toHaveBeenCalledWith('s1', 'remove', { adapter: 'serviceWorkers', key: 'https://shop.test/' });
+  });
+});
+
+describe('StoragePanel beside Capybara’s Chrome', () => {
+  const pick = (label: string) => act(async () => [...container.querySelectorAll<HTMLButtonElement>('.adapter')].find((item) => item.textContent?.startsWith(label))!.click());
+  const COOKIES: StorageAdapterInfo = {
+    id: 'cookies',
+    label: 'Cookies',
+    readOnly: false,
+    canClear: true,
+    note: 'Cookies through Chrome: HttpOnly ones too.',
+    valueColumn: true,
+    columns: [
+      { id: 'domain', label: 'Domain' },
+      { id: 'expiresIn', label: 'Expires' },
+      { id: 'flags', label: 'Flags' },
+    ],
+    fields: [
+      { id: 'domain', label: 'Domain', type: 'text' },
+      { id: 'httpOnly', label: 'HttpOnly', type: 'boolean', hint: "The page's scripts cannot read it" },
+      { id: 'sameSite', label: 'SameSite', type: 'choice', choices: ['', 'Strict', 'Lax', 'None'] },
+      { id: 'partition', label: 'Partition', type: 'text', readOnly: true },
+    ],
+    refresh: 2_000,
+  };
+  const key = JSON.stringify(['session', 'localhost', '/', '']);
+  const entry = { key, keyLabel: 'session', value: 's%3Ak7', size: 13, truncated: false, secret: true as const, meta: { domain: 'localhost', expiresIn: 'Session', flags: 'HttpOnly · Lax', httpOnly: true, sameSite: 'Lax', partition: '' } };
+
+  it('shows the page’s cookies Chrome reads, HttpOnly ones too, in place of the SDK’s, and sets their attributes', async () => {
+    const withChrome = session(0);
+    withChrome.meta.info = { ...withChrome.meta.info, plugins: ['console', 'storage', 'browser'] };
+    storageCommand.mockImplementation(async (_session: string, method: string) =>
+      method === 'list'
+        ? [ADAPTERS[0], { id: 'cookies', label: 'Cookies', readOnly: false, canClear: true, note: 'HttpOnly cookies are invisible to JavaScript.' }]
+        : { entries: [], total: 0 },
+    );
+    command.mockImplementation(async (_session: string, _plugin: string, method: string) => {
+      if (method === 'list') return [COOKIES];
+      if (method === 'entries') return { entries: [entry], total: 1 };
+      if (method === 'get') return entry;
+      return { key: JSON.stringify(['session', 'localhost', '/', '']) };
+    });
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    await act(async () => root.render(<StoragePanel session={withChrome} />));
+    await wait(0);
+    expect([...container.querySelectorAll('.adapter')].map((item) => item.textContent)).toEqual(['Local Storage', 'Cookies']);
+    await pick('Cookies');
+    await wait(0);
+    expect(command).toHaveBeenCalledWith('s1', 'browser', 'entries', { adapter: 'cookies' });
+    expect(container.querySelector('.adapter-note')?.textContent).toBe('Cookies through Chrome: HttpOnly ones too.');
+    expect([...container.querySelectorAll('.entry-head > span')].map((head) => head.textContent)).toEqual(['Key', 'Value', 'Domain', 'Expires', 'Flags', 'Size']);
+    expect([...container.querySelectorAll('.entry-row > span')].map((cell) => cell.textContent)).toEqual(['session', 's%3Ak7', 'localhost', 'Session', 'HttpOnly · Lax', '13 B']);
+
+    await act(async () => container.querySelector<HTMLElement>('.entry-row')!.click());
+    await wait(0);
+    const httpOnly = container.querySelector<HTMLInputElement>('#field-httpOnly')!;
+    expect(httpOnly.checked).toBe(true);
+    expect(container.querySelector('.entry-fields')?.textContent).toContain('PartitionNone');
+    await act(async () => httpOnly.click());
+    const sameSite = container.querySelector<HTMLSelectElement>('#field-sameSite')!;
+    await act(async () => {
+      sameSite.value = 'Strict';
+      sameSite.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => [...container.querySelectorAll('button')].find((one) => one.textContent === 'Apply')!.click());
+    await wait(0);
+    expect(command).toHaveBeenCalledWith('s1', 'browser', 'set', { adapter: 'cookies', key, value: 's%3Ak7', meta: { httpOnly: false, sameSite: 'Strict' } });
+
+    // Cookies the page's scripts write are told of nowhere: read again while shown.
+    const before = command.mock.calls.filter(([, , method]) => method === 'entries').length;
+    await wait(2_000);
+    // React runs the effect the tick sets off once `act` is done; the read waits 250 ms as any other.
+    await wait(300);
+    expect(command.mock.calls.filter(([, , method]) => method === 'entries').length).toBeGreaterThan(before);
   });
 });

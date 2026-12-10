@@ -6,6 +6,8 @@ export interface CallOptions {
   timeout?: number;
   /** A target's session on a browser socket (`Target.attachToTarget` with `flatten`). */
   sessionId?: string;
+  /** Runs as a successful answer comes, before any event that came after it on the socket is passed on. */
+  onReply?(): void;
 }
 
 export type CdpCall = <T>(method: string, params?: object, options?: CallOptions) => Promise<T>;
@@ -83,8 +85,12 @@ export class CdpClient {
       }, options.timeout ?? CALL_TIMEOUT_MS);
       this.calls.set(id, (reply) => {
         clearTimeout(timer);
-        if (reply.error) reject(new CdpError(reply.error.message, reply.error.code));
-        else resolve(reply.result as T);
+        if (reply.error) {
+          reject(new CdpError(reply.error.message, reply.error.code));
+          return;
+        }
+        options.onReply?.();
+        resolve(reply.result as T);
       });
       // Browsers refuse any key but these four, without saying which call it was.
       socket.send(JSON.stringify(options.sessionId ? { id, method, sessionId: options.sessionId, params } : { id, method, params }));

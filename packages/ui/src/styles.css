@@ -1258,6 +1258,43 @@ fieldset.chips {
   font-size: 12.5px;
 }
 
+/* A store entry's attributes, under its value: a cookie's. */
+.entry-fields {
+  margin-top: 14px;
+}
+
+.entry-fields .kv-row {
+  align-items: center;
+}
+
+.entry-fields .kv dt label {
+  cursor: default;
+}
+
+.field-input {
+  width: 100%;
+  max-width: 280px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  color: inherit;
+  font: 12px var(--font-mono);
+}
+
+.field-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-sans);
+}
+
+.field-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 /* The Cookies tab. */
 .cookie-table {
   width: 100%;
@@ -1693,6 +1730,16 @@ fieldset.chips {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* With more under the value, as a cookie's attributes: the value takes the room it needs and the pane scrolls. */
+.editor.with-extra {
+  overflow: auto;
+}
+
+.editor.with-extra .editor-view {
+  flex: none;
+  overflow: visible;
 }
 
 .editor-text {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { formatBytes, parseJson } from '../format';
 import { focusOnMount } from '../listKeys';
 import { CopyButton } from './CopyButton';
@@ -19,6 +19,7 @@ export function ValueEditor({
   onRemove,
   removeLabel = 'Delete',
   removeConfirm,
+  children,
 }: {
   title: string;
   size?: number;
@@ -34,6 +35,8 @@ export function ValueEditor({
   removeLabel?: string;
   /** Asked before removing. */
   removeConfirm?: string;
+  /** Shown under the value, as a cookie's attributes. */
+  children?: ReactNode;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -75,7 +78,7 @@ export function ValueEditor({
   };
 
   return (
-    <div className="editor">
+    <div className={children ? 'editor with-extra' : 'editor'}>
       <div className="editor-head">
         <strong className="editor-key" title={title}>
           {title}
@@ -142,6 +145,7 @@ export function ValueEditor({
         </div>
       )}
       {truncated && <p className="callout">This value is over 1 MB; only the beginning is shown.</p>}
+      {children}
     </div>
   );
 }

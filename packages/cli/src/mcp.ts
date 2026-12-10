@@ -488,11 +488,11 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         const id = meta.info.id;
         if (!meta.connected) throw new Error(`${sessionHeader(meta)} is not connected, so its storage cannot be read.`);
         if (!args.adapter) {
-          const adapters = await connection.storage(id, 'list', undefined);
+          const adapters = await connection.stores(meta);
           // A paged store counts its keys without reading a page.
           const totals = await Promise.all(
             adapters.map((adapter) =>
-              connection.storage(id, 'entries', { adapter: adapter.id, ...(adapter.paged && { limit: 0 }) }).then(
+              connection.store(id, adapter, 'entries', { adapter: adapter.id, ...(adapter.paged && { limit: 0 }) }).then(
                 (listing) => listing.total,
                 () => undefined,
               ),
@@ -509,15 +509,15 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           return [`${sessionHeader(meta)} storage:`, ...adapters.map((adapter, index) => adapterLine(adapter, totals[index]))].join('\n');
         }
         // Stores whose values are all secrets, as a keychain, say so in the list.
-        const store = (await connection.storage(id, 'list', undefined)).find((adapter) => adapter.id === args.adapter);
+        const store = (await connection.stores(meta)).find((adapter) => adapter.id === args.adapter);
         const secret = store?.secret === true;
         if (args.key !== undefined) {
-          const entry = await connection.storage(id, 'get', { adapter: args.adapter, key: args.key });
+          const entry = await connection.store(id, store, 'get', { adapter: args.adapter, key: args.key });
           if (!entry) throw new Error(`${args.adapter} has no key ${args.key}.`);
           return `${sessionHeader(meta)} · ${args.adapter}\n${storageEntryText(entry, redact, secret)}`;
         }
         const max = args.limit ?? 100;
-        const listing = await connection.storage(id, 'entries', { adapter: args.adapter, ...(store?.paged && { limit: max, ...(args.after !== undefined && { after: args.after }) }) });
+        const listing = await connection.store(id, store, 'entries', { adapter: args.adapter, ...(store?.paged && { limit: max, ...(args.after !== undefined && { after: args.after }) }) });
         const { lines, matched } = storageEntryLines(listing, redact, args.search, secret);
         const header = `${sessionHeader(meta)} · ${args.adapter}: ${matched} of ${listing.total} keys match${listing.entries.length < listing.total ? ` (the app sent ${listing.entries.length}${store?.paged ? ', a page' : ''})` : ''}.`;
         const more = listing.next ? [`More: pass after=${JSON.stringify(listing.next)} for the next page.`] : [];

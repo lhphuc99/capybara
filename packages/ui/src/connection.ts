@@ -4,6 +4,7 @@ import {
   VIEWER_PATH,
   type AppCommands,
   type NetworkCommands,
+  type StorageAdapterInfo,
   type ChromeAction,
   type CommandResult,
   type NetworkDiagnosis,
@@ -130,6 +131,16 @@ export function storageCommand<M extends keyof StorageCommands>(
   params: StorageCommands[M]['params'],
 ): Promise<StorageCommands[M]['result']> {
   return command(sessionId, 'storage', method, params);
+}
+
+/** A command for one store, to the plugin that answers it: `storage`, or `browser` for what Capybara's Chrome reads beside the SDK. */
+export function adapterCommand<M extends keyof StorageCommands>(
+  sessionId: string,
+  adapter: Pick<StorageAdapterInfo, 'plugin'> | undefined,
+  method: M,
+  params: StorageCommands[M]['params'],
+): Promise<StorageCommands[M]['result']> {
+  return command(sessionId, adapter?.plugin ?? 'storage', method, params);
 }
 
 export function stateCommand<M extends keyof StateCommands>(
