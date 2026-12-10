@@ -93,8 +93,17 @@ describe('Chrome bridge', () => {
     const { sessionId } = fake.attachPage('about:blank');
     await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
     const methods = fake.calls.filter((call) => call.sessionId === sessionId).map((call) => call.method);
-    expect(methods.slice(0, 6).sort()).toEqual(
-      ['Network.enable', 'Page.addScriptToEvaluateOnNewDocument', 'Page.enable', 'Runtime.addBinding', 'Runtime.enable', 'Target.setAutoAttach'].sort(),
+    expect(methods.slice(0, 8).sort()).toEqual(
+      [
+        'Audits.enable',
+        'Log.enable',
+        'Network.enable',
+        'Page.addScriptToEvaluateOnNewDocument',
+        'Page.enable',
+        'Runtime.addBinding',
+        'Runtime.enable',
+        'Target.setAutoAttach',
+      ].sort(),
     );
     expect(methods.at(-1)).toBe('Runtime.runIfWaitingForDebugger');
     expect(enabledAt).toBeGreaterThan(0);
@@ -118,6 +127,17 @@ describe('Chrome bridge', () => {
     // The page is asked for only after the batch: navigating sooner lost a new window's first requests (spike 15).
     expect(sent.indexOf('Page.navigate')).toBeGreaterThan(sent.indexOf('Page.addScriptToEvaluateOnNewDocument'));
     expect(fake.callsOf('Target.activateTarget').map((call) => call.params.targetId)).toEqual(['T1', 'T2']);
+  });
+
+  it('gives two pages asked for at once a tab each', async () => {
+    const { fake, bridge } = await setup();
+    const blank = fake.attachPage('about:blank', { waiting: false });
+    await until(() => fake.callsOf('Page.addScriptToEvaluateOnNewDocument', blank.sessionId).length > 0);
+    await Promise.all([bridge.act({ kind: 'open', url: 'http://localhost:5173/' }), bridge.act({ kind: 'open', url: 'http://localhost:3000/' })]);
+    expect(fake.callsOf('Target.createTarget')).toHaveLength(1);
+    const navigated = fake.callsOf('Page.navigate').map((call) => [call.sessionId, call.params.url]);
+    expect(new Set(navigated.map(([sessionId]) => sessionId)).size).toBe(2);
+    expect(navigated.map(([, url]) => url).sort()).toEqual(['http://localhost:3000/', 'http://localhost:5173/']);
   });
 
   it('refuses addresses that are not http or https', async () => {
@@ -242,6 +262,42 @@ describe('Chrome bridge', () => {
     await until(() => fake.callsOf('Page.reload', sessionId).length > 0);
   });
 
+  it('reads a script’s body when a viewer asks, and logs what the browser reported with the request it is about', async () => {
+    const { fake, port, sessions, kinds } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    fake.handlers['Network.getResponseBody'] = async () => ({ body: 'export const a = 1;', base64Encoded: false });
+    fake.emit('Network.requestWillBeSent', { requestId: '9.1', type: 'Script', timestamp: 3, request: { url: 'http://localhost:5173/src/a.ts', method: 'GET', headers: {} } }, sessionId);
+    fake.emit('Network.responseReceived', { requestId: '9.1', type: 'Script', timestamp: 3.1, response: { status: 404, statusText: 'Not Found', headers: { 'content-type': 'text/javascript' } } }, sessionId);
+    fake.emit('Network.loadingFinished', { requestId: '9.1', timestamp: 3.2, encodedDataLength: 40 }, sessionId);
+    fake.emit(
+      'Log.entryAdded',
+      { entry: { source: 'network', level: 'error', text: 'Failed to load resource: the server responded with a status of 404 (Not Found)', timestamp: Date.now(), url: 'http://localhost:5173/src/a.ts', networkRequestId: '9.1' } },
+      sessionId,
+    );
+    await until(() => kinds().includes('network.response') && kinds().includes('log'));
+    // The script's body was left in the browser.
+    expect(fake.callsOf('Network.getResponseBody')).toHaveLength(0);
+    const log = sessions()[0]!.events.find((event) => event.kind === 'log')!.payload;
+    expect(log).toMatchObject({ level: 'error', source: 'browser', request: '9.1', args: ['Failed to load resource: the server responded with a status of 404 (Not Found)', 'http://localhost:5173/src/a.ts'] });
+
+    const ui = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
+    cleanup.push(() => ui.close());
+    await new Promise((resolve) => ui.once('open', resolve));
+    const answers = new Map<string, any>();
+    ui.on('message', (data) => {
+      const message = JSON.parse(String(data));
+      if (message.t === 'result') answers.set(message.id, message);
+    });
+    const ask = (id: string, requestId: string) =>
+      ui.send(JSON.stringify({ t: 'command', id, sessionId: sessions()[0]!.info.id, plugin: 'network', method: 'body', params: { id: requestId } }));
+    ask('b1', '9.1');
+    ask('b2', 'nope');
+    await until(() => answers.size === 2);
+    expect(answers.get('b1')).toMatchObject({ ok: true, result: { kind: 'text', text: 'export const a = 1;' } });
+    expect(answers.get('b2')).toMatchObject({ ok: false });
+    expect(fake.callsOf('Network.getResponseBody', sessionId)[0]!.params).toEqual({ requestId: '9.1' });
+  });
+
   it('sets up frames and workers under a tab, reads their logs as part of its page, measures only the page, and leaves service workers out', async () => {
     const { fake, sessions, kinds } = await setup();
     const { sessionId } = await loadedTab(fake, sessions);
@@ -254,9 +310,16 @@ describe('Chrome bridge', () => {
       'Network.enable',
       'Page.enable',
       'Runtime.enable',
+      'Log.enable',
+      'Audits.enable',
       'Runtime.runIfWaitingForDebugger',
     ]);
-    expect(fake.calls.filter((call) => call.sessionId === worker).map((call) => call.method)).toEqual(['Network.enable', 'Runtime.enable', 'Runtime.runIfWaitingForDebugger']);
+    expect(fake.calls.filter((call) => call.sessionId === worker).map((call) => call.method)).toEqual([
+      'Network.enable',
+      'Runtime.enable',
+      'Log.enable',
+      'Runtime.runIfWaitingForDebugger',
+    ]);
     expect(fake.calls.filter((call) => call.sessionId === serviceWorker).map((call) => call.method)).toEqual(['Runtime.runIfWaitingForDebugger']);
     const log = (text: string, from: string) =>
       fake.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: text }], executionContextId: 7, timestamp: Date.now() }, from);

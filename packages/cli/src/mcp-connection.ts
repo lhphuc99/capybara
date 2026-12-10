@@ -3,6 +3,7 @@ import {
   VIEWER_PATH,
   perfAppKey,
   type AppCommands,
+  type NetworkCommands,
   type CapybaraEvent,
   type ClearScope,
   type CommandResult,
@@ -88,6 +89,10 @@ export class ViewerConnection {
 
   app<M extends keyof AppCommands>(sessionId: string, method: M, params: AppCommands[M]['params']): Promise<AppCommands[M]['result']> {
     return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'app', method, params }), COMMAND_WAIT_MS);
+  }
+
+  network<M extends keyof NetworkCommands>(sessionId: string, method: M, params: NetworkCommands[M]['params']): Promise<NetworkCommands[M]['result']> {
+    return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'network', method, params }), COMMAND_WAIT_MS);
   }
 
   /**

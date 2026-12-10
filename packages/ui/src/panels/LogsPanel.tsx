@@ -1,6 +1,6 @@
 import { callSiteOf, isFlutterSession, isPubPackage, siteLabel, siteLines, siteSearchText, type LogLevel, type SiteFrame, type SiteInfo } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { CopyButton } from '../components/CopyButton';
 import { DartPackagesContext } from '../components/DartStack';
 import { EmptyMessage } from '../components/EmptyMessage';
@@ -13,7 +13,7 @@ import { useFollow } from '../follow';
 import { useListKeys } from '../listKeys';
 import { formatLogMessage, formatTime, isExpandable, LOG_SOURCE_LABELS, logEntryText, makeMatcher } from '../format';
 import { open } from '../source/Source';
-import { canOpenFiles, clearSession, useStore, type LogEntry, type SessionState } from '../store';
+import { canOpenFiles, clearSession, revealRequest, useStore, type LogEntry, type SessionState } from '../store';
 
 const LEVELS: Array<{ level: LogLevel; label: string }> = [
   { level: 'error', label: 'Errors' },
@@ -305,13 +305,31 @@ const LogRow = memo(function LogRow({
   const openable = canExpand(entry, site);
   const source = LOG_SOURCE_LABELS[entry.source];
   const label = siteLabel(site, entry.siteSkipped);
+  const sessionId = useContext(SessionIdContext);
+  const request = entry.request;
   const line = (
     <>
       <span className="log-time">{formatTime(entry.ts)}</span>
       {openable ? <span className={`caret${expanded ? ' open' : ''}`} /> : <span className="caret-space" />}
       <span className="log-message">{formatLogMessage(entry.args)}</span>
       {source && <span className="log-source">{source}</span>}
-      {label && <SiteLabelView label={label} tabbable={tabbable} onOpen={onOpenSite} />}
+      {/* What the browser reported about a request: the request says more than where the page called it. */}
+      {request && sessionId ? (
+        <button
+          type="button"
+          className="log-site log-request"
+          tabIndex={tabbable ? 0 : -1}
+          title="Show this request in the Network tab"
+          onClick={(event) => {
+            event.stopPropagation();
+            revealRequest(sessionId, request);
+          }}
+        >
+          Show request
+        </button>
+      ) : (
+        label && <SiteLabelView label={label} tabbable={tabbable} onOpen={onOpenSite} />
+      )}
       <CopyButton label="Copy this log entry" text={() => logEntryText(entry, label?.where)} />
     </>
   );

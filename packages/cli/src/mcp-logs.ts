@@ -19,6 +19,7 @@ const SOURCE_LABELS: Record<LogSource, string | null> = {
   api: 'api',
   uncaught: 'uncaught',
   unhandledrejection: 'unhandled rejection',
+  browser: 'browser',
 };
 
 export interface LogQuery {
@@ -52,7 +53,8 @@ export function logText(entry: LogEntry, redact: Redactor, full: boolean, site?:
   const source = SOURCE_LABELS[entry.source];
   // Entries in console.group() calls are indented under the group's line, as browsers show them.
   const lead = `${'  '.repeat(entry.depth ?? 0)}${entry.method === 'group' || entry.method === 'groupCollapsed' ? '▸ ' : ''}`;
-  const head = `#${entry.seq} ${clock(entry.ts)} ${entry.level.toUpperCase().padEnd(5)} ${lead}${source ? `(${source}) ` : ''}${formatLogMessage(args)}${siteSuffix(site, entry.siteSkipped, redact)}`;
+  const request = entry.request ? ` [request ${entry.request}]` : '';
+  const head = `#${entry.seq} ${clock(entry.ts)} ${entry.level.toUpperCase().padEnd(5)} ${lead}${source ? `(${source}) ` : ''}${formatLogMessage(args)}${request}${siteSuffix(site, entry.siteSkipped, redact)}`;
   const details = full
     ? [...args.filter((arg) => isExpandable(arg) || (isSpecial(arg) && arg.$t === 'string')).map((arg) => valueText(arg)), calledFromLines(site, redact).join('\n')]
     : args.flatMap((arg) => (isSpecial(arg) && arg.$t === 'error' && arg.stack ? [stackTop(arg.stack, arg.message, arg.name)] : []));

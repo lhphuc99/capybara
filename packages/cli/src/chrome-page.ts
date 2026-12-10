@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { CLIENT_GLOBAL } from '@capybara-devtools/core';
-import { CHROME_SDK, MAX_BODY_SIZE, type NetworkInitiator, type SessionInfo } from '@capybara-devtools/protocol';
+import { CHROME_SDK, MAX_BODY_SIZE, type SessionInfo } from '@capybara-devtools/protocol';
 import type { RemoteObject } from './cdp.js';
 import { parsePerfReport, PERF_BINDING } from './chrome-collector.js';
+import { ChromeConsole } from './chrome-console.js';
+import { ChromeNetwork } from './chrome-network.js';
 import { debug } from './debug.js';
 import type { CdpCall, CdpEvent, EvaluateResult } from './metro-debugger.js';
-import { relayEvent, releaseEvent, type Request, type SiteTable } from './metro-events.js';
+import { relayEvent, releaseEvent, siteOf, type Request, type SiteTable } from './metro-events.js';
 import { MAX_HELD_EVENTS, openSession, type Session } from './metro-relay.js';
 import type { JoinOptions, SessionSink } from './server.js';
 
@@ -31,26 +33,8 @@ export interface PageHost {
   collector(): string;
 }
 
-/** Resource types whose body is not read: what a page loads to show itself, as opposed to what its code asks for. */
-const NO_BODY = new Set(['Document', 'Stylesheet', 'Script', 'Image', 'Media', 'Font', 'TextTrack', 'Manifest', 'SignedExchange', 'Ping', 'CSPViolationReport', 'Prefetch']);
-
-/** As the SDK names them; Chrome says what each request is, which React Native does not. */
-function initiatorOfType(type: string | undefined): NetworkInitiator {
-  switch (type) {
-    case 'XHR':
-      return 'xhr';
-    case 'Fetch':
-      return 'fetch';
-    case 'Image':
-      return 'image';
-    case 'EventSource':
-      return 'eventsource';
-    case 'Ping':
-      return 'beacon';
-    default:
-      return 'other';
-  }
-}
+/** Requests are Chrome's own relay's; the Metro one only reads logs here. */
+const NO_REQUESTS = new Map<string, Request>();
 
 /** A page load is decided once its DOM is in: an SDK starts before that, in the page's first scripts. */
 const DECIDE_AFTER_MS = 5_000;
@@ -88,7 +72,8 @@ interface Doc {
   timer?: ReturnType<typeof setTimeout>;
   session?: Session;
   sink?: SessionSink;
-  requests: Map<string, Request>;
+  network?: ChromeNetwork;
+  console?: ChromeConsole;
   groups: { depth: number };
   sites: SiteTable;
 }
@@ -151,6 +136,8 @@ export class PageWatcher {
       call('Network.enable', { maxPostDataSize: MAX_BODY_SIZE }, on),
       call('Page.enable', {}, on),
       call('Runtime.enable', {}, on),
+      call('Log.enable', {}, on),
+      call('Audits.enable', {}, on),
       call('Runtime.addBinding', { name: PERF_BINDING }, on),
       call('Page.addScriptToEvaluateOnNewDocument', { source: this.host.collector() }, on),
     ].map((reply) => reply.catch((error: unknown) => debug(`Setting up a tab of ${this.host.browserName()} failed`, error)));
@@ -174,9 +161,14 @@ export class PageWatcher {
       case 'Target.attachedToTarget':
         this.attachChild(event.params as AttachedToTarget);
         return;
-      case 'Target.detachedFromTarget':
-        this.children.delete((event.params as { sessionId: string }).sessionId);
+      case 'Target.detachedFromTarget': {
+        const { sessionId } = event.params as { sessionId: string };
+        if (!this.children.delete(sessionId)) return;
+        // After the events it sent before it went.
+        const network = this.doc?.network;
+        if (network) this.queue = this.queue.then(() => network.sessionClosed(sessionId));
         return;
+      }
       case 'Runtime.executionContextCreated': {
         const context = (event.params as { context: { id: number; auxData?: { isDefault?: boolean; frameId?: string } } }).context;
         if (fromPage && context.auxData?.isDefault && context.auxData.frameId === this.targetId) this.contextId = context.id;
@@ -203,6 +195,8 @@ export class PageWatcher {
       event.method === 'Runtime.consoleAPICalled' ||
       event.method === 'Runtime.exceptionThrown' ||
       event.method === 'Runtime.bindingCalled' ||
+      event.method === 'Log.entryAdded' ||
+      event.method === 'Audits.issueAdded' ||
       event.method.startsWith('Network.');
     if (!relevant) return;
     if (event.method === 'Network.requestWillBeSent') {
@@ -233,9 +227,11 @@ export class PageWatcher {
         call('Network.enable', { maxPostDataSize: MAX_BODY_SIZE }, on),
         call('Page.enable', {}, on),
         call('Runtime.enable', {}, on),
+        call('Log.enable', {}, on),
+        call('Audits.enable', {}, on),
       );
     } else if (targetInfo.type === 'worker' || targetInfo.type === 'shared_worker') {
-      steps.push(call('Network.enable', { maxPostDataSize: MAX_BODY_SIZE }, on), call('Runtime.enable', {}, on));
+      steps.push(call('Network.enable', { maxPostDataSize: MAX_BODY_SIZE }, on), call('Runtime.enable', {}, on), call('Log.enable', {}, on));
     }
     // Last in the batch and not awaited: a stopped service worker answers nothing until it runs on (spike 07).
     if (waitingForDebugger) steps.push(call('Runtime.runIfWaitingForDebugger', {}, on));
@@ -251,7 +247,6 @@ export class PageWatcher {
       late,
       state: 'deciding',
       held: [],
-      requests: new Map(),
       groups: { depth: 0 },
       sites: { ids: new Map(), next: 0 },
     };
@@ -328,8 +323,23 @@ export class PageWatcher {
       () => {
         if (this.doc === doc) this.finish();
       },
-      (command) => this.command(command.plugin, command.method),
+      (command) => this.command(doc, command.plugin, command.method, command.params),
     );
+    const session = doc.session;
+    const site = (frames: Parameters<typeof siteOf>[0]) => siteOf(frames, { sites: doc.sites, session });
+    doc.network = new ChromeNetwork({
+      emit: (kind, payload, ts) => session.emit(kind, payload, ts),
+      call: (method, params, sessionId) => this.host.call(method, params, { sessionId }),
+      ignore: (url) => this.host.ignore(url),
+      site,
+      label: () => doc.url,
+    });
+    const network = doc.network;
+    doc.console = new ChromeConsole({
+      emit: (kind, payload, ts) => session.emit(kind, payload, ts),
+      site,
+      requestFor: (url) => network.requestFor(url),
+    });
     if (probe) {
       doc.session.emit('perf.env', {
         source: 'chrome',
@@ -349,7 +359,12 @@ export class PageWatcher {
     this.host.changed();
   }
 
-  private command(plugin: string, method: string): Promise<unknown> {
+  private command(doc: Doc, plugin: string, method: string, params: unknown): Promise<unknown> {
+    if (plugin === 'network' && method === 'body') {
+      const id = (params as { id?: unknown } | undefined)?.id;
+      if (typeof id !== 'string' || !doc.network) return Promise.reject(new Error('No such request'));
+      return doc.network.body(id).then((body) => body ?? Promise.reject(new Error('The browser no longer has this body')));
+    }
     if (plugin === 'app' && method === 'reload') {
       // Answered first: the reload ends this session.
       setTimeout(() => void this.host.call('Page.reload', {}, { sessionId: this.sessionId }).catch(() => {}), 50);
@@ -379,22 +394,23 @@ export class PageWatcher {
       if (report) session.emit(report.kind, report.payload as never);
       return;
     }
-    if (event.method === 'Network.requestWillBeSent') {
-      const params = event.params as { type?: string; initiator?: { type?: string } };
-      // A preflight is part of the request it is for.
-      if (params.type === 'Preflight' || params.initiator?.type === 'preflight') return;
+    if (event.method.startsWith('Network.')) {
+      await doc.network?.onEvent(event.method, event.params, sessionId);
+      return;
+    }
+    if (event.method === 'Log.entryAdded' || event.method === 'Audits.issueAdded') {
+      doc.console?.onEvent(event.method, event.params);
+      return;
     }
     await relayEvent(event, {
       session,
       call: (method, params, options) => this.host.call(method, params, { ...options, sessionId }),
       release,
       contextId: sessionId === this.sessionId ? this.contextId : 0,
-      requests: doc.requests,
+      requests: NO_REQUESTS,
       groups: doc.groups,
       sites: doc.sites,
       ignore: (url) => this.host.ignore(url),
-      initiatorOf: initiatorOfType,
-      skipBody: (type) => type !== undefined && NO_BODY.has(type),
       label: () => doc.url,
     });
   }
@@ -406,8 +422,7 @@ export class PageWatcher {
     clearTimeout(doc.timer);
     for (const event of doc.held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
     doc.held = [];
-    for (const request of doc.requests.values()) clearTimeout(request.streaming);
-    doc.requests.clear();
+    doc.network?.dispose();
     const wasRead = doc.state === 'reading' || doc.state === 'sdk';
     doc.session?.close();
     doc.sink?.close();

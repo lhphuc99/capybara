@@ -3,6 +3,7 @@ import {
   DEFAULT_PORT,
   VIEWER_PATH,
   type AppCommands,
+  type NetworkCommands,
   type ChromeAction,
   type CommandResult,
   type NetworkDiagnosis,
@@ -153,6 +154,14 @@ export function appCommand<M extends keyof AppCommands>(
   params: AppCommands[M]['params'],
 ): Promise<AppCommands[M]['result']> {
   return command(sessionId, 'app', method, params);
+}
+
+export function networkCommand<M extends keyof NetworkCommands>(
+  sessionId: string,
+  method: M,
+  params: NetworkCommands[M]['params'],
+): Promise<NetworkCommands[M]['result']> {
+  return command(sessionId, 'network', method, params);
 }
 
 /** Maps places in scripts the page loaded to source files, through the dev server's source maps; null where it can't. */

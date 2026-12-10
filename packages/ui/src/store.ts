@@ -38,6 +38,8 @@ export interface State {
   selectedId?: string;
   /** What each app measured when its performance baseline was taken, by `perfAppKey`. */
   baselines: Record<string, PerfBaseline>;
+  /** A request to show in the Network tab, asked for from another tab. */
+  reveal?: { sessionId: string; requestId: string };
 }
 
 let state: State = { status: 'connecting', sessions: {}, baselines: {} };
@@ -182,6 +184,16 @@ export function selectSession(id: string): void {
   if (!session) return;
   setState({ ...state, selectedId: id });
   if (!session.loaded) requestHistory(id);
+}
+
+/** Opens the Network tab on this request of the session, as a log the browser wrote about it asks. */
+export function revealRequest(sessionId: string, requestId: string): void {
+  setState({ ...state, reveal: { sessionId, requestId } });
+}
+
+/** The Network tab took the request it was asked to show. */
+export function revealed(): void {
+  if (state.reveal) setState({ ...state, reveal: undefined });
 }
 
 /** Sessions whose history came in part and has more to come. */

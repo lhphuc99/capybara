@@ -304,6 +304,8 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     const browser = await ensureOwn();
     // The tab a new window starts with, when nothing was opened in it yet; one just given a page is not blank any more.
     const blank = [...browser.pages.values()].find((page) => !page.explicit && !page.url && browser.targets.get(page.targetId)?.url === 'about:blank');
+    // Taken at once: another page asked for meanwhile, as by a second `capybara --chrome`, gets a tab of its own.
+    if (blank) blank.explicit = true;
     const targetId = blank?.targetId ?? (await browser.call<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId;
     const page = await browser.page(targetId);
     page.explicit = true;

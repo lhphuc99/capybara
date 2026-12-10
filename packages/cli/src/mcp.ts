@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import {
   callSiteOf,
   DEFAULT_PORT,
+  devModules,
   FLUTTER_VM_SDK,
   isFlutterSession,
   isGraphqlSocket,
@@ -234,9 +235,11 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         level: z.array(z.enum(['error', 'warn', 'info', 'log', 'debug'])).optional().describe('Only these levels.'),
         search,
         source: z
-          .enum(['console', 'uncaught', 'unhandledrejection', 'api'])
+          .enum(['console', 'uncaught', 'unhandledrejection', 'api', 'browser'])
           .optional()
-          .describe('uncaught: thrown errors nothing caught. unhandledrejection: rejected promises nothing handled.'),
+          .describe(
+            'uncaught: thrown errors nothing caught. unhandledrejection: rejected promises nothing handled. browser: what the browser itself reported of a page read through Chrome, as a request CORS blocked or a cookie it refused, with the request it is about.',
+          ),
         seq: z.number().int().optional().describe('Read this entry in full.'),
         after,
         before,
@@ -280,9 +283,13 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           .describe('A status (404), a class (4xx, 5xx), "failed" for requests that got no response, or "pending".'),
         errors: z.boolean().optional().describe('Only failed requests, responses with status 400 or above, and GraphQL or JSON-RPC answers that hold errors.'),
         type: z
-          .enum(['fetch', 'xhr', 'websocket', 'eventsource', 'beacon', 'image', 'other', 'stream'])
+          .enum(['fetch', 'xhr', 'websocket', 'eventsource', 'beacon', 'image', 'other', 'stream', 'document', 'stylesheet', 'script', 'font', 'media', 'manifest'])
           .optional()
-          .describe('Only this kind of request; stream: responses whose body streamed, and EventSources.'),
+          .describe('Only this kind of request; stream: responses whose body streamed, and EventSources. document, stylesheet, script, font, media and manifest: pages read through Chrome.'),
+        devModules: z
+          .boolean()
+          .optional()
+          .describe('Include the modules a dev server (Vite, Next.js) serves one by one, the page’s own scripts and style sheets, which are left out by default.'),
         minDuration: z.number().optional().describe('Only requests that took at least this many milliseconds.'),
         after,
         before,
@@ -293,7 +300,9 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     (args) =>
       run(async () => {
         const { meta, requests } = await open(args.session);
-        const matched = filterRequests(requests, args, redact);
+        const modules = args.devModules || args.type === 'script' || args.type === 'stylesheet' ? new Set<string>() : devModules(requests, meta.info.url);
+        const all = filterRequests(requests, args, redact);
+        const matched = modules.size > 0 ? all.filter((entry) => !modules.has(entry.id)) : all;
         const { shown, omitted } = newest(matched, args.limit ?? 50);
         const lines = [`${sessionHeader(meta)}: ${matched.length} of ${requests.length} requests match.`];
         if (meta.info.attachedLate) {
@@ -303,6 +312,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
             } records them from the start.`,
           );
         }
+        if (all.length > matched.length) lines.push(`Left out: ${all.length - matched.length} modules the dev server served; pass devModules: true to list them.`);
         if (omitted > 0) lines.push(`Showing the newest ${shown.length}; pass before: ${shown[0]!.seq} for older ones.`);
         if (shown.length > 0) lines.push('id  time  method  status  duration  type  url', ...shown.map((entry) => requestLine(entry, redact)));
         // React Native's <Image> loads in native code, which reports to no inspector: say what is listed of it.
@@ -337,7 +347,12 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     (args) =>
       run(async () => {
         const { meta, requests, sites } = await open(args.session);
-        const entry = findRequest(requests, args.id);
+        let entry = findRequest(requests, args.id);
+        // A page's own document, script or style sheet: read now, while the browser keeps it.
+        if (entry.responseBody?.lazy && args.body !== 'none' && meta.connected) {
+          const body = await connection.network(meta.info.id, 'body', { id: entry.id }).catch(() => undefined);
+          if (body) entry = { ...entry, responseBody: body };
+        }
         return `${sessionHeader(meta)}\n${requestDetail(entry, redact, args.body ?? 'preview', callSiteOf({ sites }, entry))}`;
       }),
   );

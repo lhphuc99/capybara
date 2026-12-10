@@ -137,7 +137,8 @@ export type SpecialValue =
 // ---------------------------------------------------------------------------
 
 export type LogLevel = 'debug' | 'log' | 'info' | 'warn' | 'error';
-export type LogSource = 'console' | 'uncaught' | 'unhandledrejection' | 'api';
+/** `browser`: what the browser itself reported, e.g. a request CORS blocked, from pages read through Chrome. */
+export type LogSource = 'console' | 'uncaught' | 'unhandledrejection' | 'api' | 'browser';
 
 export interface LogPayload {
   level: LogLevel;
@@ -154,6 +155,10 @@ export interface LogPayload {
   site?: number;
   /** Not looked for: the app logged faster than call sites are taken, as a busy loop does. */
   siteSkipped?: true;
+  /** For `browser` entries: the request it is about, by its `network.request` id. */
+  request?: string;
+  /** For `browser` entries: the browser's code of the issue, e.g. `CorsIssue`. */
+  issue?: string;
 }
 
 /** Through Metro, `other` is a request reported without the JS stack that tells fetch from XHR, as Expo Go reports them. */
@@ -169,7 +174,24 @@ export interface BodyPreview {
   truncated?: boolean;
   contentType?: string;
   summary?: string;
+  /** Not read yet, as a page's own script or style sheet: the `network` plugin's `body` command reads it while the browser keeps it. */
+  lazy?: true;
 }
+
+/** What the browser loads a request as, when it tells: pages read through Chrome. */
+export type NetworkResource =
+  | 'document'
+  | 'stylesheet'
+  | 'script'
+  | 'image'
+  | 'font'
+  | 'media'
+  | 'fetch'
+  | 'xhr'
+  | 'eventsource'
+  | 'websocket'
+  | 'manifest'
+  | 'other';
 
 export interface NetworkRequestPayload {
   id: string;
@@ -191,6 +213,85 @@ export interface NetworkRequestPayload {
   observed?: 'events';
   /** Where in the app's code the request was made: a `code.site` of the session. */
   site?: number;
+  /** What the browser loads it as; from pages read through Chrome. */
+  resource?: NetworkResource;
+  /** The browser's priority for it, as Chrome names it, e.g. `High`. */
+  priority?: string;
+}
+
+/** One redirect a request went through before its last answer. */
+export interface NetworkHop {
+  url: string;
+  method: string;
+  status: number;
+  statusText?: string;
+  /** Where it sent the request next. */
+  location?: string;
+  requestHeaders: Record<string, string>;
+  responseHeaders: Record<string, string>;
+  /** Milliseconds from this hop's start to the next one's. */
+  duration: number;
+  cookies?: NetworkCookie[];
+  setCookies?: NetworkSetCookie[];
+}
+
+/** A redirect the browser followed, in order; the last answer is the request's `network.response`. */
+export interface NetworkRedirectPayload {
+  id: string;
+  hop: NetworkHop;
+}
+
+/**
+ * The preflight the browser sent before a request to another origin. A preflight the browser answered from its own
+ * cache leaves no trace, so a request may have had one without this.
+ */
+export interface NetworkPreflightPayload {
+  /** The request it was for. */
+  id: string;
+  status?: number;
+  statusText?: string;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  duration: number;
+  /** It got no answer, e.g. `net::ERR_CONNECTION_REFUSED`. */
+  error?: string;
+}
+
+/** A cookie the browser sent with a request, or held back. */
+export interface NetworkCookie {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: string;
+  /** Why it was not sent, as the browser names its reasons, e.g. `SameSiteStrict`; missing when it was sent. */
+  blocked?: string[];
+}
+
+/** A `Set-Cookie` of a response, stored or refused. */
+export interface NetworkSetCookie {
+  line: string;
+  name?: string;
+  /** Why the browser refused it, e.g. `InvalidDomain`; missing when it was stored. */
+  blocked?: string[];
+}
+
+/**
+ * What the browser itself knows of a request and the page cannot: the headers that went over the wire and came back,
+ * the cookies it sent or held back, the `Set-Cookie` it stored or refused. From pages read through Chrome; it comes
+ * on its own, before or after the response. `hop` is the redirect it belongs to; without it, the last request.
+ */
+export interface NetworkExtraPayload {
+  id: string;
+  hop?: number;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  /** The status the server sent: of an answer CORS kept from the page, or a 304 the browser answered from its cache. */
+  status?: number;
+  cookies?: NetworkCookie[];
+  setCookies?: NetworkSetCookie[];
 }
 
 /**
@@ -256,6 +357,12 @@ export interface NetworkErrorPayload {
   status?: number;
   /** That answer's headers, when the app was given them. */
   headers?: Record<string, string>;
+  /** Why CORS refused the answer, as Chrome names it, e.g. `MissingAllowOriginHeader`; from pages read through Chrome. */
+  corsError?: string;
+  /** What stopped it before it left, as Chrome names it, e.g. `csp`, `mixed-content`, `inspector`. */
+  blockedReason?: string;
+  /** Chrome's error, e.g. `net::ERR_CONNECTION_REFUSED`. */
+  netError?: string;
 }
 
 /**
@@ -925,6 +1032,10 @@ export interface EventPayloads {
   'network.chunk': NetworkChunkPayload;
   /** Often after the request's last `network.response`: the browser reports timing once the body is in. */
   'network.timing': NetworkTimingPayload;
+  /** From pages read through Chrome, as are the two that follow. */
+  'network.redirect': NetworkRedirectPayload;
+  'network.preflight': NetworkPreflightPayload;
+  'network.extra': NetworkExtraPayload;
   'ws.connect': WebSocketConnectPayload;
   'ws.open': WebSocketOpenPayload;
   'ws.message': WebSocketMessagePayload;
@@ -1100,6 +1211,12 @@ export interface PerformanceCommands {
 export interface AppCommands {
   /** Reload the page or the app's JavaScript, as its reload does, just after answering. It comes back as a new session. */
   reload: { params: undefined; result: { reloading: true } };
+}
+
+/** `plugin: 'network'` commands, keyed by method: pages read through Chrome. */
+export interface NetworkCommands {
+  /** The body of a response left unread (`BodyPreview.lazy`), while the browser still keeps it. */
+  body: { params: { id: string }; result: BodyPreview };
 }
 
 /** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */
@@ -1333,9 +1450,11 @@ export type ServerToViewer =
   | { t: 'cleared'; sessionId: string; scope?: ClearScope }
   | CommandResult;
 
+export * from './browser-issues.js';
 export * from './dart-stack.js';
 export * from './js-stack.js';
 export * from './limits.js';
+export * from './network-groups.js';
 export * from './operation.js';
 export * from './perf-insights.js';
 export * from './perf-model.js';

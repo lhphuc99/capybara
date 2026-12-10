@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { CopyButton } from '../../components/CopyButton';
-import { formatDuration, formatTime, responseErrors, toCurl } from '../../format';
+import { formatDuration, formatTime, requestType, responseErrors, toCurl } from '../../format';
 import type { BodyPreview } from '@capybara-devtools/protocol';
 import { useStore, type NetworkEntry, type SessionState } from '../../store';
+import { LazyBody, PreflightSection, RedirectsSection } from './BrowserSections';
+import { CookiesTab } from './CookiesTab';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
 import { InitiatorTab } from './InitiatorTab';
@@ -10,11 +12,12 @@ import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
 import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
 
-type DetailTab = 'events' | 'headers' | 'request' | 'response' | 'timing' | 'initiator';
+type DetailTab = 'events' | 'headers' | 'cookies' | 'request' | 'response' | 'timing' | 'initiator';
 
 const TAB_LABELS: Record<DetailTab, string> = {
   events: 'Events',
   headers: 'Headers',
+  cookies: 'Cookies',
   request: 'Request',
   response: 'Response',
   timing: 'Timing',
@@ -26,11 +29,13 @@ const TAB_LABELS: Record<DetailTab, string> = {
  * React Native's native code loaded has no initiator in the app's code.
  */
 function tabsOf(entry: NetworkEntry): DetailTab[] {
-  if (entry.initiator === 'eventsource') return ['events', 'headers', 'initiator'];
+  // Only the browser tells which cookies went with a request: pages read through Chrome.
+  const headers: DetailTab[] = entry.cookies?.length || entry.setCookies?.length ? ['headers', 'cookies'] : ['headers'];
+  if (entry.initiator === 'eventsource') return ['events', ...headers, 'initiator'];
   if (entry.observed === 'events') return ['headers', 'response'];
-  if (entry.oneWay) return ['headers', 'request', 'initiator'];
+  if (entry.oneWay) return [...headers, 'request', 'initiator'];
   const streamed = entry.stream !== undefined || entry.responseBody?.kind === 'stream';
-  return streamed ? ['events', 'headers', 'request', 'response', 'timing', 'initiator'] : ['headers', 'request', 'response', 'timing', 'initiator'];
+  return streamed ? ['events', ...headers, 'request', 'response', 'timing', 'initiator'] : [...headers, 'request', 'response', 'timing', 'initiator'];
 }
 
 export function RequestDetail({
@@ -78,6 +83,7 @@ export function RequestDetail({
         (entry.stream ? <StreamEvents entry={entry as StreamEntry} /> : <NoStreamEvents session={session} serverVersion={serverVersion} />)}
       <div className="detail-body" hidden={tab === 'events'}>
         {tab === 'headers' && <HeadersTab entry={entry} />}
+        {tab === 'cookies' && <CookiesTab entry={entry} />}
         {tab === 'request' &&
           (entry.operation?.kind === 'graphql' ? (
             <GraphqlRequest entry={entry} operation={entry.operation} />
@@ -89,6 +95,8 @@ export function RequestDetail({
             <FailureView entry={entry} session={session} />
           ) : entry.state === 'pending' && !entry.streaming ? (
             <p className="note">Waiting for the response…</p>
+          ) : entry.responseBody?.lazy ? (
+            <LazyBody entry={entry} session={session} />
           ) : (
             <>
               {entry.streaming && <p className="note">Still arriving; this is what has come so far.</p>}
@@ -129,19 +137,34 @@ function statusText(entry: NetworkEntry): string {
   return `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim();
 }
 
+/** What the server sent when the page saw otherwise: an answer CORS kept from it, or a 304 the browser answered from its cache. */
+function serverAnswer(entry: NetworkEntry): string | undefined {
+  const status = entry.wireStatus;
+  if (status === undefined) return undefined;
+  if (entry.state === 'failed') return `${status}, which the browser kept from the page`;
+  if (status === entry.status) return undefined;
+  return status === 304 ? '304 Not Modified: the browser used its cached copy' : String(status);
+}
+
 function HeadersTab({ entry }: { entry: NetworkEntry }) {
+  const answer = serverAnswer(entry);
   const general: Array<[string, string]> = [
     ['URL', entry.url],
     ['Method', entry.method],
     ['Status', statusText(entry)],
+    ...(answer ? [['Server answered', answer] as [string, string]] : []),
     ['Started', formatTime(entry.ts)],
     ['Duration', formatDuration(entry.duration)],
     // What the Initiator tab tells is where in the code; this is what kind of request it was.
-    ['Type', entry.initiator],
+    ['Type', requestType(entry)],
+    ...(entry.priority ? [['Priority', entry.priority] as [string, string]] : []),
   ];
   const params = queryRows(entry.url);
+  const responseHeaders = entry.wireResponseHeaders ?? entry.responseHeaders;
   return (
     <>
+      {entry.redirects && entry.redirects.length > 0 && <RedirectsSection entry={entry} />}
+      {entry.preflight && <PreflightSection entry={entry} />}
       <KeyValues title="General" rows={general} />
       {entry.observed === 'events' && (
         <p className="note">
@@ -150,8 +173,14 @@ function HeadersTab({ entry }: { entry: NetworkEntry }) {
         </p>
       )}
       {params.length > 0 && <KeyValues title="Query parameters" rows={params} />}
-      {entry.responseHeaders && <KeyValues title="Response headers" rows={Object.entries(entry.responseHeaders)} />}
-      <KeyValues title="Request headers" rows={Object.entries(entry.requestHeaders)} empty="No headers set by the app" />
+      {responseHeaders && (
+        <KeyValues title="Response headers" note={entry.wireResponseHeaders && 'as received by the browser'} rows={Object.entries(responseHeaders)} />
+      )}
+      {entry.wireRequestHeaders ? (
+        <KeyValues title="Request headers" note="as sent by the browser" rows={Object.entries(entry.wireRequestHeaders)} />
+      ) : (
+        <KeyValues title="Request headers" rows={Object.entries(entry.requestHeaders)} empty="No headers set by the app" />
+      )}
     </>
   );
 }
