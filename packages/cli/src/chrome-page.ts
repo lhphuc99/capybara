@@ -869,8 +869,10 @@ export class PageWatcher {
       await this.announce(doc);
     }
     const label = conditionsLabel(publicConditions(next, since));
-    if (label) this.host.log(`Capybara slows ${doc ? hostOf(doc.url) : 'a tab'} down in ${this.host.browserName()}: ${label}, until it is turned off.`);
-    else if (conditionsLabel(publicConditions(before, 0))) this.host.log(`${doc ? hostOf(doc.url) : 'A tab'} runs at full speed again in ${this.host.browserName()}.`);
+    const was = conditionsLabel(publicConditions(before, 0));
+    // Overlays change no label: the terminal has said it already.
+    if (label && label !== was) this.host.log(`Capybara slows ${doc ? hostOf(doc.url) : 'a tab'} down in ${this.host.browserName()}: ${label}, until it is turned off.`);
+    else if (!label && was) this.host.log(`${doc ? hostOf(doc.url) : 'A tab'} runs at full speed again in ${this.host.browserName()}.`);
     if (failed.length > 0) throw new Error(`${this.host.browserName()} did not take it all: ${failed[0]!.message}`);
     return publicConditions(next, since);
   }
