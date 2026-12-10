@@ -1,6 +1,6 @@
 {
   "name": "@capybara-devtools/web",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Browser SDK for Capybara: logs, network and storage for React, Vite and Next.js apps",
   "keywords": [
     "capybara",
@@ -47,8 +47,8 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@capybara-devtools/core": "0.10.0",
-    "@capybara-devtools/protocol": "0.10.0",
+    "@capybara-devtools/core": "0.11.0",
+    "@capybara-devtools/protocol": "0.11.0",
     "web-vitals": "6.2.3"
   },
   "publishConfig": {
