@@ -1,5 +1,32 @@
 # @capybara-devtools/web
 
+## 0.10.0
+
+### Minor Changes
+
+- 05eb86e: **Clear** in the Logs and Network tabs now clears only that tab: logs stay when you clear the requests, and the other way round, as the State and Performance tabs already did. To clear everything recorded for an app at once, use **Clear everything recorded for …** in the app menu. WebSocket connections still open stay through either, without their messages, so the next messages they get are still recorded; this now holds for every viewer and for `capybara mcp`, not only the UI that cleared.
+  
+  A web page, or a React Native app, that runs the SDK can be reloaded from Capybara: **Reload page** in the Performance tab, beside Set baseline, and the `reload_app` tool for AI assistants, which waits for the page to connect again and reads the new session from then on. With it, an assistant can take a baseline, change the code, reload and compare the Web Vitals without anyone pressing a key. `clear_session` takes `logs` and `network` as scopes, and refuses them, clearing nothing, on a Capybara too old to clear them on their own.
+- d056452: Stores that report through the Redux DevTools extension's `connect()` no longer all show under Zustand. The SDK tells which library connected from where the call came: zustand's `devtools()` stores stay under Zustand, Valtio's `devtools()` show under Valtio, jotai-devtools' `useAtomDevtools` and `useAtomsDevtools` under Jotai, and those of other libraries, or of the app itself, under Other stores. Store ids follow the group (`valtio:1`, `jotai:1`, `devtools:1`). On React Native, whose stack traces name only the bundle, zustand and jotai-devtools are told by the names of their functions, and a store whose library cannot be told stays under Zustand, as before.
+- 0b6e039: The Performance tab says why React rendered a component again. For up to 50 updates of each component in a commit, the web SDK compares it with its render before: the same props (a component above it rendered), props that changed and how (a new function, a new object, new child elements, a new value), its own state or a store it reads, or a context it reads. The Renders view shows the main reason beside each component, as `parent rendered` or `onSelect: new function`, and a component's detail shows how often each reason came up and which props changed. The advice for a component that renders many times in one interaction now follows from what happened: wrap it in memo when its props were the same, make functions and objects once when they were new each time, pass each row only what it shows when a value really changed, select less from a store, or split a context; a component that mounted that many times is told to render fewer rows instead, as memo cannot help a mount. `get_performance` says the same. Props are compared by identity, never read, so a tracking proxy such as a Valtio snapshot sees nothing of it. Checked with React 18 and 19 development builds. A component in `memo()` with a compare function is no longer counted twice.
+- 03ff0ec: The SDK records bodies that stream, as they arrive. A server-sent event stream (`text/event-stream`, as AI APIs answer) and NDJSON are read as the app reads them: the app gets a Response of the SDK's over the real body, so the server sees backpressure, a cancel or an abort just as it would without Capybara, and each new part goes to Capybara, at most ten parts a second of 16 KiB each. A stream that stops before its end keeps what came and says why: cancelled, aborted or failed. Other text bodies that take longer than half a second are sent in parts too, rather than the whole text again each second, and one cut short by an abort keeps what came instead of nothing. `EventSource` connections are recorded with the events the app listens to and how often they connect again, and `navigator.sendBeacon` with what it sent and whether the browser queued it; a beacon, and a `fetch` with `keepalive`, are sent to Capybara at once, so they are recorded even as the page goes. A `fetch()` that fails and that the app does not catch reaches `unhandledrejection` again, as it does without the SDK. `network: { streams: false }`, `eventSource: false` and `beacon: false` turn each off.
+  
+  The server keeps WebSocket messages, parts of streams and EventSource events in a ring of their own, 3,000 events and 4 MiB per session, so a busy stream or socket no longer pushes logs and requests out. Clearing the Network tab keeps EventSources and responses still streaming, as it keeps sockets still open.
+- f7ed921: A Vite plugin sets up Capybara in one line: `import capybara from '@capybara-devtools/web/vite'`, then `plugins: [react(), capybara({ appName: 'My app' })]`. While the dev server runs, it puts `init()` in the page before the app's own scripts, so logs, requests and stores made while the app loads are all recorded and no file has to be imported first; it sends `Document-Policy: js-profiling`, so Chrome samples which functions ran in a slow interaction; and `vite build` leaves the SDK out. Options: `appName`, `port`, `host`, `enabled`, other plain options of `init()` as `init`, a file of the project that calls `init()` itself as `setup` (for options that are functions, such as `sanitizeState`), `profile: false` to leave the header out, `build: true` to keep the SDK in `vite build` and `vite preview` to measure a production build, and `entry` for frameworks that render pages on a server and serve no index.html. The setup guide (`capybara setup-guide`, `get_setup_guide`) now adds the plugin to Vite apps.
+
+### Patch Changes
+
+- Updated dependencies [41b8770]
+- Updated dependencies [05eb86e]
+- Updated dependencies [d056452]
+- Updated dependencies [25378b0]
+- Updated dependencies [d644beb]
+- Updated dependencies [0b6e039]
+- Updated dependencies [0e612cb]
+- Updated dependencies [03ff0ec]
+  - @capybara-devtools/protocol@0.10.0
+  - @capybara-devtools/core@0.10.0
+
 ## 0.9.0
 
 ### Minor Changes
