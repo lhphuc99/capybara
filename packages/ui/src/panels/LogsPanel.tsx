@@ -179,7 +179,13 @@ export function LogsPanel({ session }: { session: SessionState }) {
           >
             {visible.length === logs.length ? 'Copy all' : `Copy ${visible.length}`}
           </CopyButton>
-          <button type="button" className="btn" onClick={() => clearSession(session.meta.info.id)} disabled={logs.length === 0}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => clearSession(session.meta.info.id, 'logs')}
+            disabled={logs.length === 0}
+            title="Clear the logs; requests, state changes and performance entries stay"
+          >
             Clear
           </button>
         </div>

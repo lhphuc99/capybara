@@ -1,4 +1,15 @@
-import { formatBytes, type SessionMeta, type StateEntryOp, type StateEntrySummary, type StorageAdapterInfo } from '@capybara-devtools/protocol';
+import {
+  FLUTTER_VM_SDK,
+  formatBytes,
+  isFlutterSession,
+  readsWithoutSdk,
+  sameApp,
+  type ClearScope,
+  type SessionMeta,
+  type StateEntryOp,
+  type StateEntrySummary,
+  type StorageAdapterInfo,
+} from '@capybara-devtools/protocol';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ViewerConnection } from './mcp-connection.js';
@@ -21,11 +32,38 @@ export interface WriteToolContext {
   ) => Promise<{ store: StoreEntry; result: { summary: StateEntrySummary } }>;
 }
 
-export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on. set_performance_baseline changes nothing in the app: it keeps what a page measures now, so that get_performance says how each number changed after a fix; take it before changing code that is slow.`;
+export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, reload_app reloads a page or an app that runs the SDK, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on. set_performance_baseline changes nothing in the app: it keeps what a page measures now, so that get_performance says how each number changed after a fix; take it before changing code that is slow, and after the change reload_app reloads the page to measure it again.`;
 
 const session = z.string().optional().describe('Session id from list_sessions. Defaults to the newest connected app, one on this computer first.');
 const adapter = z.string().describe('Store id from get_storage, e.g. localStorage or async-storage.');
 const changes = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } as const;
+/** A page takes a while to load again, and a React Native app to fetch its bundle. */
+const RELOAD_WAIT_MS = 15_000;
+
+const CLEARED: Record<ClearScope | 'all', string> = {
+  all: 'the logs, requests, WebSocket messages, state changes and performance entries',
+  logs: 'the logs',
+  network: 'the requests and WebSocket messages',
+  state: 'the state changes',
+  perf: 'the performance entries',
+};
+const KEPT: Record<ClearScope, string> = {
+  logs: 'requests, state changes and performance entries stay',
+  network: 'WebSocket connections still open stay, so their next messages are recorded; logs, state changes and performance entries stay too',
+  state: 'the stores stay, and their current state can still be read',
+  perf: 'the Web Vitals of each page load stay',
+};
+
+/** Why `reload_app` cannot reload an app, and what to do instead. */
+function cannotReload(meta: SessionMeta): string {
+  const { sdk } = meta.info;
+  if (readsWithoutSdk(meta.info)) {
+    const via = sdk.name === FLUTTER_VM_SDK ? 'the Dart VM service' : 'Metro';
+    return `${sessionHeader(meta)} is read through ${via}, without the Capybara SDK, so Capybara cannot reload it. Ask the user to reload it.`;
+  }
+  if (isFlutterSession(meta.info)) return `Capybara cannot reload ${sessionHeader(meta)}, a Flutter app. Ask the user to hot restart it (R in flutter run).`;
+  return `${sessionHeader(meta)} runs ${sdk.name} ${sdk.version}, which cannot be reloaded from Capybara. Its latest version can.`;
+}
 
 const OPS = ['refetch', 'invalidate', 'reset', 'cancel', 'remove', 'revalidate', 'clear'] as const satisfies readonly StateEntryOp[];
 const DONE: Record<StateEntryOp, string> = {
@@ -165,22 +203,63 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
     {
       title: "Clear a session's records",
       description:
-        "Clears what Capybara recorded for an app, as the Clear button does: its logs, requests, WebSocket messages, state changes and performance entries, or with scope state only the state changes, with scope perf only the performance entries (each page load's Web Vitals stay). The app keeps running and what it does next is recorded as before.",
+        "Clears what Capybara recorded for an app: everything, as Clear everything in the UI's app menu does, or one tab's part, as that tab's Clear button does: scope logs, network (requests and WebSocket messages; sockets still open stay), state (the state changes; the stores stay) or perf (performance entries; each page load's Web Vitals stay). The app keeps running and what it does next is recorded as before.",
       inputSchema: {
         session,
-        scope: z.enum(['all', 'state', 'perf']).optional().describe('all (the default), state or perf.'),
+        scope: z.enum(['all', 'logs', 'network', 'state', 'perf']).optional().describe('all (the default), logs, network, state or perf.'),
       },
       annotations: changes,
     },
     (args) =>
       run(async () => {
-        const { sessions } = await connection.listSessions();
+        const { server, sessions } = await connection.listSessions();
         const meta = pickSession(sessions, args.session);
-        const scope = args.scope === 'state' || args.scope === 'perf' ? args.scope : undefined;
+        const scope = args.scope === undefined || args.scope === 'all' ? undefined : args.scope;
+        // A server that does not know the scope clears everything.
+        if ((scope === 'logs' || scope === 'network') && !server.clear?.includes(scope)) {
+          throw new Error(
+            `The Capybara running (${server.version}) clears logs and requests only together with everything else, and nothing was cleared. ` +
+              'Update it to clear one part, or call clear_session without a scope to clear everything recorded for the app.',
+          );
+        }
         await connection.clear(meta.info.id, scope);
-        if (scope === 'state') return `Cleared the state changes recorded for ${sessionHeader(meta)}.`;
-        if (scope === 'perf') return `Cleared the performance entries recorded for ${sessionHeader(meta)}; the Web Vitals of each page load stay.`;
-        return `Cleared the logs, requests, WebSocket messages, state changes and performance entries recorded for ${sessionHeader(meta)}.`;
+        return `Cleared ${CLEARED[scope ?? 'all']} recorded for ${sessionHeader(meta)}${scope ? `; ${KEPT[scope]}` : ''}.`;
+      }),
+  );
+
+  server.registerTool(
+    'reload_app',
+    {
+      title: 'Reload the app',
+      description:
+        "Reloads a web page, or a React Native app that runs the Capybara SDK, as its reload does, and waits for it to connect again: a reload starts a new session, which the other tools then read by default. Use it to measure a page again after a code change (the Web Vitals of get_performance compare with a baseline only after a reload), or to record what a page does as it loads. What the app keeps in memory is lost.",
+      inputSchema: { session },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    (args) =>
+      run(async () => {
+        const meta = await connectedApp(args.session, 'it cannot be reloaded');
+        if (!meta.info.plugins?.includes('app')) throw new Error(cannotReload(meta));
+        const started = Date.now();
+        const stop = new AbortController();
+        // Waits from before the reload is asked for, as the page may be back before the answer is read.
+        const next = connection.nextSession(
+          (candidate) => candidate.connected && candidate.info.id !== meta.info.id && sameApp(meta, candidate),
+          RELOAD_WAIT_MS,
+          stop.signal,
+        );
+        try {
+          await connection.app(meta.info.id, 'reload', undefined);
+        } catch (error) {
+          // The page may go before its answer leaves; its socket closing says the reload has begun.
+          if (!(error instanceof Error && /disconnected/.test(error.message))) {
+            stop.abort();
+            throw error;
+          }
+        }
+        const fresh = await next;
+        if (!fresh) return `Asked ${sessionHeader(meta)} to reload, but it has not connected again within ${RELOAD_WAIT_MS / 1000} s.`;
+        return `Reloaded ${sessionHeader(meta)}: it connected again after ${duration(Date.now() - started)} as ${sessionHeader(fresh)}, which tools without a session now read.`;
       }),
   );
 
@@ -208,7 +287,7 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         const slowest = baseline.interactions[0];
         return [
           `Took the performance baseline of ${sessionHeader(meta)}: ${vitals || 'no Web Vitals yet'}; ${count(baseline.interactions.length, 'interaction')}${slowest ? `, the slowest ${duration(slowest.duration)}` : ''}${baseline.insights ? `; ${count(baseline.insights.length, 'thing')} to fix (get_performance section insights)` : ''}.`,
-          'After the change, have the same interactions done again, then call get_performance: it says how each changed, and section insights lists what is gone since. The Web Vitals compare after the page was reloaded, since they count everything since it loaded.',
+          'After the change, have the same interactions done again, then call get_performance: it says how each changed, and section insights lists what is gone since. The Web Vitals compare after the page was reloaded (reload_app does it), since they count everything since it loaded.',
         ].join('\n');
       }),
   );

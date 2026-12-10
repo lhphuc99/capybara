@@ -4,6 +4,12 @@
 export const MAX_BODY_SIZE = 128 * 1024;
 /** WebSocket messages are cut after this many characters. */
 export const MAX_SOCKET_MESSAGE_SIZE = 16 * 1024;
+/** Characters of one `network.chunk` or `sse.events`; what arrives past it before the next is counted, not sent. */
+export const MAX_STREAM_CHUNK = 16 * 1024;
+/** Least time between two parts of one stream, so a busy one sends at most ten a second. */
+export const STREAM_BATCH_MS = 100;
+/** Events of one stream a viewer keeps, the newest. */
+export const MAX_STREAM_EVENTS = 2_000;
 /** Strings inside logged values are cut after this many characters. */
 export const MAX_STRING_LENGTH = 10_000;
 /** A storage listing shows this many keys, sorted. */

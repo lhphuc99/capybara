@@ -104,7 +104,7 @@ describe('state stores in MCP', () => {
       lastSeen: 0,
       eventCount: 0,
     };
-    expect(noStoresText(session)).toContain('but not Redux, Zustand, XState, MobX, TanStack Query, SWR or React Context state.');
+    expect(noStoresText(session)).toContain('but not Redux, Zustand, XState, MobX, Valtio, Jotai, TanStack Query, SWR or React Context state.');
   });
 
   it('says what a Flutter app read through the Dart VM service shows, rather than asking to update an npm package', () => {

@@ -6,6 +6,8 @@ import {
   emptyPerfSlice,
   emptySessionModel,
   emptyStateSlice,
+  sameApp,
+  type ClearScope,
   type CommandResult,
   type NetworkEntry,
   type PerfBaseline,
@@ -137,19 +139,28 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
     }
     case 'cleared': {
       const session = state.sessions[message.sessionId];
-      // lastSeq is kept: the app keeps counting, so later events still apply. Live sockets stay,
-      // without their messages, so the ones that arrive next still have a row to land in.
-      const live = (entry: NetworkEntry) => entry.socket && (entry.state === 'open' || entry.state === 'pending');
-      if (session && message.scope === 'state') {
-        updateSession({ ...session, state: clearStateRecords(session.state) });
-      } else if (session && message.scope === 'perf') {
-        updateSession({ ...session, perf: clearPerfRecords(session.perf) });
-      } else if (session) {
-        const network = session.network
-          .filter(live)
-          .map((entry) => ({ ...entry, socket: { ...entry.socket!, messages: [], dropped: 0, sent: 0, received: 0, bytes: 0 } }));
-        updateSession({ ...session, logs: [], network, state: clearStateRecords(session.state), perf: clearPerfRecords(session.perf) });
-      }
+      if (!session) break;
+      const { scope } = message;
+      const all = scope === undefined;
+      // lastSeq is kept: the app keeps counting, so later events still apply. Live sockets, EventSources and
+      // streamed responses stay, without what came so far, so what arrives next still has a row to land in. A
+      // stream keeps its parser, which may be halfway through an event.
+      const live = (entry: NetworkEntry) =>
+        entry.streaming === true || ((entry.socket !== undefined || entry.initiator === 'eventsource') && (entry.state === 'open' || entry.state === 'pending'));
+      const emptied = (entry: NetworkEntry): NetworkEntry => {
+        if (entry.socket) return { ...entry, socket: { ...entry.socket, messages: [], dropped: 0, sent: 0, received: 0, bytes: 0 } };
+        if (!entry.stream) return entry;
+        const { skippedBytes: _bytes, skippedEvents: _events, ...stream } = entry.stream;
+        return { ...entry, stream: { ...stream, events: [], dropped: 0, received: 0, bytes: 0 } };
+      };
+      const network = () => session.network.filter(live).map(emptied);
+      updateSession({
+        ...session,
+        ...((all || scope === 'logs') && { logs: [] }),
+        ...((all || scope === 'network') && { network: network() }),
+        ...((all || scope === 'state') && { state: clearStateRecords(session.state) }),
+        ...((all || scope === 'perf') && { perf: clearPerfRecords(session.perf) }),
+      });
       break;
     }
   }
@@ -174,8 +185,9 @@ function requestHistory(id: string): void {
   send({ t: 'history', sessionId: id, parts: true });
 }
 
-export function clearSession(id: string): void {
-  sendAction({ t: 'clear', sessionId: id });
+/** Without a scope, clears what every tab shows; the UI always runs on the server it talks to, so it knows them all. */
+export function clearSession(id: string, scope?: ClearScope): void {
+  sendAction(scope ? { t: 'clear', sessionId: id, scope } : { t: 'clear', sessionId: id });
 }
 
 /** Clears the recorded state changes and leaves logs and requests alone. */
@@ -243,15 +255,5 @@ function pickDefault(sessions: Record<string, SessionState>): string | undefined
       b.meta.info.startedAt - a.meta.info.startedAt,
   );
   return sorted[0]?.meta.info.id;
-}
-
-function sameApp(a: SessionMeta, b: SessionMeta): boolean {
-  return (
-    a.info.appName === b.info.appName &&
-    a.info.platform === b.info.platform &&
-    a.info.device?.model === b.info.device?.model &&
-    a.info.userAgent === b.info.userAgent &&
-    a.address === b.address
-  );
 }
 

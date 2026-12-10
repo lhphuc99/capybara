@@ -1,14 +1,26 @@
 import { useState, type ReactNode } from 'react';
 import { CopyButton } from '../../components/CopyButton';
-import { formatDuration, formatTime, toCurl } from '../../format';
-import type { NetworkEntry, SessionState } from '../../store';
+import { formatDuration, formatTime, responseErrors, toCurl } from '../../format';
+import type { BodyPreview } from '@capybara-devtools/protocol';
+import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
+import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
+import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
 
-type DetailTab = 'headers' | 'request' | 'response' | 'timing';
+type DetailTab = 'events' | 'headers' | 'request' | 'response' | 'timing';
 
-const TAB_LABELS: Record<DetailTab, string> = { headers: 'Headers', request: 'Request', response: 'Response', timing: 'Timing' };
+const TAB_LABELS: Record<DetailTab, string> = { events: 'Events', headers: 'Headers', request: 'Request', response: 'Response', timing: 'Timing' };
+
+/** An EventSource has events and no body; a beacon has no response; a body that streamed has events first. */
+function tabsOf(entry: NetworkEntry): DetailTab[] {
+  if (entry.initiator === 'eventsource') return ['events', 'headers'];
+  if (entry.observed === 'events') return ['headers', 'response'];
+  if (entry.oneWay) return ['headers', 'request'];
+  const streamed = entry.stream !== undefined || entry.responseBody?.kind === 'stream';
+  return streamed ? ['events', 'headers', 'request', 'response', 'timing'] : ['headers', 'request', 'response', 'timing'];
+}
 
 export function RequestDetail({
   entry,
@@ -21,14 +33,17 @@ export function RequestDetail({
   onClose: () => void;
   resize: ReactNode;
 }) {
-  const [tab, setTab] = useState<DetailTab>('response');
+  const tabs = tabsOf(entry);
+  const [chosen, setTab] = useState<DetailTab>(() => (tabs.includes('events') ? 'events' : entry.oneWay ? 'request' : 'response'));
+  const tab = tabs.includes(chosen) ? chosen : tabs[0]!;
+  const serverVersion = useStore((s) => s.server?.version);
 
   return (
     <aside className="detail">
       {resize}
       <div className="detail-head">
         <div className="subtabs" role="tablist">
-          {(Object.keys(TAB_LABELS) as DetailTab[]).map((id) => (
+          {tabs.map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
               {TAB_LABELS[id]}
             </button>
@@ -48,9 +63,16 @@ export function RequestDetail({
           </button>
         </div>
       </div>
-      <div className="detail-body">
+      {tab === 'events' &&
+        (entry.stream ? <StreamEvents entry={entry as StreamEntry} /> : <NoStreamEvents session={session} serverVersion={serverVersion} />)}
+      <div className="detail-body" hidden={tab === 'events'}>
         {tab === 'headers' && <HeadersTab entry={entry} />}
-        {tab === 'request' && <BodyView body={entry.requestBody} empty="No request body" />}
+        {tab === 'request' &&
+          (entry.operation?.kind === 'graphql' ? (
+            <GraphqlRequest entry={entry} operation={entry.operation} />
+          ) : (
+            <BodyView body={entry.requestBody} empty="No request body" />
+          ))}
         {tab === 'response' &&
           (entry.state === 'failed' ? (
             <FailureView entry={entry} session={session} />
@@ -59,7 +81,12 @@ export function RequestDetail({
           ) : (
             <>
               {entry.streaming && <p className="note">Still arriving; this is what has come so far.</p>}
-              <BodyView body={entry.responseBody} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
+              {entry.operation && <OperationErrors errors={responseErrors(entry)} operation={entry.operation} status={entry.status} />}
+              {entry.stream && <StreamResponse entry={entry as StreamEntry} />}
+              {/* An event stream's body is its events, shown above and in the Events tab. */}
+              {!(entry.stream && entry.responseBody?.kind === 'stream') && (
+                <BodyView body={entry.responseBody ?? arrivedSoFar(entry)} empty={entry.streaming ? 'Nothing has arrived yet' : 'No response body'} copyable />
+              )}
             </>
           ))}
         {tab === 'timing' && <TimingTab entry={entry} session={session} />}
@@ -68,27 +95,48 @@ export function RequestDetail({
   );
 }
 
+/** The text a body still arriving has brought so far, from its parts, until the last response carries all of it. */
+function arrivedSoFar(entry: NetworkEntry): BodyPreview | undefined {
+  const stream = entry.stream;
+  if (!entry.streaming || !stream || stream.format === 'sse' || stream.events.length === 0) return undefined;
+  const text = stream.events.map((event) => event.data).join(stream.format === 'ndjson' ? '\n' : '');
+  return { kind: 'text', text, size: stream.bytes, contentType: entry.responseHeaders?.['content-type'] ?? entry.responseHeaders?.['Content-Type'] };
+}
+
+function statusText(entry: NetworkEntry): string {
+  if (entry.loaded) return 'Loaded; React Native does not tell the status';
+  if (entry.observed === 'events' && entry.state === 'failed') return `Failed${entry.status ? ` with ${entry.status}` : ''}: ${entry.error ?? ''}`;
+  if (entry.oneWay) return entry.queued === false ? 'Not queued: the browser would not take it, as past 64 KB' : 'Queued by the browser; a beacon gets no response';
+  if (entry.initiator === 'eventsource') {
+    if (entry.state === 'open') return 'Open';
+    if (entry.state === 'pending') return entry.stream?.reconnects ? 'Connecting again' : 'Connecting';
+    return entry.state === 'failed' ? `Failed: ${entry.error ?? ''}` : 'Closed';
+  }
+  if (entry.state === 'pending') return entry.streaming ? `${entry.status ?? ''} ${entry.statusText ?? ''} (body still arriving)`.trim() : 'Pending';
+  if (entry.state === 'failed') return `Failed: ${entry.error ?? ''}`;
+  return `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim();
+}
+
 function HeadersTab({ entry }: { entry: NetworkEntry }) {
   const general: Array<[string, string]> = [
     ['URL', entry.url],
     ['Method', entry.method],
-    [
-      'Status',
-      entry.state === 'pending'
-        ? entry.streaming
-          ? `${entry.status ?? ''} ${entry.statusText ?? ''} (body still arriving)`.trim()
-          : 'Pending'
-        : entry.state === 'failed'
-          ? `Failed: ${entry.error ?? ''}`
-          : `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim(),
-    ],
+    ['Status', statusText(entry)],
     ['Started', formatTime(entry.ts)],
     ['Duration', formatDuration(entry.duration)],
     ['Initiator', entry.initiator],
   ];
+  const params = queryRows(entry.url);
   return (
     <>
       <KeyValues title="General" rows={general} />
+      {entry.observed === 'events' && (
+        <p className="note">
+          React Native's native code loaded this image, out of reach of the SDK's fetch and XHR hooks, so Capybara saw it through the &lt;Image&gt;'s events:
+          what it loaded and how it ended, without request headers or body.
+        </p>
+      )}
+      {params.length > 0 && <KeyValues title="Query parameters" rows={params} />}
       {entry.responseHeaders && <KeyValues title="Response headers" rows={Object.entries(entry.responseHeaders)} />}
       <KeyValues title="Request headers" rows={Object.entries(entry.requestHeaders)} empty="No headers set by the app" />
     </>

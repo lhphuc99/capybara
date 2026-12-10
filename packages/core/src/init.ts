@@ -1,5 +1,6 @@
 import { CLIENT_PATH, DEFAULT_PORT } from '@capybara-devtools/protocol';
 import { createClient, getActiveClient, type CapybaraClient, type ClientOptions, type Plugin } from './client.js';
+import { appPlugin } from './plugins/app.js';
 import { consolePlugin } from './plugins/console.js';
 import { networkPlugin, type NetworkPluginOptions } from './plugins/network.js';
 import { performancePlugin, type PerformancePlatform, type PerformancePluginOptions } from './plugins/performance/index.js';
@@ -43,6 +44,13 @@ export interface PlatformSetup {
   storage?: StorageAdapter[];
   /** What the platform measures performance with; without it there is no performance plugin. */
   performance?: PerformancePlatform;
+  /** Reloads the page or the app's JavaScript; without it the app cannot be reloaded from Capybara. */
+  reload?: () => void;
+  /**
+   * Records images loaded where fetch and XHR do not see them, as React Native's <Image>: the failed ones, and with
+   * `loads` those that loaded too. Part of the network plugin's options.
+   */
+  images?: (isIgnored: (url: string) => boolean, loads: boolean) => Plugin;
 }
 
 /** The part of `init()` the SDKs share: whether to run, the plugins to turn on, and the connection. */
@@ -58,13 +66,24 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
   if (options.logs !== false) plugins.push(consolePlugin({ ignore: setup.consoleNoise }), setup.errors);
   if (options.network !== false) {
     const network = typeof options.network === 'object' ? options.network : {};
-    plugins.push(networkPlugin({ ...network, ignoreUrls: [...setup.networkNoise, ...(network.ignoreUrls ?? [])] }));
+    const ignoreUrls = [...setup.networkNoise, ...(network.ignoreUrls ?? [])];
+    plugins.push(networkPlugin({ ...network, ignoreUrls }));
+    if (setup.images && network.images !== false) {
+      const isIgnored = (url: string) =>
+        ignoreUrls.some((pattern) => {
+          if (typeof pattern === 'string') return url.includes(pattern);
+          pattern.lastIndex = 0;
+          return pattern.test(url);
+        });
+      plugins.push(setup.images(isIgnored, network.images === 'all'));
+    }
   }
   if (setup.storage) plugins.push(storagePlugin(setup.storage));
   if (options.state !== false) plugins.push(statePlugin(typeof options.state === 'object' ? options.state : {}));
   if (options.performance !== false && setup.performance) {
     plugins.push(performancePlugin(typeof options.performance === 'object' ? options.performance : {}, setup.performance));
   }
+  if (setup.reload) plugins.push(appPlugin(setup.reload));
   plugins.push(...(options.plugins ?? []));
 
   const host = options.host ?? setup.host;

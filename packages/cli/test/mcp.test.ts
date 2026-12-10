@@ -299,10 +299,11 @@ describe('capybara mcp', () => {
       'get_state',
       'get_state_actions',
       'get_storage',
+      'get_stream',
       'get_websocket',
       'list_sessions',
     ];
-    const writes = ['act_on_query', 'clear_session', 'clear_storage', 'remove_session', 'remove_storage', 'set_storage'];
+    const writes = ['act_on_query', 'clear_session', 'clear_storage', 'reload_app', 'remove_session', 'remove_storage', 'set_storage'];
     // Keeps something in Capybara, and takes nothing away from the app or its records.
     const keeps = ['set_performance_baseline'];
     expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
@@ -610,7 +611,7 @@ describe('capybara mcp', () => {
       // Without the state plugin the app is never asked; it would not answer.
       const result = await until(() => call('get_state', { session: 'web-3' }), ({ isError }) => !isError);
       expect(result.text).toBe(
-        'Legacy (session web-3) uses @capybara-devtools/web 0.2.1, which does not report Redux, Zustand, XState, MobX, TanStack Query, SWR or React Context state. Update it to the latest version.',
+        'Legacy (session web-3) uses @capybara-devtools/web 0.2.1, which does not report Redux, Zustand, XState, MobX, Valtio, Jotai, TanStack Query, SWR or React Context state. Update it to the latest version.',
       );
       expect((await call('get_state_actions', { session: 'web-3' })).text).toContain('Legacy (session web-3): no state changes recorded. Legacy (session web-3) uses');
     } finally {
@@ -682,7 +683,24 @@ describe('capybara mcp', () => {
           { invoker: 'Response.json.then', invokerType: 'resolve-promise', url: 'http://localhost:1/src/App.tsx', fn: 'onLoaded', char: 120, start: 8700, duration: 64 },
         ],
       }),
-      event(7, 'perf.render', { commits: [{ start: 8420, duration: 236, components: [{ name: 'ProductList', self: 180, total: 228, count: 1 }, { name: 'ProductRow', self: 36, total: 48, count: 1200 }] }] }),
+      event(7, 'perf.render', {
+        commits: [
+          {
+            start: 8420,
+            duration: 236,
+            components: [
+              { name: 'ProductList', self: 180, total: 228, count: 1 },
+              {
+                name: 'ProductRow',
+                self: 36,
+                total: 48,
+                count: 1200,
+                why: { sampled: 50, parent: 48, props: 2, state: 0, context: 0, changed: [{ name: 'onSelect', kind: 'function', count: 2 }], by: 'ProductList' },
+              },
+            ],
+          },
+        ],
+      }),
       event(8, 'perf.shift', { start: 2950, value: 0.12, hadRecentInput: false, sources: [{ target: { selector: 'div.promo-banner' } }] }),
       event(9, 'perf.resources', {
         entries: [
@@ -704,6 +722,7 @@ describe('capybara mcp', () => {
     expect(summary.text).toContain('LCP 2.90 s  needs improvement  img.hero · first byte 300 ms, load delay 420 ms, load 1.90 s, render delay 280 ms');
     expect(summary.text).toContain('click on button#save ("Save", in PerfLab, handler onSave)  420 ms = input delay 12 ms + processing 360 ms + presentation 48 ms');
     expect(summary.text).toContain('React rendered: ProductList 180 ms, ProductRow 36 ms (1200 renders)');
+    expect(summary.text).toContain('Why ProductRow rendered: of 50 updates looked at: 48 same props (ProductList rendered), 2 props changed (onSelect: new function 2)');
     expect(summary.text).toContain('dispatchDiscreteEvent 288 ms  DIV#root.onclick');
     expect(summary.text).toContain('React event dispatch');
     // The dev server is gone, so the app's script keeps its URL.
@@ -711,6 +730,10 @@ describe('capybara mcp', () => {
     expect(summary.text).toContain('1 dev-server modules left out');
     expect(summary.text).toContain('Most React render time: ProductList 180 ms in 1 commit');
 
+    const insights = await call('get_performance', { session: 'perf-1', section: 'insights' });
+    expect(insights.text).toContain('its props were the same as before: it rendered only because ProductList did.');
+    const renders = await call('get_performance', { session: 'perf-1', section: 'renders' });
+    expect(renders.text).toContain('ProductRow  36 ms self  48 ms with children  1200 renders in 1 commit\n  why: of 50 updates looked at: 48 same props');
     const resources = await call('get_performance', { session: 'perf-1', section: 'resources', search: 'main' });
     expect(resources.text).toContain('http://localhost:1/src/main.tsx  script  30 ms');
     const timings = await call('get_performance', { session: 'perf-1', section: 'timings' });
@@ -824,12 +847,25 @@ describe('capybara mcp', () => {
       { seq: 1, ts: 1_700_000_000_000, kind: 'log', payload: { level: 'log', source: 'console', args: ['hello'] } },
       { seq: 2, ts: 1_700_000_000_001, kind: 'state.store', payload: { store: { id: 'zustand:1', library: 'zustand', label: 'tabs', via: 'subscribe', actions: false } } },
       { seq: 3, ts: 1_700_000_000_002, kind: 'state.change', payload: { store: 'zustand:1', rev: 1, cause: 'set', ops: [{ op: 'set', path: ['tab'], prev: 'a', value: 'b' }] } },
+      { seq: 4, ts: 1_700_000_000_003, kind: 'network.request', payload: { id: 'tr1', initiator: 'fetch', method: 'GET', url: 'http://api.test/tabs', headers: {} } },
+      { seq: 5, ts: 1_700_000_000_004, kind: 'log', payload: { level: 'log', source: 'console', args: ['again'] } },
     ]);
     const { call } = await connect();
     await until(() => call('get_state_actions', { session: 'web-4' }), ({ text }) => text.includes('1 of 1 changes match'));
-    expect((await call('clear_session', { session: 'web-4', scope: 'state' })).text).toBe('Cleared the state changes recorded for Temp (session web-4).');
+    expect((await call('clear_session', { session: 'web-4', scope: 'state' })).text).toBe(
+      'Cleared the state changes recorded for Temp (session web-4); the stores stay, and their current state can still be read.',
+    );
     expect((await call('get_state_actions', { session: 'web-4' })).text).toBe('Temp (session web-4): no state changes recorded.');
-    expect((await call('get_logs', { session: 'web-4' })).text).toContain('1 of 1 log entries match.');
+    expect((await call('get_logs', { session: 'web-4' })).text).toContain('2 of 2 log entries match.');
+    expect((await call('clear_session', { session: 'web-4', scope: 'logs' })).text).toBe(
+      'Cleared the logs recorded for Temp (session web-4); requests, state changes and performance entries stay.',
+    );
+    expect((await call('get_logs', { session: 'web-4' })).text).toContain('0 of 0 log entries match.');
+    expect((await call('get_network', { session: 'web-4' })).text).toContain('tr1');
+    expect((await call('clear_session', { session: 'web-4', scope: 'network' })).text).toMatch(/^Cleared the requests and WebSocket messages recorded for Temp \(session web-4\); WebSocket connections still open stay/);
+    expect((await call('get_network', { session: 'web-4' })).text).not.toContain('tr1');
+    temp.send(JSON.stringify({ t: 'events', events: [{ seq: 6, ts: 1_700_000_000_005, kind: 'log', payload: { level: 'log', source: 'console', args: ['hello'] } }] }));
+    await until(() => call('get_logs', { session: 'web-4' }), ({ text }) => text.includes('1 of 1 log entries match.'));
     expect((await call('clear_session', { session: 'web-4' })).text).toBe(
       'Cleared the logs, requests, WebSocket messages, state changes and performance entries recorded for Temp (session web-4).',
     );
@@ -842,6 +878,185 @@ describe('capybara mcp', () => {
     await until(() => call('get_logs', { session: 'web-4' }), ({ text }) => text.includes('disconnected'));
     expect((await call('remove_session', { session: 'web-4' })).text).toBe('Removed Temp (session web-4, disconnected).');
     expect((await call('get_logs', { session: 'web-4' })).text).toMatch(/^There is no session web-4\./);
+  });
+
+  it('names GraphQL operations and JSON-RPC methods, and the errors they answer with under status 200', async () => {
+    const at = 1_700_000_100_000;
+    const call = (seq: number, id: string, body: object) => ({
+      seq,
+      ts: at + seq,
+      kind: 'network.request',
+      payload: { id, initiator: 'fetch', method: 'POST', url: 'http://api.test/graphql', headers: {}, body: { kind: 'text', text: JSON.stringify(body), contentType: 'application/json' } },
+    });
+    const answer = (seq: number, id: string, body: object) => ({
+      seq,
+      ts: at + seq,
+      kind: 'network.response',
+      payload: { id, status: 200, headers: {}, duration: 12, body: { kind: 'text', text: JSON.stringify(body), contentType: 'application/json' } },
+    });
+    const gql = await otherApp({ id: 'gql-1', appName: 'Graph', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 0 }, [
+      call(1, 'g1', { operationName: 'GetUser', query: 'query GetUser { me { email } }', variables: { token: 'secret-token-value' } }),
+      answer(2, 'g1', { data: { me: null }, errors: [{ message: 'Not signed in', path: ['me'] }] }),
+      call(3, 'g2', { query: 'mutation { addItem(id: 1) { id } }' }),
+      answer(4, 'g2', { data: { addItem: { id: 1 } } }),
+      call(5, 'r1', { jsonrpc: '2.0', id: 7, method: 'tools/list' }),
+    ]);
+    const { call: tool } = await connect();
+    const list = await until(() => tool('get_network', { session: 'gql-1' }), ({ text }) => text.includes('3 of 3'));
+    expect(list.text).toContain('http://api.test/graphql  [query GetUser]  ← 1 GraphQL error: Not signed in (at me)');
+    expect(list.text).toContain('http://api.test/graphql  [mutation { addItem }]');
+    expect(list.text).toContain('http://api.test/graphql  [tools/list]');
+    expect((await tool('get_network', { session: 'gql-1', search: 'GetUser' })).text).toContain('1 of 3');
+    expect((await tool('get_network', { session: 'gql-1', errors: true })).text).toContain('1 of 3');
+    const detail = await tool('get_request', { session: 'gql-1', id: 'g1' });
+    expect(detail.text).toContain('Operation: query GetUser (GraphQL)\nGraphQL errors under status 200:\n  - Not signed in (at me)');
+    expect(detail.text).not.toContain('secret-token-value');
+    gql.close();
+    await until(() => tool('list_sessions'), ({ text }) => !/gql-1: Graph.*· connected/.test(text));
+    await tool('remove_session', { session: 'gql-1' });
+  });
+
+  it('reads streamed answers and EventSources, event by event, with the answer put together', async () => {
+    const at = 1_700_000_200_000;
+    const event = (seq: number, kind: string, payload: object, delay = 0) => ({ seq, ts: at + seq * 100 + delay, kind, payload });
+    const sse = (name: string, data: object) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+    const delta = (text: string) => sse('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } });
+    const app = await otherApp({ id: 'ai-1', appName: 'Chat', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 0 }, [
+      event(1, 'network.request', { id: 's1', initiator: 'fetch', method: 'POST', url: 'http://api.test/v1/messages', headers: {} }),
+      event(2, 'network.response', { id: 's1', status: 200, headers: { 'content-type': 'text/event-stream' }, duration: 100, streaming: true }),
+      event(3, 'network.chunk', { id: 's1', text: sse('message_start', { type: 'message_start' }) + delta('Hello'), size: 150 }),
+      event(4, 'network.chunk', { id: 's1', text: delta(' sk_live_1234567890abcdef'), size: 90 }),
+      event(5, 'network.response', { id: 's1', status: 200, headers: { 'content-type': 'text/event-stream' }, duration: 100, body: { kind: 'stream', summary: 'Event stream', size: 240 }, cut: { reason: 'cancelled', message: 'stop', after: 450 } }),
+      event(6, 'sse.connect', { id: 'e1', url: 'http://api.test/updates?token=abc' }),
+      event(7, 'sse.open', { id: 'e1', duration: 20 }),
+      event(8, 'sse.events', { id: 'e1', events: [{ event: 'price', data: '{"p":1}', lastEventId: '4', at: at + 800 }] }),
+      event(9, 'network.request', { id: 'b1', initiator: 'beacon', method: 'POST', url: 'http://api.test/collect', headers: {}, oneWay: true, queued: false }),
+    ]);
+    const { call: tool } = await connect();
+    const list = await until(() => tool('get_network', { session: 'ai-1' }), ({ text }) => text.includes('3 of 3'));
+    expect(list.text).toContain('http://api.test/v1/messages  ← stream of 3 events, cut after 450 ms: the app stopped reading');
+    expect(list.text).toMatch(/not queued.*beacon.*http:\/\/api\.test\/collect {2}← a beacon: no response/);
+    expect((await tool('get_network', { session: 'ai-1', type: 'stream' })).text).toContain('2 of 3');
+    expect((await tool('get_network', { session: 'ai-1', errors: true })).text).toContain('1 of 3');
+
+    const detail = await tool('get_request', { session: 'ai-1', id: 's1' });
+    expect(detail.text).toContain('Stream: 3 server-sent events, 240 B, the first after 200 ms, longest wait 100 ms.\nIt was cut after 450 ms: the app stopped reading.');
+    expect(detail.text).toContain('#2 +200 ms content_block_delta  {"type":"content_block_delta"');
+    expect(detail.text).toContain('Answer put together from its text deltas (Anthropic Messages):\n  Hello ');
+    expect(detail.text).not.toContain('sk_live_1234567890abcdef');
+    expect(detail.text).not.toContain('Response body');
+
+    const stream = await tool('get_stream', { session: 'ai-1', id: 's1', label: 'content_block_delta' });
+    expect(stream.text).toContain('2 of 3 events kept match.');
+    expect(stream.text).toContain('#3 +300 ms content_block_delta');
+    expect(stream.text).not.toContain('Answer put together');
+    expect((await tool('get_stream', { session: 'ai-1', id: 'e1' })).text).toContain('#1 +200 ms price id 4  {"p":1}');
+    expect((await tool('get_stream', { session: 'ai-1', id: 'b1' })).text).toContain('b1 has no streamed body; get_request reads it.');
+    expect((await tool('get_websocket', { session: 'ai-1', id: 's1' })).text).toContain('s1 is a stream; get_stream reads its events.');
+    app.close();
+    await until(() => tool('list_sessions'), ({ text }) => !/ai-1: Chat.*· connected/.test(text));
+    await tool('remove_session', { session: 'ai-1' });
+  });
+
+  it("says React Native's images are not recorded, and checks an image's URL from this computer", async () => {
+    const images = http.createServer((_req, res) => {
+      res.writeHead(403, { 'Content-Type': 'application/xml' }).end('<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>');
+    });
+    await new Promise<void>((resolve) => images.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(images.address() as { port: number }).port}/avatars/7.png?signature=abc`;
+    const app = await otherApp({ id: 'rn-img', appName: 'Native', platform: 'ios', sdk: { name: '@capybara-devtools/react-native', version: '0.10.0' }, startedAt: 0 }, [
+      { seq: 1, ts: 1_700_000_300_000, kind: 'network.request', payload: { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://api.test/me', headers: {} } },
+    ]);
+    const { call: tool } = await connect();
+    const none = await until(() => tool('get_network', { session: 'rn-img', type: 'image' }), ({ text }) => text.includes('0 of 1'));
+    expect(none.text).toContain("No images: React Native's <Image> loads in native code, which records none of them. diagnose_request with url");
+    expect((await tool('get_network', { session: 'rn-img' })).text).toContain("Not listed: images React Native's <Image> loads in native code");
+    const checked = await tool('diagnose_request', { session: 'rn-img', url });
+    expect(checked.isError).toBe(false);
+    expect(checked.text).toContain('Verdict: status. It answers 403 Forbidden from this computer too');
+    expect(checked.text).toContain('• Body: <Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>');
+    expect((await tool('diagnose_request', { session: 'rn-img' })).text).toBe('Pass the id of a request from get_network, or a url to check.');
+
+    // With the SDK's image watcher, <Image> loads show as rows of their own.
+    const at = 1_700_000_400_000;
+    const watched = await otherApp({ id: 'rn-img2', appName: 'Native', platform: 'android', sdk: { name: '@capybara-devtools/react-native', version: '0.10.0' }, startedAt: 0, plugins: ['network', 'images'] }, [
+      { seq: 1, ts: at, kind: 'network.request', payload: { id: 'i1', initiator: 'image', method: 'GET', url: 'http://cdn.test/a.png', headers: {}, observed: 'events' } },
+      { seq: 2, ts: at + 40, kind: 'network.response', payload: { id: 'i1', status: 0, headers: {}, duration: 40, loaded: true, body: { kind: 'binary', summary: 'Image 4×4' } } },
+      { seq: 3, ts: at + 50, kind: 'network.request', payload: { id: 'i2', initiator: 'image', method: 'GET', url, headers: {}, observed: 'events' } },
+      { seq: 4, ts: at + 80, kind: 'network.error', payload: { id: 'i2', message: 'Unexpected HTTP code Response{protocol=http/1.1, code=403, message=Forbidden}', duration: 30, status: 403 } },
+    ]);
+    const list = await until(() => tool('get_network', { session: 'rn-img2', type: 'image' }), ({ text }) => text.includes('2 of 2'));
+    expect(list.text).toMatch(/i1 .* loaded .* image +http:\/\/cdn\.test\/a\.png/);
+    expect(list.text).toMatch(/i2 .* 403 .* ← Unexpected HTTP code/);
+    expect(list.text).not.toContain('Not listed');
+    expect(list.text).toContain("Only images <Image> failed to load are listed, from its error events: the SDK does not record those that load unless init() has network: { images: 'all' }.");
+    expect((await tool('get_request', { session: 'rn-img2', id: 'i2' })).text).toContain("React Native's native code loaded this image, so Capybara saw it only through the <Image>'s events");
+    expect((await tool('diagnose_request', { session: 'rn-img2', id: 'i2' })).text).toContain('Verdict: status. It answers 403 Forbidden from this computer too');
+    watched.close();
+    app.close();
+    await new Promise((resolve) => images.close(resolve));
+    await until(() => tool('list_sessions'), ({ text }) => !/rn-img2?: Native.*· connected/.test(text));
+    await tool('remove_session', { session: 'rn-img' });
+    await tool('remove_session', { session: 'rn-img2' });
+  });
+
+  it('reloads an app that runs an SDK able to, and reads the session it comes back as', async () => {
+    const info = { appName: 'Reloader', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '0.10.0' }, startedAt: 0, userAgent: 'test', plugins: ['console', 'app'] };
+    const first = await otherApp({ ...info, id: 'reload-1' });
+    let second: WebSocket | undefined;
+    first.on('message', (data) => {
+      const message = JSON.parse(String(data));
+      if (message.t !== 'command' || message.plugin !== 'app') return;
+      first.send(JSON.stringify({ t: 'result', id: message.id, ok: true, result: { reloading: true } }));
+      // As a page does: the old one goes, then the new one connects.
+      setTimeout(() => {
+        first.close();
+        void otherApp({ ...info, id: 'reload-2' }).then((socket) => (second = socket));
+      }, 30);
+    });
+    const { call } = await connect();
+    await until(() => call('list_sessions'), ({ text }) => text.includes('reload-1'));
+    const reloaded = await call('reload_app', { session: 'reload-1' });
+    expect(reloaded.text).toMatch(/^Reloaded Reloader \(session reload-1\): it connected again after \d+ ms as Reloader \(session reload-2\), which tools without a session now read\.$/);
+
+    // An SDK that cannot, and an app read without one.
+    expect(await call('reload_app', { session: 'web-1' })).toEqual({
+      isError: true,
+      text: 'Shop (session web-1) runs test 0, which cannot be reloaded from Capybara. Its latest version can.',
+    });
+    const metro = await otherApp({ id: 'metro-9', appName: 'Native', platform: 'ios', sdk: { name: 'metro', version: '0' }, startedAt: 0 });
+    await until(() => call('list_sessions'), ({ text }) => text.includes('metro-9'));
+    expect((await call('reload_app', { session: 'metro-9' })).text).toBe(
+      'Native (session metro-9) is read through Metro, without the Capybara SDK, so Capybara cannot reload it. Ask the user to reload it.',
+    );
+    for (const socket of [second, metro]) socket?.close();
+    await until(() => call('list_sessions'), ({ text }) => !/reload-2: Reloader.*· connected/.test(text) && !/metro-9: Native.*· connected/.test(text));
+    for (const id of ['reload-1', 'reload-2', 'metro-9']) await call('remove_session', { session: id });
+  });
+
+  it('does not ask a server that would clear everything to clear one part', async () => {
+    // A Capybara from before 0.10, which clears everything for a scope it does not know.
+    const { WebSocketServer } = await import('ws');
+    const old = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise((resolve) => old.once('listening', resolve));
+    const received: unknown[] = [];
+    old.on('connection', (socket) => {
+      socket.on('message', (data) => received.push(JSON.parse(String(data))));
+      socket.send(JSON.stringify({
+        t: 'init',
+        server: { version: '0.9.0', port: 0, addresses: [] },
+        sessions: [{ info: { id: 'old-1', appName: 'Old', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 1 }, connected: true, lastSeen: 1, eventCount: 0 }],
+      }));
+    });
+    closers.push(() => {
+      for (const socket of old.clients) socket.terminate();
+      return new Promise((resolve) => old.close(resolve));
+    });
+    const { call } = await connect({ port: (old.address() as AddressInfo).port });
+    const result = await call('clear_session', { session: 'old-1', scope: 'logs' });
+    expect(result.isError).toBe(true);
+    expect(result.text).toMatch(/^The Capybara running \(0\.9\.0\) clears logs and requests only together with everything else, and nothing was cleared\./);
+    expect(received.filter((message) => (message as { t: string }).t === 'clear')).toEqual([]);
   });
 
   it('says how to add Capybara to an app, without Capybara running', async () => {

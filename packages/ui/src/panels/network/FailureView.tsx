@@ -1,6 +1,6 @@
 import type { NetworkDiagnosis } from '@capybara-devtools/protocol';
 import { useState } from 'react';
-import { diagnose } from '../../connection';
+import { checkUrl, diagnose } from '../../connection';
 import type { NetworkEntry, SessionState } from '../../store';
 
 type DiagnosisState =
@@ -12,6 +12,7 @@ type DiagnosisState =
 const VERDICTS: Record<NetworkDiagnosis['verdict'], string> = {
   cors: 'Blocked by CORS',
   unreachable: 'The server could not be reached',
+  status: 'The server refuses it from this computer too',
   ok: 'CORS allows this request',
   unknown: 'Capybara could not check this request',
 };
@@ -21,11 +22,13 @@ export function FailureView({ entry, session }: { entry: NetworkEntry; session: 
   const { info } = session.meta;
   const { title, text } = explainFailure(entry, info.url);
   const cause = entry.failure?.cause;
-  // Offline, CSP and mixed-content blocks are already certain, and only pages are subject to CORS.
-  const checkable = Boolean(info.url) && !entry.failure?.aborted && cause !== 'offline' && cause !== 'csp' && cause !== 'mixed-content';
+  // Offline, CSP and mixed-content blocks are already certain, and only pages are subject to CORS. What no inspector
+  // recorded, as an image React Native's native code loaded, is asked for by its URL.
+  const observed = entry.observed === 'events';
+  const checkable = observed || (Boolean(info.url) && !entry.failure?.aborted && cause !== 'offline' && cause !== 'csp' && cause !== 'mixed-content');
   const run = () => {
     setDiagnosis({ state: 'running' });
-    diagnose(info.id, entry.id).then(
+    (observed ? checkUrl(info.id, entry.url) : diagnose(info.id, entry.id)).then(
       (result) => setDiagnosis({ state: 'done', result }),
       (error: Error) => setDiagnosis({ state: 'error', message: error.message }),
     );
@@ -46,7 +49,11 @@ export function FailureView({ entry, session }: { entry: NetworkEntry; session: 
           {diagnosis.state === 'error' ? (
             <span className="note diagnose-error">{diagnosis.message}</span>
           ) : (
-            <span className="note">Capybara asks the server again from this computer and applies the browser's rules.</span>
+            <span className="note">
+              {observed
+                ? "Capybara asks for the URL from this computer, without the app's headers or cookies, and shows what the server answers."
+                : "Capybara asks the server again from this computer and applies the browser's rules."}
+            </span>
           )}
         </div>
       )}
@@ -56,6 +63,12 @@ export function FailureView({ entry, session }: { entry: NetworkEntry; session: 
 }
 
 function explainFailure(entry: NetworkEntry, page: string | undefined): { title: string; text?: string } {
+  if (entry.observed === 'events') {
+    return {
+      title: entry.status ? `The image did not load: the server answered ${entry.status}` : 'The image did not load',
+      text: "React Native's native code loaded it, so Capybara saw only the error the image gave: no request headers, no body.",
+    };
+  }
   const failure = entry.failure ?? {};
   const target = originOf(entry.url);
   if (failure.aborted) return { title: 'Cancelled', text: 'The app aborted the request before it finished, for example with an AbortController.' };

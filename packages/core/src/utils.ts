@@ -22,6 +22,11 @@ export function utf8Length(text: string): number {
   return bytes;
 }
 
+/** Sets a property of the SDK's own on an object of the app's, left out of its keys. */
+export function defineOwn(target: object, name: string, value: unknown): void {
+  Object.defineProperty(target, name, { value, configurable: true, writable: true, enumerable: false });
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message || error.name;
   return String(error);

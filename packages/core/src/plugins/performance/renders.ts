@@ -2,6 +2,7 @@ import { PERF_MAX_COMPONENTS, type PerfCommit, type PerfComponentTime } from '@c
 import { now } from '../../utils.js';
 import type { Fiber, FiberRoot } from '../state/fibers.js';
 import { installReactHook } from '../state/react-hook.js';
+import { WhyCount, whyRendered } from './render-why.js';
 
 /** React's profiler fields, set in development builds when the DevTools hook was there before react-dom loaded. */
 interface ProfiledFiber extends Fiber {
@@ -30,8 +31,13 @@ const MAX_FIBERS = 50_000;
 const MIN_COMMIT_MS = 1;
 /** React sets it on fibers that rendered rather than bailed out. */
 const PERFORMED_WORK = 1;
-/** Function, class, forwardRef, memo and simple memo components. */
-const COMPONENTS = new Set([0, 1, 11, 14, 15]);
+/**
+ * Function, class, forwardRef and simple memo components. memo() with a compare function, or around a class or
+ * forwardRef, is a fiber of its own above the component, which would count each render twice.
+ */
+const COMPONENTS = new Set([0, 1, 11, 15]);
+/** Updates of one component looked at per commit for why they rendered: enough to tell, cheap in a long list. */
+const WHY_SAMPLES = 50;
 const HOST_ROOT = 3;
 
 /**
@@ -84,6 +90,7 @@ function walk(root: ProfiledFiber, duration: number): PerfCommit {
   // Each fiber with the nearest rendered component above it, which its own work counts toward.
   const stack: Array<[ProfiledFiber, (PerfComponentTime & { fiberSelf: number }) | undefined]> = [];
   if (root.child) stack.push([root.child as ProfiledFiber, undefined]);
+  const whys = new Map<string, WhyCount>();
   let visited = 0;
   let truncated = false;
   while (stack.length > 0) {
@@ -99,6 +106,7 @@ function walk(root: ProfiledFiber, duration: number): PerfCommit {
     if (rendered && COMPONENTS.has(fiber.tag) && typeof fiber.actualDuration === 'number') {
       const time = fiber.actualDuration;
       const entry = { name: nameOf(fiber), self: time, total: time, count: 1, ...(!previous && { mounts: 1 }), fiberSelf: time };
+      if (previous) sampleWhy(whys, entry.name, fiber, previous, owner?.name);
       if (owner) owner.fiberSelf -= time;
       found.push(entry);
       next = entry;
@@ -125,9 +133,23 @@ function walk(root: ProfiledFiber, duration: number): PerfCommit {
   const components = [...byName.values()]
     .sort((a, b) => b.self - a.self)
     .slice(0, PERF_MAX_COMPONENTS)
-    .map((component) => ({ ...component, self: round(component.self), total: round(component.total) }));
+    .map((component) => {
+      const why = whys.get(component.name);
+      return { ...component, self: round(component.self), total: round(component.total), ...(why && why.sampled > 0 && { why: why.result() }) };
+    });
   const start = typeof root.actualStartTime === 'number' && root.actualStartTime > 0 ? root.actualStartTime : started - duration;
   return { start: round(start), duration: round(duration), components, ...(truncated && { truncated: true }) };
+}
+
+function sampleWhy(whys: Map<string, WhyCount>, name: string, fiber: Fiber, previous: Fiber, above: string | undefined): void {
+  let count = whys.get(name);
+  if (!count) whys.set(name, (count = new WhyCount()));
+  if (count.sampled >= WHY_SAMPLES) return;
+  try {
+    count.add(whyRendered(fiber, previous), above);
+  } catch {
+    // a fiber of a React version shaped otherwise: this update goes without a reason
+  }
 }
 
 function nameOf(fiber: Fiber): string {

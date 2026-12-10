@@ -1,5 +1,8 @@
-import type { BodyPreview, CapybaraEvent, LogPayload, NetworkErrorPayload, NetworkInitiator, NetworkTimingPayload } from './index.js';
+import type { BodyPreview, CapybaraEvent, LogPayload, NetworkCut, NetworkErrorPayload, NetworkInitiator, NetworkTimingPayload } from './index.js';
+import { MAX_STREAM_EVENTS } from './limits.js';
+import { operationOf, type Operation } from './operation.js';
 import { applyPerfEvent, emptyPerfSlice, type PerfLimits, type PerfSlice } from './perf-model.js';
+import { finishLines, newSseState, parseLines, parseSse, streamFormat, type SseState, type StreamEvent, type StreamFormat } from './sse.js';
 import { applyStateEvent, emptyStateSlice, type StateLimits, type StateSlice } from './state-model.js';
 
 // What a session's events add up to, as the UI shows it and `capybara mcp` reports it.
@@ -18,7 +21,9 @@ export interface NetworkEntry {
   url: string;
   requestHeaders: Record<string, string>;
   requestBody?: BodyPreview;
-  /** `open` is only used by WebSockets. */
+  /** The GraphQL or JSON-RPC operation the request runs, read from its URL and body. */
+  operation?: Operation;
+  /** `open` is only used by WebSockets and EventSources. */
   state: 'pending' | 'open' | 'done' | 'failed';
   /** Still pending, with its response headers in and its body arriving. */
   streaming?: true;
@@ -34,6 +39,40 @@ export interface NetworkEntry {
   /** How long each step took, when the app or Chrome reported it. */
   timing?: Omit<NetworkTimingPayload, 'id'>;
   socket?: SocketInfo;
+  /** A body that came in parts, and an EventSource's events: what came, as it came. */
+  stream?: StreamInfo;
+  /** The body stopped before its end, after the headers came. */
+  cut?: NetworkCut;
+  /** sendBeacon: no response comes. */
+  oneWay?: true;
+  /** What sendBeacon returned. */
+  queued?: boolean;
+  keepalive?: true;
+  /** Seen only through a component's events: no headers or body. */
+  observed?: 'events';
+  /** Loaded, its status not known. */
+  loaded?: true;
+}
+
+export interface StreamInfo {
+  format: StreamFormat;
+  /** The newest events, lines or parts. */
+  events: StreamEvent[];
+  /** Oldest events dropped to bound memory. */
+  dropped: number;
+  /** Events in all, those dropped and those the SDK left out included. */
+  received: number;
+  /** Bytes of the body that came. */
+  bytes: number;
+  /** Bytes the SDK left out, past what one part carries. */
+  skippedBytes?: number;
+  /** EventSource events the SDK left out. */
+  skippedEvents?: number;
+  lastEventId?: string;
+  /** EventSource: times the browser connected again after an error. */
+  reconnects?: number;
+  /** Where the parser of the body is; not for showing. */
+  parser?: SseState | { line: string };
 }
 
 export interface SocketMessage {
@@ -77,6 +116,7 @@ export interface SessionLimits extends StateLimits, PerfLimits {
   logs?: number;
   requests?: number;
   socketMessages?: number;
+  streamEvents?: number;
 }
 
 export const MAX_LOGS = 10_000;
@@ -91,6 +131,7 @@ export function emptySessionModel(): SessionModel {
 export function applySessionEvents<T extends SessionModel>(model: T, events: CapybaraEvent[], limits: SessionLimits = {}): T {
   let { logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice } = model;
   const maxSocketMessages = limits.socketMessages ?? MAX_SOCKET_MESSAGES;
+  const maxStreamEvents = limits.streamEvents ?? MAX_STREAM_EVENTS;
   const stateOwned = new WeakSet<object>();
   const perfOwned = new WeakSet<object>();
   let logsCopied = false;
@@ -122,6 +163,31 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
     }
     return list[index] as NetworkEntry & { socket: SocketInfo };
   };
+  const ownedStreams = new Set<string>();
+  /** The entry at `index` with a stream of its own to change, started from its content type when it has none. */
+  const editableStream = (index: number): NetworkEntry & { stream: StreamInfo } => {
+    const list = editableNetwork();
+    const entry = list[index]!;
+    if (!ownedStreams.has(entry.id)) {
+      const format = entry.stream?.format ?? (entry.initiator === 'eventsource' ? 'sse' : streamFormat(contentTypeOf(entry.responseHeaders)));
+      const stream: StreamInfo = entry.stream
+        ? { ...entry.stream, events: entry.stream.events.slice(), ...(entry.stream.parser && { parser: copyParser(entry.stream.parser) }) }
+        : { format, events: [], dropped: 0, received: 0, bytes: 0 };
+      list[index] = { ...entry, stream };
+      ownedStreams.add(entry.id);
+    }
+    return list[index] as NetworkEntry & { stream: StreamInfo };
+  };
+  const addStreamEvents = (stream: StreamInfo, added: StreamEvent[]) => {
+    if (added.length === 0) return;
+    stream.events.push(...added);
+    stream.received += added.length;
+    if (stream.events.length > maxStreamEvents) {
+      const extra = stream.events.length - maxStreamEvents;
+      stream.events.splice(0, extra);
+      stream.dropped += extra;
+    }
+  };
 
   for (const event of events) {
     if (event.seq <= lastSeq) continue;
@@ -136,6 +202,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         break;
       case 'network.request': {
         const p = event.payload;
+        const operation = operationOf({ method: p.method, url: p.url, requestBody: p.body });
         editableNetwork().push({
           id: p.id,
           seq: event.seq,
@@ -145,7 +212,13 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           url: p.url,
           requestHeaders: p.headers,
           requestBody: p.body,
-          state: 'pending',
+          ...(operation && { operation }),
+          // Nothing follows a request the app sends one way.
+          state: p.oneWay ? 'done' : 'pending',
+          ...(p.oneWay && { oneWay: true as const }),
+          ...(p.queued !== undefined && { queued: p.queued }),
+          ...(p.keepalive && { keepalive: true as const }),
+          ...(p.observed && { observed: p.observed }),
         });
         break;
       }
@@ -165,7 +238,101 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           responseHeaders: p.headers,
           responseBody: p.body,
           duration: p.duration,
+          ...(p.cut && { cut: p.cut }),
+          ...(p.initiator && { initiator: p.initiator }),
+          ...(p.loaded && { loaded: true as const }),
         };
+        // A last line without a newline still counts once the body is in.
+        if (!p.streaming && entry.stream?.format === 'ndjson' && entry.stream.parser) {
+          const { stream } = editableStream(index);
+          addStreamEvents(stream, finishLines(stream.parser as { line: string }, event.ts));
+          delete stream.parser;
+        }
+        break;
+      }
+      case 'network.chunk': {
+        const p = event.payload;
+        const index = locate(p.id);
+        if (index < 0 || typeof p.text !== 'string') break;
+        const { stream } = editableStream(index);
+        stream.bytes += p.size ?? 0;
+        if (p.skipped) stream.skippedBytes = (stream.skippedBytes ?? 0) + p.skipped;
+        if (stream.format === 'sse') {
+          const parser = (stream.parser ??= newSseState()) as SseState;
+          addStreamEvents(stream, parseSse(parser, p.text, event.ts));
+          if (parser.hasId) stream.lastEventId = parser.id;
+        } else if (stream.format === 'ndjson') {
+          addStreamEvents(stream, parseLines((stream.parser ??= { line: '' }) as { line: string }, p.text, event.ts));
+        } else if (p.text !== '') {
+          addStreamEvents(stream, [{ ts: event.ts, data: p.text }]);
+        }
+        break;
+      }
+      case 'sse.connect': {
+        const p = event.payload;
+        editableNetwork().push({
+          id: p.id,
+          seq: event.seq,
+          ts: event.ts,
+          initiator: 'eventsource',
+          method: 'GET',
+          url: p.url,
+          requestHeaders: {},
+          state: 'pending',
+          stream: { format: 'sse', events: [], dropped: 0, received: 0, bytes: 0 },
+        });
+        ownedStreams.add(p.id);
+        break;
+      }
+      case 'sse.open': {
+        const index = locate(event.payload.id);
+        if (index < 0 || network[index]!.initiator !== 'eventsource') break;
+        const entry = editableStream(index);
+        entry.state = 'open';
+        delete entry.error;
+        entry.duration = event.payload.duration;
+        break;
+      }
+      case 'sse.events': {
+        const p = event.payload;
+        const index = locate(p.id);
+        if (index < 0 || network[index]!.initiator !== 'eventsource' || !Array.isArray(p.events)) break;
+        const { stream } = editableStream(index);
+        addStreamEvents(
+          stream,
+          p.events.map((item) => ({
+            ts: item.at,
+            ...(item.event && item.event !== 'message' && { event: item.event }),
+            data: item.data,
+            ...(item.lastEventId && { id: item.lastEventId }),
+          })),
+        );
+        const last = p.events.at(-1);
+        if (last?.lastEventId) stream.lastEventId = last.lastEventId;
+        if (p.skipped) {
+          stream.skippedEvents = (stream.skippedEvents ?? 0) + p.skipped;
+          stream.received += p.skipped;
+        }
+        break;
+      }
+      case 'sse.error': {
+        const index = locate(event.payload.id);
+        if (index < 0 || network[index]!.initiator !== 'eventsource') break;
+        const entry = editableStream(index);
+        if (event.payload.readyState === 2) {
+          entry.state = 'failed';
+          entry.error = 'The browser gave up on it';
+        } else {
+          entry.state = 'pending';
+          entry.stream.reconnects = (entry.stream.reconnects ?? 0) + 1;
+        }
+        break;
+      }
+      case 'sse.close': {
+        const index = locate(event.payload.id);
+        if (index < 0 || network[index]!.initiator !== 'eventsource') break;
+        const entry = editableStream(index);
+        if (entry.state !== 'failed') entry.state = 'done';
         break;
       }
       case 'network.error': {
@@ -179,6 +346,8 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           error: p.message,
           duration: p.duration,
           failure: { cause: p.cause, credentials: p.credentials, aborted: p.aborted, timeout: p.timeout },
+          ...(p.status !== undefined && { status: p.status }),
+          ...(p.headers && { responseHeaders: p.headers }),
         };
         break;
       }
@@ -290,6 +459,16 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
   if (logs.length > maxLogs) logs = logs.slice(-maxLogs);
   if (network.length > maxRequests) network = network.slice(-maxRequests);
   return { ...model, logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice };
+}
+
+function contentTypeOf(headers: Record<string, string> | undefined): string | undefined {
+  if (!headers) return undefined;
+  for (const [name, value] of Object.entries(headers)) if (name.toLowerCase() === 'content-type') return value;
+  return undefined;
+}
+
+function copyParser(parser: SseState | { line: string }): SseState | { line: string } {
+  return 'data' in parser ? { ...parser, data: parser.data.slice() } : { ...parser };
 }
 
 /** Responses usually belong to recent requests, so search from the end. */

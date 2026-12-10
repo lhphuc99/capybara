@@ -58,18 +58,41 @@ describe('setup guide', () => {
     const text = guide(dir);
     expect(text).toContain('Vite app, pnpm, TypeScript');
     expect(text).toContain('```sh\npnpm add @capybara-devtools/web\n```');
-    expect(text).toContain("Create src/capybara.ts:\n\n```ts\nimport { init } from '@capybara-devtools/web';\n\nif (import.meta.env.DEV) init({ appName: 'shop' });\n```");
-    expect(text).toContain("Make this the first line of src/main.tsx, above every other import:\n\n```ts\nimport './capybara';\n```");
+    // The plugin runs init() before the app's scripts, so there is no file to create and import first.
+    expect(text).toContain(
+      "## 2. Add the Vite plugin\n\nCreate vite.config.ts:\n\n```ts\nimport capybara from '@capybara-devtools/web/vite';\nimport { defineConfig } from 'vite';\n\nexport default defineConfig({\n  plugins: [capybara({ appName: 'shop' })],\n});\n```",
+    );
+    expect(text).not.toContain('capybara.ts:');
+    expect(text).not.toContain('Make this the first line');
     expect(text).toContain("if (import.meta.env.DEV) watchZustand(useCartStore, { name: 'cart' });");
     expect(text).toContain('if (import.meta.env.DEV) watchQueryClient(queryClient);');
-    expect(text).toContain('  watchSWR(SWRConfig);');
+    expect(text).toContain(
+      "**SWR**: for SWR's default cache, add this to src/main.tsx:\n\n```ts\nimport { watchSWR } from '@capybara-devtools/web';\nimport { SWRConfig } from 'swr';\n\nif (import.meta.env.DEV) watchSWR(SWRConfig);\n```",
+    );
     expect(text).toContain('(`pnpm dev`)');
     expect(text).toContain('Call list_sessions');
-    // Which functions ran in a slow interaction: Chrome samples only pages that send this header.
-    expect(text).toContain("send one header in vite.config: `server: { headers: { 'Document-Policy': 'js-profiling' } }`");
+    // Which functions ran in a slow interaction: the plugin sends the header Chrome samples pages for.
+    expect(text).toContain('It also sends `Document-Policy: js-profiling` from the dev server');
+    expect(text).toContain('pass the same `port` to capybara() in the Vite config');
     expect(text).not.toContain('**Redux');
-    expect(text).toContain('logs and requests made before it are missed, and Redux Toolkit');
     expect(text).not.toContain('claude mcp add');
+  });
+
+  it('adds the plugin next to the ones a Vite config has, and keeps a file that calls init() itself', () => {
+    const files = {
+      'package.json': { name: 'board', dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' }, devDependencies: { vite: '^8.0.0' } },
+      'index.html': VITE_HTML,
+      'src/main.tsx': '',
+      'vite.config.js': 'export default {};',
+    };
+    const text = guide(project(files));
+    expect(text).toContain(
+      "In vite.config.js, add the plugin next to the ones the config has:\n\n```js\nimport capybara from '@capybara-devtools/web/vite';\n\nexport default defineConfig({\n  plugins: [/* the plugins already there, */ capybara({ appName: 'board' })],\n});\n```",
+    );
+    const manual = guide(project({ ...files, 'src/capybara.js': "import { init } from '@capybara-devtools/web';" }));
+    expect(manual).not.toContain('Add the Vite plugin');
+    expect(manual).toContain("Make this the first line of src/main.tsx, above every other import:\n\n```js\nimport './capybara';\n```");
+    expect(manual).toContain("send one header in vite.config: `server: { headers: { 'Document-Policy': 'js-profiling' } }`");
   });
 
   it('adds a line for XState actors and MobX stores', () => {

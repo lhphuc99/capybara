@@ -1,15 +1,15 @@
-import type { BodyPreview } from '@capybara-devtools/protocol';
+import { streamFormat, type BodyPreview, type NetworkCut } from '@capybara-devtools/protocol';
 import type { PluginContext } from '../../client.js';
 import { errorMessage, now, randomId } from '../../utils.js';
 import { absoluteUrl, findHeader, headersToRecord, isTextual, previewRequestBody, textPreview } from './body.js';
+import { cutOf, forwardResponse, watchBody } from './stream.js';
 import type { Explanation } from './failure.js';
 import type { Settings } from './settings.js';
 
 export type FetchFunction = ((...args: unknown[]) => unknown) & { polyfill?: unknown };
 
-/** A body still arriving after this long, e.g. a streamed AI answer or a long poll, is reported as it comes. */
+/** A body still arriving after this long, e.g. a long poll or a slow answer, is sent in parts as it comes. */
 const STREAM_AFTER_MS = 500;
-const STREAM_EVERY_MS = 1_000;
 
 /**
  * whatwg-fetch marks itself `polyfill`. Bare React Native ships it as fetch, so every fetch is also an
@@ -44,7 +44,10 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
       url: request.url,
       headers: settings.redact(request.headers),
       body: request.body,
+      ...(request.keepalive && { keepalive: true as const }),
     });
+    // Often the page's last request: sent now, it is recorded before the page goes.
+    if (request.keepalive) ctx.flush?.();
     settings.timing?.track(id, request.url, start);
 
     let promise: Promise<Response>;
@@ -55,40 +58,30 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
       throw error;
     }
 
-    // Registered before the caller gets the promise, so the response is cloned before app code can read it.
-    promise.then(
+    // A promise of the SDK's own, which throws the app's error again: one the app does not catch still reaches
+    // `unhandledrejection`. The app gets the response once the SDK has copied or wrapped its body.
+    return promise.then(
       (response) => {
         try {
-          const duration = now() - start;
-          const headers = settings.redact(headersToRecord(response.headers));
-          const respond = (body: BodyPreview | undefined, streaming = false) =>
-            ctx.emit('network.response', {
-              id,
-              status: response.status,
-              statusText: response.statusText || undefined,
-              headers,
-              body,
-              duration,
-              ...(streaming && { streaming: true as const }),
-            });
-          readFetchBody(response, settings.maxBody, (partial) => respond(partial, true)).then(
-            (body) => respond(body),
-            () => respond(undefined),
-          );
+          return watchResponse(ctx, settings, response, { id, start, signal: request.signal });
         } catch {
-          // never surface SDK failures to the app
+          return response;
         }
       },
       (error: unknown) => {
-        const duration = now() - start;
-        const aborted = (error as { name?: string } | null)?.name === 'AbortError';
-        const fail = (explanation: Explanation) =>
-          ctx.emit('network.error', { id, duration, aborted, ...explanation, message: explanation.message ?? errorMessage(error) });
-        if (aborted) fail({});
-        else settings.failures.explain(request.url, request.credentials, fail);
+        try {
+          const duration = now() - start;
+          const aborted = (error as { name?: string } | null)?.name === 'AbortError';
+          const fail = (explanation: Explanation) =>
+            ctx.emit('network.error', { id, duration, aborted, ...explanation, message: explanation.message ?? errorMessage(error) });
+          if (aborted) fail({});
+          else settings.failures.explain(request.url, request.credentials, fail);
+        } catch {
+          // never surface SDK failures to the app
+        }
+        throw error;
       },
     );
-    return promise;
   };
 
   g.fetch = patched as typeof fetch;
@@ -99,6 +92,51 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
   };
 }
 
+interface Started {
+  id: string;
+  start: number;
+  signal: AbortSignal | undefined;
+}
+
+/** Records the response, and gives the app the one to read: the real one, or for a stream the SDK's over it. */
+function watchResponse(ctx: PluginContext, settings: Settings, response: Response, request: Started): Response {
+  const duration = now() - request.start;
+  const headers = settings.redact(headersToRecord(response.headers));
+  const contentType = response.headers.get('content-type') ?? undefined;
+  const respond = (body: BodyPreview | undefined, extra?: { streaming?: true; cut?: NetworkCut }) =>
+    ctx.emit('network.response', {
+      id: request.id,
+      status: response.status,
+      statusText: response.statusText || undefined,
+      headers,
+      body,
+      duration,
+      ...extra,
+    });
+  const format = streamFormat(contentType);
+  if (format !== 'text' && response.body && settings.streams && typeof TextDecoder !== 'undefined') {
+    const watch = watchBody({
+      emit: ctx.emit,
+      id: request.id,
+      start: request.start,
+      // An event stream's events are its parts; the beginning of an NDJSON body also ends its request, as other text.
+      keep: format === 'ndjson' ? settings.maxBody : 0,
+      live: true,
+      finish: ({ text, bytes, truncated, cut }) =>
+        respond(
+          format === 'sse' ? { kind: 'stream', contentType, size: bytes, summary: 'Event stream' } : { kind: 'text', text, size: bytes, truncated, contentType },
+          cut && { cut },
+        ),
+    });
+    const forwarded = forwardResponse(response, watch, request.signal);
+    if (forwarded !== response) {
+      respond(undefined, { streaming: true });
+      return forwarded;
+    }
+  }
+  readFetchBody(response, contentType, settings.maxBody, request, ctx.emit, respond);
+  return response;
+}
 function describeFetch(input: RequestInfo | URL, init: RequestInit | undefined, maxBody: number) {
   const RequestCtor = (globalThis as { Request?: typeof Request }).Request;
   const request = RequestCtor && input instanceof RequestCtor ? input : undefined;
@@ -112,59 +150,78 @@ function describeFetch(input: RequestInfo | URL, init: RequestInit | undefined, 
     body = { kind: 'stream', summary: 'Request body (not captured)' };
   }
   const credentials = (init?.credentials ?? request?.credentials) === 'include';
-  return { url: absoluteUrl(url), method, headers, body, credentials };
+  const keepalive = (init?.keepalive ?? request?.keepalive) === true;
+  const signal = (init?.signal ?? request?.signal) || undefined;
+  return { url: absoluteUrl(url), method, headers, body, credentials, keepalive, signal };
 }
 
-/** `onProgress` gets what came so far of a body that takes a while, then again every second while more comes. */
-async function readFetchBody(
+/**
+ * Reads a copy of the body, for the last `network.response`. A body still arriving after STREAM_AFTER_MS, as a long
+ * poll or a slow answer, is sent in parts from then on; one stopped before its end keeps what came, marked cut.
+ */
+function readFetchBody(
   response: Response,
+  contentType: string | undefined,
   maxBody: number,
-  onProgress: (partial: BodyPreview | undefined) => void,
-): Promise<BodyPreview | undefined> {
-  const contentType = response.headers.get('content-type') ?? undefined;
+  request: Started,
+  emit: PluginContext['emit'],
+  respond: (body: BodyPreview | undefined, extra?: { streaming?: true; cut?: NetworkCut }) => void,
+): void {
   const declared = Number(response.headers.get('content-length') ?? Number.NaN);
   const size = Number.isFinite(declared) ? declared : undefined;
-  if (!response.body) return undefined;
-  if (contentType && /^text\/event-stream/i.test(contentType)) {
-    return { kind: 'stream', contentType, summary: 'Event stream' };
+  if (!response.body) return respond(undefined);
+  if (streamFormat(contentType) === 'sse') return respond({ kind: 'stream', contentType, summary: 'Event stream' });
+  if (!isTextual(contentType)) return respond({ kind: 'binary', contentType, size, summary: contentType ?? 'Binary' });
+  if (typeof TextDecoder === 'undefined') {
+    response
+      .clone()
+      .text()
+      .then(
+        (text) => respond(textPreview(text, maxBody, contentType)),
+        () => respond(undefined),
+      );
+    return;
   }
-  if (!isTextual(contentType)) return { kind: 'binary', contentType, size, summary: contentType ?? 'Binary' };
-  if (typeof TextDecoder === 'undefined') return textPreview(await response.clone().text(), maxBody, contentType);
 
-  // Read only up to the limit, then cancel our branch; the app's branch of the tee is unaffected.
-  const reader = response.clone().body!.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let bytes = 0;
-  let truncated = false;
-  let reported = 0;
-  const report = () => {
-    reported = now();
-    onProgress(text === '' ? undefined : { kind: 'text', text, size: bytes, contentType });
-  };
-  const timer = setTimeout(report, STREAM_AFTER_MS);
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      text += decoder.decode(value, { stream: true });
-      if (text.length > maxBody) {
-        truncated = true;
-        break;
-      }
-      if (reported > 0 && now() - reported >= STREAM_EVERY_MS) report();
-    }
-    if (!truncated) text += decoder.decode();
-  } finally {
-    clearTimeout(timer);
-    if (truncated) reader.cancel().catch(() => {});
+    reader = response.clone().body!.getReader();
+  } catch {
+    return respond(undefined);
   }
-  return {
-    kind: 'text',
-    text: truncated ? text.slice(0, maxBody) : text,
-    size: truncated ? size : bytes,
-    truncated,
-    contentType,
+  let full = false;
+  const watch = watchBody({
+    emit,
+    id: request.id,
+    start: request.start,
+    keep: maxBody,
+    live: false,
+    finish: ({ text, bytes, truncated, cut }) =>
+      respond({ kind: 'text', text, size: truncated && full ? size : bytes, truncated, contentType }, cut && { cut }),
+  });
+  const timer = setTimeout(() => {
+    respond(undefined, { streaming: true });
+    watch.goLive();
+  }, STREAM_AFTER_MS);
+  const read = async () => {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        watch.read(value);
+        if (watch.kept() >= maxBody) {
+          // Enough for the record: our copy stops here, the app's goes on.
+          full = true;
+          reader.cancel().catch(() => {});
+          break;
+        }
+      }
+      watch.end();
+    } catch (error) {
+      watch.end(cutOf(error, request.signal));
+    } finally {
+      clearTimeout(timer);
+    }
   };
+  void read();
 }

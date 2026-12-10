@@ -6,7 +6,20 @@ Browser SDK for [Capybara](https://github.com/lhphuc99/capybara#readme): sends y
 npm install @capybara-devtools/web
 ```
 
-Call `init()` in a file of its own, and import that file on the first line of your entry file so early logs and requests are captured:
+With Vite, add the plugin:
+
+```ts
+// vite.config.ts
+import capybara from '@capybara-devtools/web/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+export default defineConfig({ plugins: [react(), capybara({ appName: 'My web app' })] });
+```
+
+While the dev server runs, it puts `init()` in the page before your own scripts, so everything from the first log is recorded; `vite build` leaves the SDK out unless you pass `build: true`. Other plain options of `init()` go in `init: { … }`; [the README](https://github.com/lhphuc99/capybara#web-react-vite-nextjs-client) has the rest.
+
+Without Vite, call `init()` in a file of its own, and import that file on the first line of your entry file so early logs and requests are captured:
 
 ```ts
 // capybara.ts
@@ -36,7 +49,7 @@ Then run `npx capybara-devtools` (or open the desktop app) to see the data. If C
 
 ## State
 
-The State tab shows Redux, Zustand, XState, MobX, TanStack Query, SWR and React Context. `init()` picks up Redux Toolkit's `configureStore()`, zustand stores made with `devtools()` and React Context providers on its own, as long as it runs before your store modules load. The rest take one line each:
+The State tab shows Redux, Zustand, XState, MobX, TanStack Query, SWR and React Context, and Valtio and Jotai through their Redux DevTools integration. `init()` picks up Redux Toolkit's `configureStore()`, stores made with zustand's or Valtio's `devtools()`, jotai-devtools' `useAtomsDevtools()` and React Context providers on its own, as long as it runs before your store modules load. The rest take one line each:
 
 ```ts
 import { watchMobX, watchQueryClient, watchSWR, watchXState, watchZustand } from '@capybara-devtools/web';

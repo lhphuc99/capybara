@@ -1,6 +1,7 @@
 import type { StateChangePayload, StateStoreInfo } from '@capybara-devtools/protocol';
 import type { StateSink, StoreDriver } from './index.js';
 import { register, unregister } from './registry.js';
+import { libraryOfCaller, type ConnectLibrary } from './connect-library.js';
 
 /** What Capybara reads of a Redux store. Redux 4 and 5 stores and Redux Toolkit's fit. */
 export interface ReduxStoreLike {
@@ -70,7 +71,7 @@ const EXPLICIT = Symbol.for('capybara.reduxEnhancer');
 const MAX_SENT = 20;
 /** On the stack while `replaceReducer` runs: its `@@redux/REPLACE` goes around the wrapped dispatch. */
 const REPLACING = {};
-const LABELS = { redux: 'Redux store', zustand: 'zustand', xstate: 'XState actor', mobx: 'MobX store' } as const;
+const LABELS = { redux: 'Redux store', zustand: 'zustand', xstate: 'XState actor', mobx: 'MobX store', valtio: 'Valtio store', jotai: 'Jotai atoms', devtools: 'Store' } as const;
 
 /**
  * Stores being watched, by `getState`. Redux Toolkit and the enhancers further out pass that function on as it
@@ -213,7 +214,7 @@ function createShim(real: Extension | undefined, realCompose: AnyFunction | unde
     connect(options: object) {
       // The extension writes an instanceId and a default name into the options it is given.
       const theirs = real?.connect?.(copy(options));
-      const ours = connection(copy(options), 'zustand');
+      const ours = connection(copy(options), libraryOfCaller(new Error().stack));
       return theirs !== null && typeof theirs === 'object' ? tee(theirs, ours) : ours;
     },
     send(action: unknown, state: unknown, options?: unknown, instanceId?: unknown) {
@@ -302,7 +303,7 @@ function tee(theirs: Partial<Connection>, ours: Connection): Connection {
  * A store per `connect()`. The library sends its whole state with each action, so the driver keeps only the
  * last one. `send` may come before `init`, e.g. from persist hydrating synchronously.
  */
-function connection(options: Record<string, unknown>, library: 'redux' | 'zustand'): Connection {
+function connection(options: Record<string, unknown>, library: 'redux' | ConnectLibrary): Connection {
   const name = nameOf(options);
   const filters = filtersOf(options);
   let state: unknown;

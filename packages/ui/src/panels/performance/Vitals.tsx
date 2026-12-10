@@ -20,6 +20,7 @@ import {
 import { BigBar, Legend, RatingPill, Track } from './charts';
 import { interactionStory } from './Interactions';
 import { usePlaces } from './locate';
+import { MetricInfo } from './MetricInfo';
 import { shiftKey } from './Shifts';
 import { HighlightButton, supports, type PerfContext } from './shared';
 import { OpenSourceButton, PlaceLink } from './Source';
@@ -60,14 +61,17 @@ export function Vitals({ ctx, selected, onSelect }: { ctx: PerfContext; selected
         if (!metric) {
           const why = missing(ctx, name);
           return (
-            <div key={name} className="pf-card" title={`${METRIC_NAMES[name]}: ${why.text}${why.more ?? ''}`}>
-              <span className="pf-card-head">
-                <span className="pf-card-name">{name}</span>
-                <span className="state-pill muted">{why.pill}</span>
-              </span>
-              <span className="pf-card-value missing">—</span>
-              <span className="pf-track" />
-              <span className="pf-card-sub">{why.text}</span>
+            <div key={name} className="pf-vital">
+              <div className="pf-card" title={`${METRIC_NAMES[name]}: ${why.text}${why.more ?? ''}`}>
+                <span className="pf-card-head">
+                  <span className="pf-card-name">{name}</span>
+                  <span className="state-pill muted">{why.pill}</span>
+                </span>
+                <span className="pf-card-value missing">—</span>
+                <span className="pf-track" />
+                <span className="pf-card-sub">{why.text}</span>
+              </div>
+              <NameInfo name={name} />
             </div>
           );
         }
@@ -80,35 +84,52 @@ export function Vitals({ ctx, selected, onSelect }: { ctx: PerfContext; selected
         const waits = then && 'wait' in then ? then : undefined;
         const waiting = waits ? ` The baseline measured ${formatMetric(name, ctx.baseline!.metrics[name]!)}; to compare, ${waits.wait}.` : '';
         return (
-          <button
-            key={name}
-            type="button"
-            className="pf-card"
-            aria-pressed={selected === name}
-            title={`${METRIC_NAMES[name]}: ${formatMetric(name, metric.value)}. Click for what it is made of.${waiting}`}
-            onClick={() => onSelect(selected === name ? null : name)}
-          >
-            <span className="pf-card-head">
-              <span className="pf-card-name">{name}</span>
-              <RatingPill rating={metric.rating} />
-            </span>
-            <span className="pf-card-value">
-              {number}
-              {unit && <small>{unit}</small>}
-              {delta && (
-                <span className={`pf-delta ${delta.better ? 'better' : 'worse'}`} title={`The baseline measured ${formatMetric(name, before!)}`}>
-                  {delta.text} <span className="pf-delta-from">from {formatMetric(name, before!)}</span>
-                </span>
-              )}
-              {/* Not the baseline's number: beside a page that has not done the same yet, it would read as a gain. */}
-              {waits && <span className="pf-delta pf-delta-wait">{waits.hint}</span>}
-            </span>
-            <Track name={name} value={metric.value} />
-            <span className="pf-card-sub">{cause ?? METRIC_NAMES[name]}</span>
-          </button>
+          <div key={name} className="pf-vital">
+            <button
+              type="button"
+              className="pf-card"
+              aria-pressed={selected === name}
+              title={`${METRIC_NAMES[name]}: ${formatMetric(name, metric.value)}. Click for what it is made of.${waiting}`}
+              onClick={() => onSelect(selected === name ? null : name)}
+            >
+              <span className="pf-card-head">
+                <span className="pf-card-name">{name}</span>
+                <RatingPill rating={metric.rating} />
+              </span>
+              <span className="pf-card-value">
+                {number}
+                {unit && <small>{unit}</small>}
+                {delta && (
+                  <span className={`pf-delta ${delta.better ? 'better' : 'worse'}`} title={`The baseline measured ${formatMetric(name, before!)}`}>
+                    {delta.text} <span className="pf-delta-from">from {formatMetric(name, before!)}</span>
+                  </span>
+                )}
+                {/* Not the baseline's number: beside a page that has not done the same yet, it would read as a gain. */}
+                {waits && <span className="pf-delta pf-delta-wait">{waits.hint}</span>}
+              </span>
+              <Track name={name} value={metric.value} />
+              <span className="pf-card-sub">{cause ?? METRIC_NAMES[name]}</span>
+            </button>
+            <NameInfo name={name} />
+          </div>
         );
       })}
     </div>
+  );
+}
+
+/**
+ * The (i) of a card, right after its name. A card is a button and cannot hold another, so the (i) lies over the
+ * card's head, in a row that starts with an unseen copy of the name to take the name's room.
+ */
+function NameInfo({ name }: { name: PerfMetricName }) {
+  return (
+    <span className="pf-info-row">
+      <span className="pf-info-spacer" aria-hidden="true">
+        {name}
+      </span>
+      <MetricInfo name={name} />
+    </span>
   );
 }
 
@@ -274,6 +295,7 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
         <strong>
           {metric.name} {formatMetric(metric.name, metric.value)}
         </strong>
+        <MetricInfo name={metric.name} />
         <RatingPill rating={metric.rating} />
         <span className="note">{goodText(metric.name)}</span>
         <div className="pane-actions">

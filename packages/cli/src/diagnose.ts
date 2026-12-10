@@ -226,19 +226,115 @@ export async function diagnoseRequest(input: DiagnoseInput): Promise<NetworkDiag
   return result('ok', `The server allows ${origin} when asked with OPTIONS. Capybara did not send the ${method} again, since that could change data, so it cannot see that answer: if it lacks Access-Control-Allow-Origin (common for error responses), the browser hides it. Other causes: ${ELSEWHERE}.`);
 }
 
-function exchange(method: string, url: URL, headers: Record<string, string>, insecure: boolean): Promise<Answer> {
+/** This computer as an Android emulator's apps reach it: the emulator's own alias, and Genymotion's. */
+const EMULATOR_HOSTS = new Set(['10.0.2.2', '10.0.3.2']);
+
+/**
+ * The URL as this computer reaches what the app reached: an Android emulator calls this computer 10.0.2.2, which
+ * from here is 127.0.0.1. `note` says so when it is rewritten.
+ */
+export function urlFromHere(url: string, device: { android: boolean; emulator?: boolean }): { url: string; note?: string } {
+  if (!device.android || device.emulator === false) return { url };
+  try {
+    const parsed = new URL(url);
+    if (!EMULATOR_HOSTS.has(parsed.hostname)) return { url };
+    const alias = parsed.hostname;
+    parsed.hostname = '127.0.0.1';
+    return { url: parsed.href, note: `${alias} is this computer as the Android emulator sees it, so Capybara asked 127.0.0.1.` };
+  } catch {
+    return { url };
+  }
+}
+
+/** Headers worth a line when a URL is checked on its own: what the body is, where it goes, and why it was refused. */
+const TOLD_HEADERS = ['content-type', 'content-length', 'location', 'www-authenticate', 'cache-control', 'server'];
+const BODY_EXCERPT = 2_048;
+
+/**
+ * Asks for a URL from the computer Capybara runs on, as anyone would: without the app's headers or cookies. Whether
+ * it answers, through which redirects, with which status and headers, and how its body starts when it is text. For
+ * what native code loads, as React Native's <Image>, which no inspector records; no CORS rules apply to it.
+ */
+export async function checkUrl(input: { url: string; method?: 'GET' | 'HEAD' }): Promise<NetworkDiagnosis> {
+  const checks: DiagnosisCheck[] = [];
+  const sent: string[] = [];
+  const result = (verdict: NetworkDiagnosis['verdict'], summary: string): NetworkDiagnosis => ({ verdict, summary, checks, sent });
+  const method = input.method ?? 'GET';
+  let target: URL;
+  try {
+    target = new URL(input.url);
+  } catch {
+    return result('unknown', 'The URL could not be parsed.');
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return result('unknown', `Only http and https URLs can be checked, not ${target.protocol}`);
+  const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80));
+  if (BAD_PORTS.has(port)) return result('unknown', `Capybara does not connect to port ${port}, which is reserved for other protocols.`);
+  for (let hop = 0; ; hop++) {
+    sent.push(`${method} ${target.href} (without the app's headers or cookies)`);
+    let answer: Answer & { body?: string };
+    try {
+      answer = await exchange(method, target, {}, false, method === 'GET' ? BODY_EXCERPT : 0);
+    } catch (error) {
+      const why = describeNetworkError(error, target);
+      checks.push({ label: 'Connection', outcome: 'fail', detail: `${why}.` });
+      return result('unreachable', `${why}, from this computer too.`);
+    }
+    const location = answer.status >= 300 && answer.status < 400 ? answer.header('location')[0] : undefined;
+    const next = location === undefined ? undefined : parseUrl(location, target);
+    const told = TOLD_HEADERS.flatMap((name) => answer.header(name).map((value) => `${name}: ${value}`));
+    const label = hop === 0 ? 'Response' : `Redirect ${hop}`;
+    checks.push({
+      label,
+      outcome: answer.status >= 400 ? 'fail' : 'info',
+      detail: `${hop === 0 ? '' : `${target.href}: `}${describeStatus(answer)}${told.length > 0 ? `; ${told.join('; ')}` : ''}`,
+    });
+    if (answer.body) checks.push({ label: 'Body', outcome: 'info', detail: answer.body });
+    if (next && (next.protocol === 'http:' || next.protocol === 'https:') && hop < MAX_REDIRECTS) {
+      target = next;
+      continue;
+    }
+    const type = answer.header('content-type')[0];
+    if (answer.status >= 200 && answer.status < 300) {
+      return result('ok', `It answers ${describeStatus(answer)}${type ? ` (${type})` : ''} from this computer, without the app's credentials. If the app still fails to load it, the app's request differs: its headers or cookies, the device's network, or a URL that has expired since.`);
+    }
+    return result(
+      'status',
+      `It answers ${describeStatus(answer)} from this computer too, without the app's credentials${answer.body ? ', and says why in its body (below)' : ''}. A signed URL may have expired, the file may not be public, or the server may want a header or cookie the app does not send.`,
+    );
+  }
+}
+
+/** `excerpt`: characters of a text body to read; the rest, and any other body, is not downloaded. */
+function exchange(method: string, url: URL, headers: Record<string, string>, insecure: boolean, excerpt = 0): Promise<Answer & { body?: string }> {
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
     const request = client.request(url, { method, headers, agent: false, rejectUnauthorized: !insecure }, (response) => {
-      clearTimeout(timer);
       const values = new Map<string, string[]>();
       for (let i = 0; i < response.rawHeaders.length; i += 2) {
         const name = response.rawHeaders[i]!.toLowerCase();
         values.set(name, [...(values.get(name) ?? []), response.rawHeaders[i + 1]!.trim()]);
       }
-      // Only the headers matter; a large body is not worth downloading.
-      response.destroy();
-      resolve({ status: response.statusCode ?? 0, header: (name) => values.get(name) ?? [] });
+      const answer = { status: response.statusCode ?? 0, header: (name: string) => values.get(name) ?? [] };
+      const type = answer.header('content-type')[0] ?? '';
+      if (excerpt === 0 || !/^text\/|json|xml|html/i.test(type)) {
+        clearTimeout(timer);
+        response.destroy();
+        resolve(answer);
+        return;
+      }
+      let body = '';
+      const done = () => {
+        clearTimeout(timer);
+        response.destroy();
+        resolve({ ...answer, body: body.slice(0, excerpt).trim() });
+      };
+      response.setEncoding('utf8');
+      response.on('data', (part: string) => {
+        body += part;
+        if (body.length >= excerpt) done();
+      });
+      response.on('end', done);
+      response.on('error', done);
     });
     const timer = setTimeout(() => request.destroy(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })), TIMEOUT_MS);
     request.on('error', (error) => {

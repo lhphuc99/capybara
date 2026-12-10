@@ -1,15 +1,12 @@
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { useMemo, useRef, useState, type ReactNode, type KeyboardEvent } from 'react';
+import { graphqlSocketLabel, isGraphqlSocket } from '@capybara-devtools/protocol';
+import { useMemo, useState, type ReactNode } from 'react';
 import { SearchInput } from '../../components/SearchInput';
-import { useFollow } from '../../follow';
 import { decodeSocketIo, formatBytes, formatDuration, formatTime, makeMatcher } from '../../format';
-import { useListKeys } from '../../listKeys';
 import type { NetworkEntry, SocketInfo, SocketMessage } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
+import { MessageList, type MessageRowContent } from './MessageList';
 
 export type SocketEntry = NetworkEntry & { socket: SocketInfo };
-
-const MESSAGE_ROW_HEIGHT = 24;
 
 export function SocketDetail({ entry, onClose, resize }: { entry: SocketEntry; onClose: () => void; resize: ReactNode }) {
   const [tab, setTab] = useState<'messages' | 'general'>('messages');
@@ -46,40 +43,21 @@ function SocketMessages({ entry }: { entry: SocketEntry }) {
   const [direction, setDirection] = useState<'all' | 'sent' | 'received'>('all');
   const [query, setQuery] = useState('');
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const socketIo = entry.url.includes('/socket.io/');
+  const graphql = isGraphqlSocket(socket.protocol);
   const matcher = useMemo(() => makeMatcher(query), [query]);
   const visible = useMemo(
     () =>
       socket.messages.filter(
         (message) =>
           (direction === 'all' || message.direction === direction) &&
-          (!matcher || matcher.test(message.data.text ?? message.data.summary ?? '')),
+          (!matcher || matcher.test(`${(graphql && graphqlSocketLabel(message.data.text)) || ''} ${message.data.text ?? message.data.summary ?? ''}`)),
       ),
-    [socket.messages, direction, matcher],
+    [socket.messages, direction, matcher, graphql],
   );
   const selected = selectedSeq === null ? undefined : socket.messages.find((message) => message.seq === selectedSeq);
-
-  const virtualizer = useVirtualizer({
-    count: visible.length,
-    getScrollElement: () => listRef.current,
-    estimateSize: () => MESSAGE_ROW_HEIGHT,
-    overscan: 20,
-    getItemKey: (index) => visible[index]!.seq,
-    useFlushSync: false,
-  });
-
-  const { onScroll, onWheel } = useFollow(listRef, virtualizer.getTotalSize(), MESSAGE_ROW_HEIGHT);
-
-  const seqs = useMemo(() => visible.map((message) => message.seq), [visible]);
-  const onRowKey = useListKeys({
-    listRef,
-    keys: seqs,
-    scrollToIndex: (index) => virtualizer.scrollToIndex(index),
-    onMove: setSelectedSeq,
-    onActivate: (seq) => setSelectedSeq((current) => (current === seq ? null : seq)),
-  });
-  const tabbable = selectedSeq !== null && seqs.includes(selectedSeq) ? selectedSeq : seqs.at(-1);
+  const keys = useMemo(() => visible.map((message) => message.seq), [visible]);
+  const rowAt = (index: number) => messageRow(visible[index]!, socketIo, graphql);
 
   return (
     <div className="ws-pane">
@@ -109,78 +87,36 @@ function SocketMessages({ entry }: { entry: SocketEntry }) {
           <strong>{socket.messages.length === 0 ? 'No messages yet' : 'No matching messages'}</strong>
         </div>
       ) : (
-        <div className="ws-list" ref={listRef} role="listbox" aria-label="Messages" onScroll={onScroll} onWheel={onWheel}>
-          <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
-            {virtualizer.getVirtualItems().map((item) => {
-              const message = visible[item.index]!;
-              return (
-                <MessageRow
-                  key={item.key}
-                  message={message}
-                  index={item.index}
-                  top={item.start}
-                  socketIo={socketIo}
-                  selected={message.seq === selectedSeq}
-                  tabbable={message.seq === tabbable}
-                  onSelect={() => setSelectedSeq(message.seq === selectedSeq ? null : message.seq)}
-                  onKey={onRowKey}
-                />
-              );
-            })}
-          </div>
-        </div>
+        <MessageList keys={keys} rowAt={rowAt} label="Messages" selected={selectedSeq} onSelect={setSelectedSeq} />
       )}
       {selected && <MessageView key={selected.seq} message={selected} socketIo={socketIo} />}
     </div>
   );
 }
 
-function MessageRow({
-  message,
-  index,
-  top,
-  socketIo,
-  selected,
-  tabbable,
-  onSelect,
-  onKey,
-}: {
-  message: SocketMessage;
-  index: number;
-  top: number;
-  socketIo: boolean;
-  selected: boolean;
-  tabbable: boolean;
-  onSelect: () => void;
-  onKey: (event: KeyboardEvent, index: number) => void;
-}) {
+function messageRow(message: SocketMessage, socketIo: boolean, graphql: boolean): MessageRowContent {
   const { data } = message;
   const decoded = socketIo && data.text !== undefined ? decodeSocketIo(data.text) : undefined;
+  const operation = graphql ? graphqlSocketLabel(data.text) : undefined;
   const preview =
     data.text === undefined
       ? `${data.summary ?? data.kind} message`
       : decoded
         ? `${decoded.label}${decoded.payload ? ` ${decoded.payload}` : ''}`
-        : data.text;
-  return (
-    <div
-      role="option"
-      aria-selected={selected}
-      tabIndex={tabbable ? 0 : -1}
-      data-row={message.seq}
-      className={`ws-row ${message.direction}${selected ? ' selected' : ''}`}
-      style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: MESSAGE_ROW_HEIGHT, transform: `translateY(${top}px)` }}
-      onClick={onSelect}
-      onKeyDown={(event) => onKey(event, index)}
-    >
+        : operation
+          ? `${operation}  ${data.text}`
+          : data.text;
+  return {
+    className: message.direction,
+    lead: (
       <span className="ws-dir" role="img" aria-label={message.direction}>
         {message.direction === 'sent' ? '↑' : '↓'}
       </span>
-      <span className="ws-preview">{preview.slice(0, 300)}</span>
-      <span className="num muted">{formatBytes(data.size)}</span>
-      <span className="num muted">{formatTime(message.ts)}</span>
-    </div>
-  );
+    ),
+    preview,
+    size: data.size,
+    time: formatTime(message.ts),
+  };
 }
 
 function MessageView({ message, socketIo }: { message: SocketMessage; socketIo: boolean }) {

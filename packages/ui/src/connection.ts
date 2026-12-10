@@ -2,6 +2,7 @@ import {
   COMMAND_TIMEOUT_MS,
   DEFAULT_PORT,
   VIEWER_PATH,
+  type AppCommands,
   type CommandResult,
   type NetworkDiagnosis,
   type PerformanceCommands,
@@ -105,6 +106,11 @@ export function diagnose(sessionId: string, requestId: string): Promise<NetworkD
   return request((id) => ({ t: 'diagnose', id, sessionId, requestId }), 60_000);
 }
 
+/** Asks the server for a URL from its computer, with nothing of the app's: for what no inspector records. */
+export function checkUrl(sessionId: string, url: string): Promise<NetworkDiagnosis> {
+  return request((id) => ({ t: 'diagnose', id, sessionId, url, method: 'GET' }), 60_000);
+}
+
 /** Asks the server to read the Flutter app at this Dart VM service address; resolves to the app's name. */
 export function attachFlutter(uri: string): Promise<{ appName: string }> {
   return request((id) => ({ t: 'attach', id, uri }), 20_000);
@@ -132,6 +138,14 @@ export function perfCommand<M extends keyof PerformanceCommands>(
   params: PerformanceCommands[M]['params'],
 ): Promise<PerformanceCommands[M]['result']> {
   return command(sessionId, 'performance', method, params);
+}
+
+export function appCommand<M extends keyof AppCommands>(
+  sessionId: string,
+  method: M,
+  params: AppCommands[M]['params'],
+): Promise<AppCommands[M]['result']> {
+  return command(sessionId, 'app', method, params);
 }
 
 /** Maps places in scripts the page loaded to source files, through the dev server's source maps; null where it can't. */

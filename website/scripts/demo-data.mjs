@@ -144,6 +144,50 @@ function webEvents() {
   ok('r9', 52, { cartId: 'c_88', items: 4 });
   request('r10', 'GET', `${site}/api/products/snack-mochi-03`);
   ok('r10', 29, { id: 'snack-mochi-03', name: 'Yuzu mochi, 6 pieces', price: 7.25, stock: 18 });
+
+  // An answer streamed as server-sent events, as the Anthropic Messages API sends them, a few words a part, as the
+  // SDK passes them on (at most one part each 100 ms).
+  add(40, 'network.request', {
+    id: 'r11',
+    initiator: 'fetch',
+    method: 'POST',
+    url: `${site}/api/assistant`,
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: json({ question: 'Which tea goes with yuzu mochi?' }),
+  });
+  const streamHeaders = { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' };
+  add(212, 'network.response', { id: 'r11', status: 200, statusText: 'OK', duration: 212, headers: streamHeaders, streaming: true });
+  const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  let streamed = 0;
+  const part = (afterMs, text) => {
+    streamed += Buffer.byteLength(text);
+    add(afterMs, 'network.chunk', { id: 'r11', text, size: Buffer.byteLength(text) });
+  };
+  part(
+    3,
+    sse('message_start', { type: 'message_start', message: { id: 'msg_01', model: 'demo-model', role: 'assistant' } }) +
+      sse('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }) +
+      sse('ping', { type: 'ping' }),
+  );
+  const words = 'Roasted hojicha. Its toasty, mellow taste sets off the citrus of the yuzu, and it has little caffeine, so it suits an afternoon snack.'.split(' ');
+  for (let i = 0; i < words.length; i += 3) {
+    const deltas = words.slice(i, i + 3).map((word, j) => sse('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${i + j ? ' ' : ''}${word}` } }));
+    part(i % 2 ? 118 : 101, deltas.join(''));
+  }
+  part(
+    104,
+    sse('content_block_stop', { type: 'content_block_stop', index: 0 }) +
+      sse('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 31 } }) +
+      sse('message_stop', { type: 'message_stop' }),
+  );
+  add(1, 'network.response', {
+    id: 'r11',
+    status: 200,
+    statusText: 'OK',
+    duration: 212,
+    headers: streamHeaders,
+    body: { kind: 'stream', contentType: streamHeaders['content-type'], size: streamed, summary: 'Event stream' },
+  });
   return events;
 }
 
@@ -471,16 +515,29 @@ function perfEvents() {
   frame(4_220, 82, 32, [script('dispatchDiscreteEvent', reactDom, 'BUTTON.onclick', 4_221, 64, { char: 412_330 })]);
 
   const commit = (start, duration, components) => at(start + duration + 400, 'perf.render', { commits: [{ start, duration, components }] });
-  const time = (name, self, total, count, mounts) => ({ name, self, total, count, ...(mounts && { mounts }) });
+  const time = (name, self, total, count, mounts, why) => ({ name, self, total, count, ...(mounts && { mounts }), ...(why && { why }) });
+  // Why a component rendered again, as the SDK sums it up over the updates it looked at (at most 50 a commit).
+  const parent = (by, sampled = 1) => ({ sampled, parent: sampled, props: 0, state: 0, context: 0, by });
+  const own = { sampled: 1, parent: 0, props: 0, state: 1, context: 0 };
+  const prop = (name, kind, sampled = 1) => ({ sampled, parent: 0, props: sampled, state: 0, context: 0, changed: [{ name, kind, count: sampled }] });
   commit(640, 48, [time('App', 6, 48, 1, 1), time('ProductList', 22, 30, 1, 1), time('ProductCard', 12, 14, 24, 24), time('NavBar', 4, 4, 1, 1)]);
   commit(1_990, 64, [time('ProductList', 28, 58, 1), time('ProductRow', 16, 24, 1_200, 1_200), time('PriceTag', 4, 4, 1_200, 1_200), time('App', 2, 64, 1)]);
-  commit(3_530, 70, [time('ProductList', 28, 66, 1), time('FilterChips', 6, 6, 1), time('App', 3, 70, 1)]);
-  commit(4_230, 46, [time('FilterChips', 9, 9, 1), time('ProductList', 22, 34, 1), time('App', 2, 46, 1)]);
-  for (const [start, duration] of [[5_026, 30], [5_316, 38], [6_142, 152]]) commit(start, duration, [time('SearchBox', 7, 7, 1), time('ProductList', duration - 14, duration - 9, 1), time('App', 2, duration, 1)]);
-  commit(8_452, 236, [time('ProductList', 180, 228, 1), time('ProductRow', 36, 48, 1_200), time('PriceTag', 12, 12, 1_200), time('Toolbar', 4, 4, 1), time('App', 2, 236, 1)]);
+  commit(3_530, 70, [time('ProductList', 28, 66, 1, 0, prop('filter', 'value')), time('FilterChips', 6, 6, 1, 0, own), time('App', 3, 70, 1, 0, own)]);
+  commit(4_230, 46, [time('FilterChips', 9, 9, 1, 0, own), time('ProductList', 22, 34, 1, 0, prop('filter', 'value')), time('App', 2, 46, 1, 0, own)]);
+  for (const [start, duration] of [[5_026, 30], [5_316, 38], [6_142, 152]]) {
+    commit(start, duration, [time('SearchBox', 7, 7, 1, 0, own), time('ProductList', duration - 14, duration - 9, 1, 0, prop('query', 'value')), time('App', 2, duration, 1, 0, own)]);
+  }
+  commit(8_452, 236, [
+    time('ProductList', 180, 228, 1, 0, own),
+    time('ProductRow', 36, 48, 1_200, 0, prop('onSelect', 'function', 50)),
+    time('PriceTag', 12, 12, 1_200, 0, parent('ProductRow', 50)),
+    time('Toolbar', 4, 4, 1, 0, parent('App')),
+    time('App', 2, 236, 1, 0, own),
+  ]);
   commit(10_630, 96, [time('CartPanel', 58, 84, 1, 1), time('CartLine', 22, 26, 3, 3), time('App', 2, 96, 1)]);
-  commit(11_236, 44, [time('Quantity', 6, 6, 1), time('CartPanel', 30, 38, 1), time('App', 1, 44, 1)]);
-  commit(11_908, 40, [time('Quantity', 5, 5, 1), time('CartPanel', 28, 35, 1), time('App', 1, 40, 1)]);
+  const cartContext = { sampled: 1, parent: 0, props: 0, state: 0, context: 1 };
+  commit(11_236, 44, [time('Quantity', 6, 6, 1, 0, own), time('CartPanel', 30, 38, 1, 0, cartContext), time('App', 1, 44, 1, 0, parent('CartProvider'))]);
+  commit(11_908, 40, [time('Quantity', 5, 5, 1, 0, own), time('CartPanel', 28, 35, 1, 0, cartContext), time('App', 1, 40, 1, 0, parent('CartProvider'))]);
   commit(12_300, 70, [time('Checkout', 44, 66, 1, 1), time('App', 2, 70, 1)]);
 
   // A minute of samples while the monitor was open: the heap steps up when the cart opens.

@@ -10,14 +10,15 @@ import { receive, type NetworkEntry } from '../src/store';
 import profilesJson from '../../protocol/test/fixtures/perf/profiles.json?raw';
 import { BUNDLE, SAVE, event, pageEvents, perfSession, productionEvents, safariEvents } from './perf-fixture';
 
-const { send, perfCommand, locate, editSource, takeBaseline } = vi.hoisted(() => ({
+const { send, perfCommand, locate, editSource, takeBaseline, appCommand } = vi.hoisted(() => ({
   send: vi.fn(() => true),
+  appCommand: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ reloading: true })),
   perfCommand: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ found: true })),
   locate: vi.fn(async (..._args: unknown[]): Promise<unknown> => []),
   editSource: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
   takeBaseline: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
 }));
-vi.mock('../src/connection', () => ({ send, perfCommand, locate, editSource, takeBaseline, stateCommand: vi.fn(), storageCommand: vi.fn(), diagnose: vi.fn(), attachFlutter: vi.fn() }));
+vi.mock('../src/connection', () => ({ send, perfCommand, locate, editSource, takeBaseline, appCommand, stateCommand: vi.fn(), storageCommand: vi.fn(), diagnose: vi.fn(), attachFlutter: vi.fn() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -82,6 +83,46 @@ describe('the Performance overview', () => {
     expect(text('.pf-explain')).toContain('2.6 s of it waiting for the server to start sending it');
   });
 
+  it('says what each Web Vital measures from the (i) beside its name, without opening the card', async () => {
+    await render();
+    const info = (name: string) => container.querySelector<HTMLElement>(`.pf-vitals button[aria-label="What ${name} measures"]`);
+    // As a pointer presses: the mousedown is what closes a note open elsewhere.
+    const press = (element: Element | null | undefined) =>
+      act(async () => {
+        element!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        (element as HTMLElement).click();
+      });
+    expect(['LCP', 'INP', 'CLS', 'FCP', 'TTFB'].map((name) => info(name)?.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'false', 'false']);
+    expect(container.querySelector('.pf-info-note')).toBeNull();
+
+    await press(info('LCP'));
+    expect(info('LCP')!.getAttribute('aria-expanded')).toBe('true');
+    expect(text('.pf-info-note')).toBe(
+      'Largest Contentful PaintWhen the largest image or block of text in view finished painting, counted from the start of the page load. It stands for the moment the main content shows.Good: 2.5 s or less · Poor: over 4 s, by Google’s thresholds.',
+    );
+    // The note is said to a screen reader as it opens, and the card under the (i) was not pressed.
+    expect(container.querySelector('.pf-info-note')!.closest('[role=status]')!.id).toBe(info('LCP')!.getAttribute('aria-controls'));
+    expect(container.querySelector('.pf-explain')).toBeNull();
+
+    await press(info('CLS'));
+    expect(text('.pf-info-note')).toContain('Good: 0.1 or less · Poor: over 0.25');
+    await press(info('INP'));
+    expect(text('.pf-info-note')).toContain('Good: 200 ms or less · Poor: over 500 ms');
+
+    // Escape closes the note alone: what is selected stays for the next press.
+    await press(all('.pf-vitals .pf-card')[0]);
+    await press(info('TTFB'));
+    expect(all('.pf-info-note')).toHaveLength(1);
+    await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(container.querySelector('.pf-info-note')).toBeNull();
+    expect(container.querySelector('.pf-explain')).not.toBeNull();
+    // Where a Web Vital is explained, its name has the (i) too.
+    await press(container.querySelector('.pf-explain button[aria-label="What LCP measures"]'));
+    expect(text('.pf-explain .pf-info-note')).toContain('Largest Contentful Paint');
+    await act(async () => void document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    expect(container.querySelector('.pf-info-note')).toBeNull();
+  });
+
   it('says whose measurements these are: under the overview, and where a Web Vital is explained', async () => {
     await render();
     expect(text('.pf-measured')).toBe(
@@ -101,10 +142,26 @@ describe('the Performance overview', () => {
     expect(panel('Slowest resources').querySelector('.note')?.textContent).toBe('2 dev-server modules hidden');
     expect(panel('Layout shifts').textContent).toContain('1 shift right after input, not counted');
     expect(panel('Most render time').querySelector('.pf-prow')?.textContent).toContain('ProductRow×3,000');
+    expect(panel('Most render time').querySelector('.note')?.textContent).toBe('1 commit');
 
     await click(panel('Longest frames').querySelectorAll('.pf-prow')[1]);
     expect(container.querySelector('.pf-subbar .tab[aria-selected=true]')?.textContent).toBe('Frames2');
     expect(text('.pf-dtitle')).toBe('Long frame · 120 ms');
+  });
+
+  it('says why a component rendered, beside its name and in its detail', async () => {
+    const why = { sampled: 50, parent: 46, props: 4, state: 0, context: 0, changed: [{ name: 'onSelect', kind: 'function' as const, count: 4 }], by: 'ProductList' };
+    await render([...pageEvents(), event('perf.render', { commits: [{ start: 9_000, duration: 300, components: [{ name: 'ProductRow', self: 280, total: 280, count: 3_000, why }] }] })]);
+    await view('Renders');
+    await click(find('.chip', 'Components'));
+    const row = all('.pf-body [role=option]').find((element) => element.textContent?.startsWith('ProductRow'));
+    expect(row?.querySelector('.pf-why-label')?.textContent).toBe('parent rendered');
+    await click(row);
+    const section = (title: string) => all('.section').find((element) => element.querySelector('h3')?.textContent?.startsWith(title))!;
+    const tableRows = (title: string) => [...section(title).querySelectorAll('.pf-crow:not(.pf-chead)')].map((element) => element.textContent);
+    expect(section('Why it rendered').querySelector('h3')?.textContent).toBe('Why it rendered 50 updates looked at');
+    expect(tableRows('Why it rendered')).toEqual(['Same props; ProductList rendered92%46', 'Props changed8%4']);
+    expect(tableRows('Props that changed')).toEqual(['onSelecta new function4']);
   });
 
   it('says it was measured on a development build, and how to measure a production one', async () => {
@@ -130,6 +187,17 @@ describe('the Performance overview', () => {
     await render();
     await click(find('.toolbar button', 'Clear'));
     expect(send).toHaveBeenCalledWith({ t: 'clear', sessionId: 'web1', scope: 'perf' });
+  });
+
+  it('reloads the page where its SDK can, to measure it from its start', async () => {
+    await render();
+    expect(find('.toolbar button', 'Reload page')).toBeUndefined();
+    await render(pageEvents(), { plugins: ['performance', 'app'] });
+    await click(find('.toolbar button', 'Reload page'));
+    expect(appCommand).toHaveBeenCalledWith('web1', 'reload', undefined);
+    // Offline, there is nothing to reload.
+    await render(pageEvents(), { plugins: ['performance', 'app'] }, false);
+    expect(find('.toolbar button', 'Reload page')).toBeUndefined();
   });
 
   it('highlights the element a metric points at in the page', async () => {
@@ -727,7 +795,7 @@ describe('what to fix', () => {
 
   it('lists what to fix, most at stake first, the first one open with why, how and where', async () => {
     await render();
-    expect(titles()).toEqual(['Pressing “Slow click (300 ms)” spends 924 ms in JavaScript', 'ProductRow renders 3,000 times for one click', 'The LCP image takes long to download']);
+    expect(titles()).toEqual(['Pressing “Slow click (300 ms)” spends 924 ms in JavaScript', 'ProductRow mounts 3,000 times for one click', 'The LCP image takes long to download']);
     expect(all('.pf-fix .pf-fix-stake').map((stake) => stake.textContent)).toEqual(['INP · up to 924 ms', 'INP · up to 603 ms', 'LCP · up to 2.61 s']);
     const open = container.querySelector('.pf-fix-row.open')!;
     expect(open.querySelector('.pf-fix-why')?.textContent).toBe('onSlowSave in Performance and what it set off run for 924 ms; React renders for 615 ms, most of it in ProductRow (603 ms).');

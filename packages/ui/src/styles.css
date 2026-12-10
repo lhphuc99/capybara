@@ -29,6 +29,8 @@
   --syntax-muted: #6e7781;
   --lib-xstate: #0f766e;
   --lib-mobx: #c2410c;
+  --lib-valtio: #be185d;
+  --lib-jotai: #4d7c0f;
   --lib-riverpod: #0891b2;
   --lib-bloc: #2563eb;
   --lib-watch: #7c3aed;
@@ -76,6 +78,8 @@
   --syntax-muted: #8b949e;
   --lib-xstate: #2dd4bf;
   --lib-mobx: #fb923c;
+  --lib-valtio: #f472b6;
+  --lib-jotai: #a3e635;
   --lib-riverpod: #22d3ee;
   --lib-bloc: #60a5fa;
   --lib-watch: #a78bfa;
@@ -1074,6 +1078,25 @@ code {
   color: var(--info);
 }
 
+.tone-warn .net-status {
+  color: var(--warn);
+}
+
+.net-op {
+  margin-left: 8px;
+  color: var(--text-muted);
+}
+
+.net-op-errors {
+  margin-left: 8px;
+  color: var(--warn);
+}
+
+.gql-query {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 .tone-error .net-status,
 .tone-error .net-path,
 .tone-error .entry-key {
@@ -1211,6 +1234,19 @@ code {
 
 .ws-row.selected {
   background: var(--bg-selected);
+}
+
+.ws-list.events .ws-row {
+  grid-template-columns: minmax(60px, 150px) minmax(0, 1fr) 64px 72px;
+}
+
+.ev-label {
+  color: var(--info);
+  white-space: nowrap;
+}
+
+.ev-dropped {
+  margin: 4px 12px;
 }
 
 .ws-row.sent .ws-dir {
@@ -1550,6 +1586,14 @@ code {
 
 .state-dot.mobx {
   background: var(--lib-mobx);
+}
+
+.state-dot.valtio {
+  background: var(--lib-valtio);
+}
+
+.state-dot.jotai {
+  background: var(--lib-jotai);
 }
 
 .state-dot.tanstack-query {
@@ -2022,7 +2066,8 @@ code {
   border-radius: var(--radius);
 }
 
-.picker-attach-head {
+.picker-attach-head,
+.picker-action {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr);
   align-items: center;
@@ -2040,11 +2085,13 @@ code {
 }
 
 .picker-attach-head:hover,
-.picker-attach-head[aria-expanded='true'] {
+.picker-attach-head[aria-expanded='true'],
+.picker-action:hover {
   background: var(--bg-hover);
 }
 
-.picker-attach-head svg {
+.picker-attach-head svg,
+.picker-action svg {
   color: var(--text-muted);
 }
 
@@ -2876,13 +2923,108 @@ button.pf-card:hover {
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
+  min-height: 18px;
 }
 
-.pf-card-name {
+.pf-card-name,
+.pf-info-spacer {
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 650;
   letter-spacing: 0.05em;
+}
+
+/* A card and the (i) of its name. A card is a button and cannot hold another, so the (i) lies over the card's head:
+   a row at the head's place, which starts with an unseen copy of the name. */
+.pf-vital {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.pf-info-row {
+  position: absolute;
+  /* The card's padding and border. */
+  top: 9px;
+  left: 13px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  pointer-events: none;
+}
+
+.pf-info-spacer {
+  visibility: hidden;
+}
+
+.pf-info {
+  position: relative;
+  display: inline-flex;
+  pointer-events: auto;
+}
+
+.pf-info-button {
+  position: relative;
+  display: grid;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-faint);
+  place-items: center;
+}
+
+/* Easier to hit than its 16px. */
+.pf-info-button::after {
+  position: absolute;
+  inset: -4px;
+  content: '';
+}
+
+.pf-info-button:hover,
+.pf-info-button[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.pf-info-button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.pf-info-note {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  padding-top: 6px;
+}
+
+.pf-info-text {
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+}
+
+.pf-info-text strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pf-info-rating {
+  color: var(--text-muted);
 }
 
 .pf-card-value {
@@ -3634,6 +3776,16 @@ button.pf-prow:hover {
   text-transform: uppercase;
 }
 
+.pf-crow.pf-reason {
+  grid-template-columns: minmax(0, 1.7fr) minmax(90px, 1fr) 62px;
+}
+
+.pf-why-label {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 .pf-crow.top {
   background: color-mix(in srgb, var(--chart-1) 7%, transparent);
 }
@@ -4362,6 +4514,11 @@ button.pf-loc-open:hover {
 
   .pf-card {
     padding: 7px 10px;
+  }
+
+  .pf-info-row {
+    top: 8px;
+    left: 11px;
   }
 
   .pf-card-value {

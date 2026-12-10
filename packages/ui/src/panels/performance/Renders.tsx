@@ -1,10 +1,10 @@
-import { topComponents, type ComponentTotals, type PerfCommitEntry } from '@capybara-devtools/protocol';
+import { topComponents, type ComponentTotals, type PerfCommitEntry, type PerfRenderWhy, type PropChangeKind } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { commitSearchText, formatAt, formatMs, targetLabel } from '../../perf';
 import { Duration, HBar } from './charts';
 import { PerfList } from './PerfList';
-import { ComponentsSection } from './sections';
+import { ComponentsSection, WhyLabel } from './sections';
 import { DetailHead, KeyValues, Split, clockOf, filtered, type PerfContext } from './shared';
 
 export type RenderMode = 'commits' | 'components';
@@ -83,7 +83,10 @@ export function RendersView({
         }
         row={(entry) => (
           <>
-            <span>{entry.name}</span>
+            <span>
+              {entry.name}
+              <WhyLabel why={entry.why} />
+            </span>
             <span className="num pf-muted">{entry.count.toLocaleString('en-US')}</span>
             <span className="num pf-muted">{entry.commits}</span>
             <span className="pf-hbar-cell">
@@ -181,7 +184,7 @@ function ComponentDetail({ ctx, component, onClose }: { ctx: PerfContext; compon
   const max = rows[0]?.time?.self ?? 0;
   return (
     <>
-      <DetailHead title={component.name} note={`${component.commits} commits`} onClose={onClose} />
+      <DetailHead title={component.name} note={component.commits === 1 ? '1 commit' : `${component.commits} commits`} onClose={onClose} />
       <div className="detail-body">
         <section className="section">
           <h3>Component</h3>
@@ -189,11 +192,12 @@ function ComponentDetail({ ctx, component, onClose }: { ctx: PerfContext; compon
             rows={[
               ['Self time', `${formatMs(component.self)} in all`],
               ['Total', `${formatMs(component.total)}, children included`],
-              ['Renders', `${component.count.toLocaleString('en-US')} instances in ${component.commits} commits`],
+              ['Renders', `${component.count.toLocaleString('en-US')} instances in ${component.commits === 1 ? '1 commit' : `${component.commits} commits`}`],
               component.mounts > 0 && ['Mounts', component.mounts.toLocaleString('en-US')],
             ]}
           />
         </section>
+        {component.why && <WhySections why={component.why} />}
         <section className="section">
           <h3>
             Commits it rendered in <span className="pf-h3note">the slowest first</span>
@@ -219,6 +223,72 @@ function ComponentDetail({ ctx, component, onClose }: { ctx: PerfContext; compon
           </div>
         </section>
       </div>
+    </>
+  );
+}
+
+const REASONS: Array<{ key: 'parent' | 'props' | 'state' | 'context'; label: (why: PerfRenderWhy) => string }> = [
+  { key: 'parent', label: (why) => `Same props; ${why.by ?? 'a component above'} rendered` },
+  { key: 'props', label: () => 'Props changed' },
+  { key: 'state', label: () => 'Own state, or a store it reads' },
+  { key: 'context', label: () => 'A context it reads changed' },
+];
+
+const KIND_TEXT: Record<PropChangeKind, string> = {
+  function: 'a new function',
+  object: 'a new object or array',
+  children: 'new child elements',
+  value: 'a new value',
+};
+
+function WhySections({ why }: { why: PerfRenderWhy }) {
+  const rows = REASONS.map((reason) => ({ label: reason.label(why), count: why[reason.key] }))
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count);
+  return (
+    <>
+      <section className="section">
+        <h3>
+          Why it rendered <span className="pf-h3note">{why.sampled.toLocaleString('en-US')} updates looked at</span>
+        </h3>
+        <div className="pf-ctable">
+          <div className="pf-crow pf-reason pf-chead">
+            <span>Reason</span>
+            <span>Share</span>
+            <span className="num">Updates</span>
+          </div>
+          {rows.map((row) => (
+            <div key={row.label} className="pf-crow pf-reason">
+              <span title={row.label}>{row.label}</span>
+              <span className="pf-hbar-cell">
+                <HBar value={row.count} max={why.sampled} width={70} />
+                {Math.round((row.count / why.sampled) * 100)}%
+              </span>
+              <span className="num pf-muted">{row.count.toLocaleString('en-US')}</span>
+            </div>
+          ))}
+        </div>
+        <p className="note">Up to 50 updates of a component in each commit are compared with its render before; mounts are left out. Props are compared by identity, without reading what they hold.</p>
+      </section>
+      {why.changed && why.changed.length > 0 && (
+        <section className="section">
+          <h3>Props that changed</h3>
+          <div className="pf-ctable">
+            <div className="pf-crow pf-reason pf-chead">
+              <span>Prop</span>
+              <span>Each time</span>
+              <span className="num">Updates</span>
+            </div>
+            {why.changed.map((prop) => (
+              <div key={`${prop.kind} ${prop.name}`} className="pf-crow pf-reason">
+                <span title={prop.name}>{prop.name}</span>
+                <span className="pf-muted">{KIND_TEXT[prop.kind]}</span>
+                <span className="num pf-muted">{prop.count.toLocaleString('en-US')}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }

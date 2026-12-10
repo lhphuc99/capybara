@@ -128,6 +128,53 @@ describe('what to fix', () => {
     expect(rulesOf(check([click(5_000, 5, 100, 50)]))).toEqual([]);
   });
 
+  it('says why a component rendered that many times, from the updates the SDK looked at', () => {
+    const rerender = (component: Record<string, unknown>) =>
+      find(
+        check(
+          [
+            click(8_000, 10, 360, 50),
+            event('perf.render', { commits: [{ start: 8_100, duration: 236, components: [{ name: 'ProductRow', self: 120, total: 160, count: 3_000, ...component }] }] }),
+          ],
+          { production: false },
+        ),
+        'rerender',
+      );
+    const why = (fields: Record<string, unknown>) => ({ sampled: 50, parent: 0, props: 0, state: 0, context: 0, ...fields });
+    const head = 'Pressing “Buy” renders ProductRow 3,000 times, 120 ms of its own. In 50 of the 50 updates Capybara looked at';
+
+    const parent = rerender({ why: why({ parent: 50, by: 'ProductList' }) });
+    expect(parent.title).toBe('ProductRow renders 3,000 times for one click');
+    expect(parent.why).toBe(`${head}, its props were the same as before: it rendered only because ProductList did.`);
+    expect(parent.fix).toEqual(['Wrap ProductRow in memo, so it skips renders whose props are the same.', 'Keep long lists virtualized, so only the rows in view render.']);
+
+    const unstable = rerender({
+      why: why({ props: 50, changed: [{ name: 'onSelect', kind: 'function', count: 50 }, { name: 'style', kind: 'object', count: 50 }, { name: 'children', kind: 'children', count: 20 }] }),
+    });
+    expect(unstable.why).toBe(`${head}, it got new functions or objects as props: onSelect (a new function), style (a new object), children (new elements).`);
+    expect(unstable.fix.slice(0, 2)).toEqual([
+      'Make them once where what they hold does not change: useCallback for onSelect; useMemo (or a constant outside the component) for style, children.',
+      'Then wrap ProductRow in memo, so it skips renders whose props are the same.',
+    ]);
+
+    const values = rerender({ why: why({ props: 50, changed: [{ name: 'selectedId', kind: 'value', count: 50 }, { name: 'onSelect', kind: 'function', count: 50 }] }) });
+    expect(values.why).toBe(`${head}, its props changed: selectedId.`);
+    expect(values.fix[0]).toContain('pass it just that (as selected={item.id === selectedId} rather than selectedId)');
+    const spread = why({ props: 50, changed: ['a', 'b', 'c', 'd', 'e'].map((name) => ({ name, kind: 'value', count: 10 })) });
+    expect(rerender({ why: spread }).why).toBe(`${head}, its props changed: a, b, c, d, e.`);
+    expect(rerender({ why: why({ props: 50 }) }).why).toBe(`${head}, its props changed.`);
+
+    expect(rerender({ why: why({ state: 50 }) }).why).toBe(`${head}, it rendered on its own: a state or a store it reads changed.`);
+    expect(rerender({ why: why({ state: 50 }) }).fix[0]).toContain('useShallow in Zustand');
+    expect(rerender({ why: why({ context: 40, parent: 10 }) }).why).toBe(
+      'Pressing “Buy” renders ProductRow 3,000 times, 120 ms of its own. In 40 of the 50 updates Capybara looked at, a context it reads changed.',
+    );
+
+    const mounted = rerender({ mounts: 3_000 });
+    expect(mounted.title).toBe('ProductRow mounts 3,000 times for one click');
+    expect(mounted.fix[0]).toBe('Keep long lists virtualized, so only the rows in view render.');
+  });
+
   it('finds layout forced mid-script and pauses that stop the page', () => {
     const result = check([
       frame(1_000, 200, 150, [script({ url: `${SITE}/list.js`, fn: 'measureRows', start: 1_001, duration: 180, forcedLayout: 45 })]),

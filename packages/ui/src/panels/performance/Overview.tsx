@@ -116,7 +116,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
         <Panel
           title="Most render time"
           rows={components.length}
-          note={lists.commits.length > 0 ? count(lists.commits.length, 'commits') : undefined}
+          note={lists.commits.length > 0 ? count(lists.commits.length, lists.commits.length === 1 ? 'commit' : 'commits') : undefined}
           onAll={open('renders')}
           empty={renderNote(ctx) ?? 'No React renders over 1 ms yet.'}
         >
@@ -134,7 +134,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
         <Panel
           title="Slowest resources"
           rows={resources.length}
-          note={hidden > 0 ? `${hidden} dev-server modules hidden` : count(lists.resources.length, 'in all')}
+          note={hidden > 0 ? `${hidden} dev-server ${hidden === 1 ? 'module' : 'modules'} hidden` : count(lists.resources.length, 'in all')}
           onAll={open('resources')}
           empty={hidden > 0 ? 'Only dev-server modules so far.' : 'Nothing loaded yet.'}
         >

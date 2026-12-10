@@ -1,4 +1,5 @@
 import type { PerfBaseline } from './perf-model.js';
+import type { PerfRenderWhy } from './render-why.js';
 import { isPubPackage, type LatestVersions } from './versions.js';
 
 /** Bump on breaking changes to any message shape below; the server rejects mismatched clients. */
@@ -71,6 +72,17 @@ export function readsWithoutSdk(info: Pick<SessionInfo, 'sdk'>): boolean {
   return name === METRO_SDK || name === FLUTTER_VM_SDK;
 }
 
+/** Sessions of one app on one device, as each reload or restart of an app starts a new session. */
+export function sameApp(a: Pick<SessionMeta, 'info' | 'address'>, b: Pick<SessionMeta, 'info' | 'address'>): boolean {
+  return (
+    a.info.appName === b.info.appName &&
+    a.info.platform === b.info.platform &&
+    a.info.device?.model === b.info.device?.model &&
+    a.info.userAgent === b.info.userAgent &&
+    a.address === b.address
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Serialized values
 // ---------------------------------------------------------------------------
@@ -134,7 +146,8 @@ export interface LogPayload {
 }
 
 /** Through Metro, `other` is a request reported without the JS stack that tells fetch from XHR, as Expo Go reports them. */
-export type NetworkInitiator = 'fetch' | 'xhr' | 'image' | 'other';
+/** `eventsource`: the browser's EventSource; `beacon`: navigator.sendBeacon, whose response the app never sees. */
+export type NetworkInitiator = 'fetch' | 'xhr' | 'image' | 'eventsource' | 'beacon' | 'other';
 
 export interface BodyPreview {
   /** Only `text` and `form` bodies carry `text`; the rest are described by `summary`. */
@@ -154,6 +167,38 @@ export interface NetworkRequestPayload {
   url: string;
   headers: Record<string, string>;
   body?: BodyPreview;
+  /** The app never sees a response, as with sendBeacon: none follows. */
+  oneWay?: true;
+  /** What sendBeacon returned: false when the browser would not queue the data, as past 64 KiB. */
+  queued?: boolean;
+  /** A fetch with `keepalive`, which may go on after the page is gone. */
+  keepalive?: true;
+  /**
+   * Seen only through a component's events, as an image React Native's native code loaded: no headers, no body, and
+   * a status only when the error gave one.
+   */
+  observed?: 'events';
+}
+
+/**
+ * The part of a response body that arrived since the last one, for a body still coming in: a stream of events, a long
+ * answer. Its `ts` is when the first byte of it came. The `network.response` that ends the request follows.
+ */
+export interface NetworkChunkPayload {
+  id: string;
+  text: string;
+  /** Bytes it came in. */
+  size: number;
+  /** Bytes after these that the SDK left out, past what one part carries. */
+  skipped?: number;
+}
+
+/** Why a response's body stopped before its end, after its headers came. */
+export interface NetworkCut {
+  reason: 'cancelled' | 'aborted' | 'failed';
+  message?: string;
+  /** Milliseconds from the start of the request. */
+  after: number;
 }
 
 export interface NetworkResponsePayload {
@@ -165,10 +210,17 @@ export interface NetworkResponsePayload {
   /** Milliseconds from request start to response headers. */
   duration: number;
   /**
-   * The body is still arriving: `body` holds what came so far, and another `network.response` for the request
-   * follows with all of it. Older viewers take the first one as the whole response until the next comes.
+   * The body is still arriving, and another `network.response` for the request follows with all of it. SDKs since
+   * 0.10 send its parts as `network.chunk` and no `body` here; older ones sent what came so far each second.
+   * Older viewers take the first one as the whole response until the next comes.
    */
   streaming?: true;
+  /** The body stopped before its end; `body` holds what came. */
+  cut?: NetworkCut;
+  /** What the request turned out to be once its response came, as an image told by its content type. */
+  initiator?: NetworkInitiator;
+  /** The body loaded, as an image does, and its status is not known: `status` is 0. */
+  loaded?: true;
 }
 
 /**
@@ -187,6 +239,10 @@ export interface NetworkErrorPayload {
   cause?: NetworkFailureCause;
   /** Cookies were sent cross-origin, which CORS allows only with Access-Control-Allow-Credentials. */
   credentials?: boolean;
+  /** The HTTP status of an answer the app refused, as an image that got a 403. */
+  status?: number;
+  /** That answer's headers, when the app was given them. */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -270,12 +326,16 @@ export type StateLibrary =
   | 'zustand'
   | 'xstate'
   | 'mobx'
+  | 'valtio'
+  | 'jotai'
   | 'tanstack-query'
   | 'swr'
   | 'context'
   | 'riverpod'
   | 'bloc'
-  | 'watch';
+  | 'watch'
+  /** Stores another library, or the app, reports through the Redux DevTools extension's connect(). */
+  | 'devtools';
 
 /** Keys from the root of a store's state or an entry's data, e.g. `['todos', 0, 'title']`. */
 export type StatePath = Array<string | number>;
@@ -709,6 +769,8 @@ export interface PerfComponentTime {
   count: number;
   /** How many of them mounted rather than updated. */
   mounts?: number;
+  /** Why its updates rendered, from React's development build. */
+  why?: PerfRenderWhy;
 }
 
 export interface PerfCommit {
@@ -765,11 +827,44 @@ export interface PerfSamplesPayload {
   samples: Array<{ t: number; values: Record<string, number> }>;
 }
 
+/** An EventSource the app created. Later `sse.*` events refer to it by `id`. */
+export interface SseConnectPayload {
+  id: string;
+  url: string;
+  withCredentials?: boolean;
+}
+
+export interface SseOpenPayload {
+  id: string;
+  /** Milliseconds from creation, or from the last error when it connected again. */
+  duration: number;
+}
+
+/** Events the app's listeners were given, as the browser parsed them: named events only when the app listens to them. */
+export interface SseEventsPayload {
+  id: string;
+  events: Array<{ event: string; data: string; lastEventId: string; at: number }>;
+  /** Events left out, past what one part carries. */
+  skipped?: number;
+}
+
+export interface SseErrorPayload {
+  id: string;
+  /** 0: the browser will connect again; 2: it gave up, as on a status other than 200 or a wrong content type. */
+  readyState: number;
+}
+
+export interface SseClosePayload {
+  id: string;
+}
+
 export interface EventPayloads {
   log: LogPayload;
   'network.request': NetworkRequestPayload;
   'network.response': NetworkResponsePayload;
   'network.error': NetworkErrorPayload;
+  /** Kept apart from logs and requests by the server, with WebSocket messages, so a busy stream cannot push them out. */
+  'network.chunk': NetworkChunkPayload;
   /** Often after the request's last `network.response`: the browser reports timing once the body is in. */
   'network.timing': NetworkTimingPayload;
   'ws.connect': WebSocketConnectPayload;
@@ -777,6 +872,11 @@ export interface EventPayloads {
   'ws.message': WebSocketMessagePayload;
   'ws.error': WebSocketErrorPayload;
   'ws.close': WebSocketClosePayload;
+  'sse.connect': SseConnectPayload;
+  'sse.open': SseOpenPayload;
+  'sse.events': SseEventsPayload;
+  'sse.error': SseErrorPayload;
+  'sse.close': SseClosePayload;
   'storage.change': StorageChangePayload;
   /** The server keeps the latest one of each store in the history, through `clear` too. */
   'state.store': { store: StateStoreInfo };
@@ -893,6 +993,19 @@ export interface PerformanceCommands {
   profile: { params: { hold: boolean }; result: { state: NonNullable<PerfEnvPayload['profiler']>['state'] } };
 }
 
+// ---------------------------------------------------------------------------
+// App commands
+// ---------------------------------------------------------------------------
+
+/**
+ * `plugin: 'app'` commands, keyed by method. SDKs that can run them list `app` in `SessionInfo.plugins`; older ones
+ * and apps read without an SDK cannot.
+ */
+export interface AppCommands {
+  /** Reload the page or the app's JavaScript, as its reload does, just after answering. It comes back as a new session. */
+  reload: { params: undefined; result: { reloading: true } };
+}
+
 /** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */
 export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number };
 
@@ -968,6 +1081,11 @@ export interface ServerInfo {
   log?: string;
   /** This viewer may have source files opened in the editor (`edit`): only viewers on this computer may. Missing from older servers. */
   edit?: boolean;
+  /**
+   * What `clear` clears on its own. Missing from servers before 0.10, which clear `state` and `perf` on their own
+   * and everything for any other scope.
+   */
+  clear?: ClearScope[];
 }
 
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
@@ -979,24 +1097,33 @@ export interface DiagnosisCheck {
 
 /** The result of a `diagnose` request: the server repeats the request's CORS steps from the dev machine. */
 export interface NetworkDiagnosis {
-  verdict: 'cors' | 'unreachable' | 'ok' | 'unknown';
+  /** `status`: the server answers with an error status, from Capybara's computer too. */
+  verdict: 'cors' | 'unreachable' | 'status' | 'ok' | 'unknown';
   summary: string;
   checks: DiagnosisCheck[];
   /** Requests the server sent, e.g. "OPTIONS https://api.example.com/me". */
   sent: string[];
 }
 
+/**
+ * Part of what a session recorded: `logs`, `network` (requests and WebSocket messages; sockets still open stay, so
+ * their next messages have a row), `state` (the state timeline; registered stores stay) or `perf` (performance
+ * entries; the Web Vitals of each navigation stay, as they belong to the page load).
+ */
+export type ClearScope = 'logs' | 'network' | 'state' | 'perf';
+
 export type ViewerToServer =
   /** `parts` asks for the history in parts; servers before 0.5.1 send it in one message whatever its size. */
   | { t: 'history'; sessionId: string; parts?: true }
   | { t: 'command'; id: string; sessionId: string; plugin: string; method: string; params?: unknown }
   /** Answered with a CommandResult whose `result` is a NetworkDiagnosis. */
-  | { t: 'diagnose'; id: string; sessionId: string; requestId: string }
+  /** A recorded request by `requestId`, or a `url` asked for on its own (viewers on the server's computer only). */
+  | { t: 'diagnose'; id: string; sessionId: string; requestId?: string; url?: string; method?: 'GET' | 'HEAD' }
   /**
-   * `scope: 'state'` clears only the state timeline, `'perf'` only performance entries (not the Web Vitals of each
-   * navigation). Servers that do not know a scope clear everything.
+   * Without a scope, clears everything the session recorded but the sockets still open, which stay without their
+   * messages. Servers that do not know a scope clear everything: `ServerInfo.clear` lists the ones a server knows.
    */
-  | { t: 'clear'; sessionId: string; scope?: 'state' | 'perf' }
+  | { t: 'clear'; sessionId: string; scope?: ClearScope }
   /**
    * Map script positions of a web session to its source files, through the source maps of the page's dev server on
    * this computer. Answered with a CommandResult whose `result` is `Array<SourcePosition | null>`, in order.
@@ -1035,16 +1162,19 @@ export type ServerToViewer =
   /** Every part but the last has `more`. */
   | { t: 'history'; sessionId: string; events: CapybaraEvent[]; more?: true }
   | { t: 'events'; sessionId: string; events: CapybaraEvent[] }
-  | { t: 'cleared'; sessionId: string; scope?: 'state' | 'perf' }
+  | { t: 'cleared'; sessionId: string; scope?: ClearScope }
   | CommandResult;
 
 export * from './dart-stack.js';
 export * from './limits.js';
+export * from './operation.js';
 export * from './perf-insights.js';
 export * from './perf-model.js';
 export * from './perf-timeline.js';
 export * from './profile-model.js';
+export * from './render-why.js';
 export * from './session-model.js';
+export * from './sse.js';
 export * from './state-model.js';
 export * from './values.js';
 export * from './versions.js';

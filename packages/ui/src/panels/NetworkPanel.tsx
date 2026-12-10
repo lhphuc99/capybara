@@ -1,22 +1,23 @@
-import { isFlutterSession } from '@capybara-devtools/protocol';
+import { isFlutterSession, operationLabel } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { EmptyMessage } from '../components/EmptyMessage';
 import { ColumnHandle, ResizeHandle, useColumnWidth, usePaneWidth } from '../components/ResizeHandle';
 import { SearchInput } from '../components/SearchInput';
 import { useFollow } from '../follow';
-import { formatBytes, formatClock, formatDuration, isFetchOrXhr, makeMatcher, responseSize, splitUrl, statusTone } from '../format';
+import { formatBytes, formatClock, formatDuration, isFetchOrXhr, makeMatcher, responseErrors, responseSize, splitUrl, statusTone } from '../format';
 import { useListKeys } from '../listKeys';
 import { clearSession, type NetworkEntry, type SessionState } from '../store';
 import { RequestDetail } from './network/RequestDetail';
 import { SocketDetail, type SocketEntry } from './network/SocketDetail';
 
-type Filter = 'all' | 'fetch-xhr' | 'ws' | 'failed';
+type Filter = 'all' | 'fetch-xhr' | 'ws' | 'streams' | 'failed';
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'fetch-xhr', label: 'Fetch/XHR' },
   { id: 'ws', label: 'WS' },
+  { id: 'streams', label: 'Streams' },
   { id: 'failed', label: 'Failed' },
 ];
 
@@ -36,6 +37,7 @@ function contentText(entry: NetworkEntry): string {
       entry.responseBody?.text,
       entry.error,
       ...(entry.socket?.messages.map((message) => message.data.text) ?? []),
+      ...(entry.stream?.events.map((event) => event.data) ?? []),
     ]
       .filter(Boolean)
       .join('\n');
@@ -59,6 +61,8 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const { network } = session;
   const sessionId = session.meta.info.id;
+  const { info } = session.meta;
+  const reactNative = (info.platform === 'ios' || info.platform === 'android') && !isFlutterSession(info);
   const pausedAt = paused?.sessionId === sessionId ? paused.seq : undefined;
   const listed = useMemo(() => (pausedAt === undefined ? network : network.filter((entry) => entry.seq <= pausedAt)), [network, pausedAt]);
 
@@ -68,9 +72,12 @@ export function NetworkPanel({ session }: { session: SessionState }) {
       listed.filter((entry) => {
         if (filter === 'fetch-xhr' && !isFetchOrXhr(entry.initiator)) return false;
         if (filter === 'ws' && entry.initiator !== 'websocket') return false;
-        if (filter === 'failed' && statusTone(entry) !== 'error') return false;
+        if (filter === 'streams' && !entry.stream && entry.responseBody?.kind !== 'stream') return false;
+        // Like get_network's errors: a GraphQL or JSON-RPC answer holding errors under a 200 counts.
+        if (filter === 'failed' && !['error', 'warn'].includes(statusTone(entry))) return false;
         if (!matcher) return true;
-        return matcher.test(`${entry.method} ${entry.url} ${entry.status ?? ''}`) || (inContent && matcher.test(contentText(entry)));
+        const label = entry.operation ? ` ${operationLabel(entry.operation)}` : '';
+        return matcher.test(`${entry.method} ${entry.url} ${entry.status ?? ''}${label}`) || (inContent && matcher.test(contentText(entry)));
       }),
     [listed, filter, matcher, inContent],
   );
@@ -126,7 +133,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         <SearchInput
           value={query}
           onChange={setQuery}
-          placeholder={inContent ? 'Filter by URL, headers or body' : 'Filter by URL, method or status'}
+          placeholder={inContent ? 'Filter by URL, headers or body' : 'Filter by URL, method, status or operation'}
           invalid={matcher?.invalid}
         />
         <button
@@ -159,7 +166,13 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         >
           {pausedAt === undefined ? 'Pause' : 'Resume'}
         </button>
-        <button type="button" className="btn" onClick={() => clearSession(sessionId)} disabled={network.length === 0}>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => clearSession(sessionId, 'network')}
+          disabled={network.length === 0}
+          title="Clear the requests and WebSocket messages; sockets still open stay, and logs, state changes and performance entries too"
+        >
           Clear
         </button>
       </div>
@@ -208,6 +221,12 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           {network.length === 0 ? (
             <EmptyMessage title="No requests yet">
               <p>Requests made with fetch, XMLHttpRequest or axios, and WebSocket connections, show up here.</p>
+              {reactNative &&
+                (info.plugins?.includes('images') ? (
+                  <p>Images that React Native's &lt;Image&gt; fails to load show up too; those that load do not.</p>
+                ) : (
+                  <p>Images that React Native's &lt;Image&gt; loads do not: native code loads them, and records none of them.</p>
+                ))}
             </EmptyMessage>
           ) : (
             <div className="net-body" ref={bodyRef} role="listbox" aria-label="Requests" onScroll={onScroll} onWheel={onWheel}>
@@ -262,6 +281,9 @@ function NetworkRow({
 }) {
   const { path, host } = splitUrl(entry.url);
   const tone = statusTone(entry);
+  const errors = responseErrors(entry).length;
+  // The operation says more than a query string, which a GraphQL GET fills with the whole query.
+  const shownPath = entry.operation ? path.split('?')[0] : path;
   return (
     <div
       role="option"
@@ -274,17 +296,33 @@ function NetworkRow({
       onKeyDown={(event) => onKey(event, index)}
       title={entry.url}
     >
-      <span className="net-status">
-        {entry.state === 'pending' ? (entry.streaming ? entry.status : 'pending') : entry.state === 'failed' ? failedLabel(entry) : entry.status}
+      <span className="net-status" title={entry.oneWay && entry.queued === false ? 'The browser did not queue this beacon, as past 64 KB' : undefined}>
+        {statusCell(entry)}
       </span>
       <span>{entry.method}</span>
-      <span className="net-path">{path || '/'}</span>
+      <span className="net-path">
+        {shownPath || '/'}
+        {entry.operation && <span className="net-op">{operationLabel(entry.operation)}</span>}
+        {errors > 0 && <span className="net-op-errors">{errors === 1 ? '1 error' : `${errors} errors`}</span>}
+      </span>
       <span className="muted">{host}</span>
       <span className="muted">{entry.initiator}</span>
       <span className="num muted">{formatBytes(responseSize(entry))}</span>
       <span className="num">{entry.streaming ? 'streaming' : entry.state === 'open' ? 'open' : formatDuration(entry.duration)}</span>
     </div>
   );
+}
+
+/** What the Status column says: the status code, or what a request without one is doing. */
+function statusCell(entry: NetworkEntry): string | number | undefined {
+  // "not queued" does not fit the column; the row's title and the detail say it in full.
+  if (entry.oneWay) return entry.queued === false ? 'refused' : 'sent';
+  if (entry.loaded) return 'loaded';
+  // An image that failed with a status, as a 403: the status says more than "failed".
+  if (entry.state === 'failed') return entry.status ?? failedLabel(entry);
+  if (entry.initiator === 'eventsource') return entry.state === 'open' ? 'open' : entry.state === 'pending' ? 'connecting' : 'closed';
+  if (entry.state === 'pending') return entry.streaming ? entry.status : 'pending';
+  return entry.status;
 }
 
 function failedLabel(entry: NetworkEntry): string {

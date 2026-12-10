@@ -189,7 +189,7 @@ describe('zustand devtools() through the shim', () => {
     expect(of('state.store').map(({ store }) => store.id)).toEqual(['zustand:1', 'zustand:2']);
   });
 
-  it('reads what a library sends through connect(): names, lifted states and errors, before init too', () => {
+  it('reads what the app sends through connect() itself, under Other stores: names, lifted states and errors, before init too', () => {
     const { of } = harness();
     const connection = scope.__REDUX_DEVTOOLS_EXTENSION__.connect({ name: 'Manual' });
     expect(connection.subscribe(() => {})).toBeTypeOf('function');
@@ -201,11 +201,11 @@ describe('zustand devtools() through the shim', () => {
     vi.advanceTimersByTime(100);
 
     expect(of('state.change')).toEqual([
-      { store: 'zustand:1', rev: 1, cause: 'action', action: { type: 'early' }, ops: [{ op: 'set', path: [], value: { n: 1 }, prev: { $t: 'undefined' } }] },
-      { store: 'zustand:1', rev: 2, cause: 'init', ops: [] },
-      { store: 'zustand:1', rev: 3, cause: 'action', action: { type: 'update', payload: { payload: 2 } }, ops: [{ op: 'set', path: ['n'], value: 2, prev: 1 }] },
-      { store: 'zustand:1', rev: 4, cause: 'external', ops: [{ op: 'set', path: ['n'], value: 5, prev: 2 }] },
-      { store: 'zustand:1', rev: 5, cause: 'action', action: { type: '@@capybara/error', payload: { message: 'boom' } }, ops: [] },
+      { store: 'devtools:1', rev: 1, cause: 'action', action: { type: 'early' }, ops: [{ op: 'set', path: [], value: { n: 1 }, prev: { $t: 'undefined' } }] },
+      { store: 'devtools:1', rev: 2, cause: 'init', ops: [] },
+      { store: 'devtools:1', rev: 3, cause: 'action', action: { type: 'update', payload: { payload: 2 } }, ops: [{ op: 'set', path: ['n'], value: 2, prev: 1 }] },
+      { store: 'devtools:1', rev: 4, cause: 'external', ops: [{ op: 'set', path: ['n'], value: 5, prev: 2 }] },
+      { store: 'devtools:1', rev: 5, cause: 'action', action: { type: '@@capybara/error', payload: { message: 'boom' } }, ops: [] },
     ]);
   });
 });

@@ -1,10 +1,26 @@
-import { describeScript, topComponents, type PerfCommit, type PerfFrameEntry, type PerfScript, type ScriptView, type SourcePosition } from '@capybara-devtools/protocol';
+import {
+  describeScript,
+  topComponents,
+  whyLabel,
+  type PerfCommit,
+  type PerfFrameEntry,
+  type PerfRenderWhy,
+  type PerfScript,
+  type ScriptView,
+  type SourcePosition,
+} from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import { axisTicks, fileOf, formatAt, formatMs, isInlineHandler, labelShift, scriptLabel, type ChartColor } from '../../perf';
 import { HBar, fill } from './charts';
 import { useLocations } from './locate';
 import { SourceLink } from './Source';
 import type { PerfContext } from './shared';
+
+/** Why a component rendered, in a few words beside its name. */
+export function WhyLabel({ why }: { why: PerfRenderWhy | undefined }) {
+  const label = whyLabel(why);
+  return label ? <span className="pf-why-label">{label}</span> : null;
+}
 
 /** What React rendered in some commits, the most time of its own first. */
 export function ComponentsSection({ commits, title = 'React components', limit = 6 }: { commits: readonly PerfCommit[]; title?: string; limit?: number }) {
@@ -27,7 +43,10 @@ export function ComponentsSection({ commits, title = 'React components', limit =
         </div>
         {totals.map((component, index) => (
           <div key={component.name} className={`pf-crow${index === 0 ? ' top' : ''}`}>
-            <span title={component.name}>{component.name}</span>
+            <span title={component.name}>
+              {component.name}
+              <WhyLabel why={component.why} />
+            </span>
             <span className="pf-hbar-cell">
               <HBar value={component.self} max={max} width={70} />
               {formatMs(component.self)}

@@ -18,10 +18,26 @@ export interface NetworkPluginOptions {
   redactHeaders?: string[];
   /** How long each step of a request took, from the browser's Resource Timing, where it reports it. Default true. */
   timing?: boolean;
+  /**
+   * Read a body that streams (server-sent events, NDJSON) as the app reads it, by handing the app a Response of the
+   * SDK's over the real body. Default true; false reads NDJSON from a copy as before, and no event stream.
+   */
+  streams?: boolean;
+  /** Record the browser's EventSource connections and their events. Default true. */
+  eventSource?: boolean;
+  /** Record navigator.sendBeacon. Default true. */
+  beacon?: boolean;
+  /**
+   * React Native: record the images <Image> fails to load, which native code fetches out of fetch's and XHR's sight,
+   * from the component's error events. Default true. `'all'` records those that load too: a long list of pictures
+   * then fills the history that logs and requests share.
+   */
+  images?: boolean | 'all';
 }
 
 export interface Settings {
   maxBody: number;
+  streams: boolean;
   isIgnored(url: string): boolean;
   redact(headers: Record<string, string>): Record<string, string>;
   failures: FailureExplainer;
@@ -33,6 +49,7 @@ export function resolveSettings(options: NetworkPluginOptions): Settings {
   const redacted = new Set((options.redactHeaders ?? []).map((name) => name.toLowerCase()));
   return {
     maxBody: options.maxBodySize ?? MAX_BODY_SIZE,
+    streams: options.streams !== false,
     isIgnored: (url) =>
       patterns.some((pattern) => {
         if (typeof pattern === 'string') return url.includes(pattern);

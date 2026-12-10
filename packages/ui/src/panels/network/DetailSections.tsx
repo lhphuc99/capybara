@@ -24,7 +24,12 @@ export function KeyValues({ title, rows, empty }: { title: string; rows: Array<[
   );
 }
 
-export function BodyView({ body, empty, copyable }: { body?: BodyPreview; empty: string; copyable?: boolean }) {
+export function BodyView({
+  body,
+  empty,
+  copyable,
+  expandDepth = 2,
+}: { body?: BodyPreview; empty: string; copyable?: boolean; expandDepth?: number }) {
   const [raw, setRaw] = useState(false);
   const parsed = useMemo(() => (body?.text !== undefined ? parseJson(body.text) : { ok: false as const }), [body]);
 
@@ -58,7 +63,7 @@ export function BodyView({ body, empty, copyable }: { body?: BodyPreview; empty:
         )}
       </div>
       {body.truncated && <p className="callout">Truncated by the SDK; only the beginning was captured.</p>}
-      {parsed.ok && !raw ? <JsonTree value={parsed.value} raw expandDepth={2} /> : <pre className="code">{body.text}</pre>}
+      {parsed.ok && !raw ? <JsonTree value={parsed.value} raw expandDepth={expandDepth} /> : <pre className="code">{body.text}</pre>}
     </div>
   );
 }

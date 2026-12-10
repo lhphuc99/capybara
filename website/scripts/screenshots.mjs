@@ -1,8 +1,8 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, why, logs, storage, state, performance,
-//   performance-interaction, performance-timeline, remote, remote-phone, og
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, logs, storage, state, performance,
+//   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -61,6 +61,24 @@ const scenes = {
       await page.click('.tree-branch', '0: {id');
     },
   },
+  stream: {
+    app: apps.web,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Network');
+      await page.click('.net-row', '/api/assistant');
+      await page.click('.subtabs [role=tab]', 'Events');
+      // The list follows the newest event; the start of the answer shows more kinds of events.
+      await page.evaluate(`(() => {
+        const list = document.querySelector('.ws-list.events');
+        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+        list.scrollTop = 0;
+        return true;
+      })()`);
+      await delay(300);
+      await page.click('.events [role=option]', '"Roasted"');
+    },
+  },
   why: {
     app: apps.web,
     height: 620,
@@ -116,6 +134,17 @@ const scenes = {
       await page.click('.pf-subbar [role=tab]', 'Interactions');
       await page.click('.pf-body [role=option]', 'button#save');
       await page.waitFor('.pf-lanes');
+    },
+  },
+  'performance-renders': {
+    app: apps.web,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Performance');
+      await page.click('.pf-subbar [role=tab]', 'Renders');
+      await page.click('.chip', 'Components');
+      await page.click('.pf-body [role=option]', 'ProductRow');
+      await page.waitFor('.pf-detail');
     },
   },
   'performance-timeline': {
