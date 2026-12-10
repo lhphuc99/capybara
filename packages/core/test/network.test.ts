@@ -225,6 +225,25 @@ describe('networkPlugin: fetch', () => {
     teardown();
   });
 
+  it('throws what the real body threw after an abort, as Safari throws its own AbortError whatever the reason', async () => {
+    const abort = new AbortController();
+    const safari = new DOMException('Fetch is aborted', 'AbortError');
+    globalThis.fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      const { stream, push, fail } = pushable();
+      push('data: one\n\n');
+      init!.signal!.addEventListener('abort', () => fail(safari));
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const { of, teardown } = harness();
+    const response = await fetch('https://api.test/stream', { signal: abort.signal });
+    const copy = response.clone();
+    const texts = [response.text(), copy.text()];
+    await vi.waitFor(() => expect(of('network.chunk')).toHaveLength(1));
+    abort.abort(new Error('mine'));
+    for (const text of texts) await expect(text).rejects.toBe(safari);
+    teardown();
+  });
+
   it('throws the error of a failed fetch from a promise of its own, so one the app does not catch is still unhandled', async () => {
     const error = new TypeError('Failed to fetch');
     const original = Promise.reject(error);

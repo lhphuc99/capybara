@@ -187,9 +187,10 @@ export function forwardResponse(response: Response, watch: BodyWatch, signal: Ab
   byteStreams ??= supportsByteStreams(NativeReadableStream);
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   let controller: ReadableStreamController<Uint8Array> | undefined;
-  let failed = false;
+  const failure: Failure = { failed: false, error: undefined };
   const fail = (error: unknown) => {
-    failed = true;
+    failure.failed = true;
+    failure.error = error;
     watch.end(cutOf(error, signal));
   };
   const source: UnderlyingDefaultSource<Uint8Array> = {
@@ -249,7 +250,7 @@ export function forwardResponse(response: Response, watch: BodyWatch, signal: Ab
       ? new NativeReadableStream({ ...source, type: 'bytes' } as unknown as UnderlyingByteSource)
       : new NativeReadableStream(source, { highWaterMark: 0 });
     wrapped = new NativeResponse(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
-    restoreIdentity(wrapped, response, () => failed, signal);
+    restoreIdentity(wrapped, response, failure, signal);
     reader = body.getReader();
   } catch {
     return response;
@@ -275,12 +276,19 @@ function supportsByteStreams(NativeReadableStream: typeof ReadableStream): boole
   }
 }
 
+/** How the real body ended, when it did not end well. */
+interface Failure {
+  failed: boolean;
+  error: unknown;
+}
+
 /**
  * What a constructed Response cannot have on its own: the real one's url, type, redirected and headers, which its
- * clones keep too. Its body methods throw the request's abort reason as the real ones do: on a body made from a
- * stream, Chrome rejects them with "Failed to fetch" whatever the stream failed with.
+ * clones keep too. After an abort its body methods throw what the real body threw, as the real methods do: the abort
+ * reason in Chrome, an AbortError ("Fetch is aborted") in Safari, whatever the reason. On a body made from a stream,
+ * Chrome would reject them with "Failed to fetch" instead.
  */
-function restoreIdentity(target: Response, source: Response, failed: () => boolean, signal: AbortSignal | undefined): void {
+function restoreIdentity(target: Response, source: Response, failure: Failure, signal: AbortSignal | undefined): void {
   const own = (name: string, value: unknown) => defineOwn(target, name, value);
   own('url', source.url);
   own('type', source.type);
@@ -290,7 +298,7 @@ function restoreIdentity(target: Response, source: Response, failed: () => boole
   const nativeClone = Response.prototype.clone;
   own('clone', function clone(this: Response) {
     const copy = nativeClone.call(this);
-    restoreIdentity(copy, source, failed, signal);
+    restoreIdentity(copy, source, failure, signal);
     return copy;
   });
   for (const name of BODY_METHODS) {
@@ -298,7 +306,7 @@ function restoreIdentity(target: Response, source: Response, failed: () => boole
     if (typeof native !== 'function') continue;
     own(name, function (this: Response, ...args: unknown[]) {
       return native.apply(this, args).catch((error: unknown) => {
-        throw failed() && signal?.aborted ? (signal.reason ?? error) : error;
+        throw failure.failed && signal?.aborted ? (failure.error ?? signal.reason ?? error) : error;
       });
     });
   }
