@@ -238,16 +238,29 @@ function webEvents() {
   return events;
 }
 
+/** The React Native app's events and where its logs were made, as Metro's debugger reports them without the SDK. */
 function nativeEvents() {
   const { events, add } = timeline();
-  const log = (afterMs, level, ...args) => add(afterMs, 'log', { level, source: 'console', args });
-  log(0, 'info', 'Running "OnsenNotes" with {"rootTag":1,"initialProps":{}}');
-  log(180, 'log', 'Notes loaded', {
+  const sites = [];
+  const callSite = (frames, via) => {
+    const id = sites.length + 1;
+    add(0, 'code.site', { id, stack: frames.map((one) => `    at ${one.name ?? 'anonymous'} (${one.file}:${one.line}:${one.column})`).join('\n') });
+    const at = via ? undefined : frames.find((one) => one.app);
+    sites.push({ id, ...(at && { at }), ...(via && { via }), frames });
+    return id;
+  };
+  const log = (afterMs, level, frames, ...args) => {
+    const site = frames && callSite(...frames);
+    add(afterMs, 'log', { level, source: 'console', args, ...(site && { site }) });
+  };
+  const RENDERER = 'node_modules/react-native/Libraries/Renderer/implementations/ReactFabric-dev.js';
+  log(0, 'info', [[frame('runApplication', 'node_modules/react-native/Libraries/ReactNative/AppRegistryImpl.js', 101, 13)], 'react-native'], 'Running "OnsenNotes" with {"rootTag":1,"initialProps":{}}');
+  log(180, 'log', [[frame('loadNotes', 'src/store/notes.ts', 34, 13), frame('NotesProvider', 'src/store/NotesProvider.tsx', 21, 7)]], 'Notes loaded', {
     count: 12,
     lastSync: { $t: 'date', v: '2026-10-16T09:40:12.000Z' },
     folders: ['Inbox', 'Trips', 'Recipes'],
   });
-  log(40, 'debug', 'Sync queue', {
+  log(40, 'debug', [[frame('logQueue', 'src/sync/queue.ts', 52, 11), frame('startSync', 'src/sync/sync.ts', 18, 5)]], 'Sync queue', {
     $t: 'map',
     size: 2,
     entries: [
@@ -264,21 +277,27 @@ function nativeEvents() {
     headers: { 'content-type': 'application/json' },
     body: json({ notes: [{ id: 'note-42', title: 'Hakone weekend' }], next: null }),
   });
-  log(25, 'debug', '[sync] uploading 2 changes');
-  log(70, 'log', 'Navigated to', { screen: 'NoteDetail', params: { id: 'note-42' } });
-  log(90, 'warn', 'VirtualizedList: You have a large list that is slow to update', { dt: 812, prevDt: 655, contentLength: 18400 });
-  log(120, 'error', {
+  log(25, 'debug', [[frame('upload', 'src/sync/upload.ts', 17, 9), frame('startSync', 'src/sync/sync.ts', 24, 11)]], '[sync] uploading 2 changes');
+  log(70, 'log', [[frame('onStateChange', 'src/navigation/RootNavigator.tsx', 63, 13)]], 'Navigated to', { screen: 'NoteDetail', params: { id: 'note-42' } });
+  log(
+    90,
+    'warn',
+    [[frame('_updateCellsToRender', 'node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js', 1512, 17)], '@react-native/virtualized-lists'],
+    'VirtualizedList: You have a large list that is slow to update',
+    { dt: 812, prevDt: 655, contentLength: 18400 },
+  );
+  log(120, 'error', [[frame('componentDidCatch', 'src/components/ErrorBoundary.tsx', 24, 13), frame('callComponentDidCatch', RENDERER, 12034, 25), frame('commitRoot', RENDERER, 13530, 9)]], {
     $t: 'error',
     name: 'TypeError',
     message: "Cannot read property 'title' of undefined",
     stack:
       "TypeError: Cannot read property 'title' of undefined\n    at NoteCard (src/components/NoteCard.tsx:18:22)\n    at NotesList (src/screens/NotesList.tsx:41:9)\n    at App (src/App.tsx:27:7)",
   });
-  log(400, 'log', 'Draft saved', { id: 'note-44', words: 128, folder: 'Trips' });
-  log(60, 'info', 'Sync finished in 214 ms');
-  log(35, 'debug', 'Image cache', { hits: 46, misses: 4, sizeMB: 12.6 });
-  log(120, 'log', 'Search', { query: 'yuzu', results: 3 });
-  return events;
+  log(400, 'log', [[frame('saveDraft', 'src/screens/NoteEditor.tsx', 88, 9)]], 'Draft saved', { id: 'note-44', words: 128, folder: 'Trips' });
+  log(60, 'info', [[frame('finishSync', 'src/sync/sync.ts', 61, 7)]], 'Sync finished in 214 ms');
+  log(35, 'debug', [[frame('reportCache', 'src/images/cache.ts', 40, 5)]], 'Image cache', { hits: 46, misses: 4, sizeMB: 12.6 });
+  log(120, 'log', [[frame('onSearch', 'src/screens/SearchScreen.tsx', 27, 11)]], 'Search', { query: 'yuzu', results: 3 });
+  return { events, sites };
 }
 
 const settings = { theme: 'system', fontSize: 16, sync: { enabled: true, wifiOnly: false }, language: 'en' };
@@ -624,10 +643,10 @@ export const apps = {
     sites: webSites,
     answer: (method, params, plugin) => (plugin === 'state' ? answerState(method, params) : plugin === 'performance' ? answerPerformance(method) : null),
   },
-  native: { session: nativeApp, events: nativeEvents() },
+  native: { session: nativeApp, ...nativeEvents() },
   nativeWithSdk: {
     session: { ...nativeApp, id: 'demo-native-sdk', sdk: { name: '@capybara-devtools/react-native', version: '0.1.0' } },
-    events: nativeEvents(),
+    ...nativeEvents(),
     answer: answerStorage,
   },
 };

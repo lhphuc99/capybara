@@ -47,6 +47,8 @@ if (process.env.NODE_ENV === 'development') init({ appName: 'My Next.js app' });
 
 Then run `npx capybara-devtools` (or open the desktop app) to see the data. If Capybara runs on another port (`--port`, or `CAPYBARA_PORT`), pass the same `port` to `init()`. `enabled: false` makes `init()` do nothing, to turn it off at run time. In a production build (`NODE_ENV=production`) `init()` does nothing, even without the `if`, unless you pass `allowProduction: true`, for example in a staging build for testers. Keep the `if` anyway: it also keeps the SDK out of the bundle.
 
+Each log and request also says where in your code it was made: the SDK takes the stack at the call, and Capybara maps it through your dev server's source maps. `callSites: { ignore: ['src/logger.ts'] }` skips the frames of your own log wrapper, so the line that called it is shown; `callSites: false` turns this off, and `logs: { callSites: false }` or `network: { callSites: false }` for logs or requests alone.
+
 ## State
 
 The State tab shows Redux, Zustand, XState, MobX, TanStack Query, SWR and React Context, and Valtio and Jotai through their Redux DevTools integration. `init()` picks up Redux Toolkit's `configureStore()`, stores made with zustand's or Valtio's `devtools()`, jotai-devtools' `useAtomsDevtools()` and React Context providers on its own, as long as it runs before your store modules load. The rest take one line each:

@@ -295,8 +295,9 @@
               <div class="showcase-text">
                 <h3>Logs that keep their shape</h3>
                 <p>
-                  Objects, Maps, Sets, Dates and errors arrive as values you can expand, stack included. Filter by level or regex,
-                  and copy one entry or all of them.
+                  Objects, Maps, Sets, Dates and errors arrive as values you can expand, stack included. Each line ends with the
+                  file and line that logged it; on the web, a click opens it in your editor. Filter by level, regex or file, and
+                  copy one entry or all of them.
                 </p>
               </div>
               <figure class="window">
@@ -311,7 +312,7 @@
                     width="1280"
                     height="620"
                     loading="lazy"
-                    alt="The Logs tab of a React Native app, with an expanded error and its stack."
+                    alt="The Logs tab of a React Native app: each line ends with the file and line that logged it, and an expanded error shows its stack and where it was logged."
                   />
                 </picture>
               </figure>
@@ -401,7 +402,8 @@
               <p>
                 fetch, XHR and axios, or dio and <code>package:http</code> in Flutter, with headers, bodies and timing.
                 EventSource and beacons, GraphQL and JSON-RPC requests named by their operation. WebSocket messages both ways, with
-                socket.io frames decoded. With the SDK, React Native lists the images <code>&lt;Image&gt;</code> failed to load.
+                socket.io frames decoded. On the web, and in React Native with the SDK, each request says which line of your code
+                made it. With the SDK, React Native lists the images <code>&lt;Image&gt;</code> failed to load.
               </p>
             </article>
             <article class="feature">

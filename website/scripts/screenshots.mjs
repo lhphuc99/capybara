@@ -1,7 +1,7 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, logs, logs-sites, initiator, storage, state, performance,
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, logs, storage, state, performance,
 //   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -99,23 +99,6 @@ const scenes = {
     async show(page) {
       await page.click('.tabs [role=tab]', 'Logs');
       await page.click('.log-line.clickable', 'TypeError');
-    },
-  },
-  'logs-sites': {
-    app: apps.web,
-    height: 620,
-    async show(page) {
-      await page.click('.tabs [role=tab]', 'Logs');
-      await page.click('.log-line.clickable', 'Could not load rewards');
-    },
-  },
-  initiator: {
-    app: apps.web,
-    height: 620,
-    async show(page) {
-      await page.click('.tabs [role=tab]', 'Network');
-      await page.click('.net-row', '/api/cart');
-      await page.click('.subtabs [role=tab]', 'Initiator');
     },
   },
   storage: {
