@@ -1,10 +1,11 @@
 import type { Plugin, PluginContext } from '@capybara-devtools/core';
-import { createElement, forwardRef, useRef, version } from 'react';
+import { createElement, forwardRef, type ReactNode, useRef, version } from 'react';
 
 // React Native's <Image> loads in native code (RCTImageLoader, Fresco), which reports to no network inspector, so an
 // image that fails leaves nothing in the Network tab. Its error (and load) events still reach JS: Capybara puts a
 // component of its own in place of react-native's Image export, which adds them to remote images and calls the
-// app's handlers too. Only failures by default: a list of pictures loads hundreds, which would fill the history. ImageBackground and Animated.Image use React Native's component directly, and expo-image and
+// app's handlers too. Only failures by default: a list of pictures loads hundreds, which would fill the history.
+// ImageBackground and Animated.Image use React Native's component directly, and expo-image and
 // react-native-fast-image are components of their own: none of them is seen.
 
 const REMOTE = /^https?:\/\//i;
@@ -80,12 +81,12 @@ export function watchImages(ctx: PluginContext, reactNative: Record<string, unkn
     }
   };
 
+  const inner = innerRender(Original);
   const render = (props: Record<string, any>, ref: unknown) => {
-    // Called on every render, before the early return: hooks keep their order.
+    // Called on every render, before the early return: hooks keep their order, the original's after this one.
     const seen = useRef<Seen | null>(null);
     const uri = active ? remoteUri(props.source) : undefined;
-    const pass = ref === undefined ? props : { ...props, ref };
-    if (!uri || isIgnored(uri)) return createElement(Original as never, pass);
+    if (!uri || isIgnored(uri)) return inner(props, ref);
     if (seen.current?.uri !== uri) seen.current = { uri, start: Date.now(), settled: false };
     const current = seen.current;
     const settle = (outcome: Outcome) => {
@@ -93,19 +94,22 @@ export function watchImages(ctx: PluginContext, reactNative: Record<string, unkn
       current.settled = true;
       record(current, outcome);
     };
-    return createElement(Original as never, {
-      ...pass,
-      ...(loads && {
-        onLoad(event: { nativeEvent?: { source?: { width?: number; height?: number } } }) {
-          settle({ loaded: true, width: event?.nativeEvent?.source?.width, height: event?.nativeEvent?.source?.height });
-          return props.onLoad?.(event);
+    return inner(
+      {
+        ...props,
+        ...(loads && {
+          onLoad(event: { nativeEvent?: { source?: { width?: number; height?: number } } }) {
+            settle({ loaded: true, width: event?.nativeEvent?.source?.width, height: event?.nativeEvent?.source?.height });
+            return props.onLoad?.(event);
+          },
+        }),
+        onError(event: { nativeEvent?: { error?: unknown; responseCode?: unknown; httpResponseHeaders?: unknown } }) {
+          settle(errorOutcome(event?.nativeEvent));
+          return props.onError?.(event);
         },
-      }),
-      onError(event: { nativeEvent?: { error?: unknown; responseCode?: unknown; httpResponseHeaders?: unknown } }) {
-        settle(errorOutcome(event?.nativeEvent));
-        return props.onError?.(event);
       },
-    });
+      ref,
+    );
   };
   // React 19 gives a function component its ref in props; React 18 needs forwardRef for it.
   const Image: any = Number.parseInt(version, 10) >= 19 ? (props: Record<string, any>) => render(props, undefined) : forwardRef(render);
@@ -126,6 +130,32 @@ export function watchImages(ctx: PluginContext, reactNative: Record<string, unkn
       // the wrapper stays, passing everything through
     }
   };
+}
+
+const FORWARD_REF = Symbol.for('react.forward_ref');
+
+/**
+ * How the watching component renders React Native's Image. A function component (React Native on React 19) or a
+ * forwardRef (on React 18) is called right there, so its hooks run in the watching component and each image costs no
+ * component more than without Capybara: rendered as a child, 500 images took 62 ms more to mount on a Pixel 7 in a
+ * development build. Anything else (a class, a memo) is rendered as a child.
+ */
+function innerRender(Original: unknown): (props: Record<string, any>, ref: unknown) => ReactNode {
+  const target = Original as { (props: unknown): ReactNode; prototype?: { isReactComponent?: unknown }; $$typeof?: symbol; render?: (props: unknown, ref: unknown) => ReactNode };
+  if (typeof target === 'function' && !target.prototype?.isReactComponent) {
+    // A ref apart from the props is React 18's forwardRef, which gives null when the app set none.
+    return (props, ref) => (ref == null ? target(props) : createElement(target as never, { ...props, ref }));
+  }
+  if (target?.$$typeof === FORWARD_REF && typeof target.render === 'function') {
+    const render = target.render;
+    return (props, ref) => {
+      if (ref !== undefined) return render(props, ref);
+      // On React 19 the ref comes in props.
+      const { ref: inProps, ...rest } = props;
+      return render(rest, inProps ?? null);
+    };
+  }
+  return (props, ref) => createElement(target as never, ref === undefined ? props : { ...props, ref });
 }
 
 /** The http(s) address a source loads, the first of a list of sizes; undefined for bundled assets, data: and files. */

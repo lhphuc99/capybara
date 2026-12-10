@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { PluginContext } from '@capybara-devtools/core';
-import { act, createElement, createRef } from 'react';
+import { act, Component, createElement, createRef, forwardRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { watchImages } from '../src/images.js';
@@ -19,7 +19,33 @@ FakeImage.prefetch = () => 'prefetch';
 let reactNative: Record<string, unknown>;
 let events: Array<{ kind: string; payload: any; ts?: number }>;
 let unwatch: () => void;
+let container: HTMLElement;
 let root: Root;
+
+/** The component types React made fibers for under the root, in order. */
+function componentTypes(): unknown[] {
+  const key = Object.keys(container).find((name) => name.startsWith('__reactContainer$'))!;
+  const types: unknown[] = [];
+  const walk = (fiber: any) => {
+    for (let node = fiber; node; node = node.sibling) {
+      if (typeof node.type === 'function' || (typeof node.type === 'object' && node.type !== null)) types.push(node.type);
+      walk(node.child);
+    }
+  };
+  // The container keeps the root's first fiber; the tree on screen hangs from its FiberRoot's current one.
+  walk((container as any)[key].stateNode.current.child);
+  return types;
+}
+/** Watches `Image` as the only export of a react-native stand-in, for the cases with another kind of component. */
+function watchOnly(Image: unknown) {
+  unwatch();
+  reactNative = {
+    get Image() {
+      return Image;
+    },
+  };
+  unwatch = watchImages(ctx(), reactNative, () => false);
+}
 const ctx = (): PluginContext => ({ emit: (kind, payload, ts) => events.push({ kind, payload, ts }), serialize: (value) => value as never, console });
 const render = (props: Record<string, any>) =>
   act(async () => root.render(createElement(reactNative.Image as never, props)));
@@ -36,7 +62,8 @@ beforeEach(() => {
     },
   };
   unwatch = watchImages(ctx(), reactNative, (url) => url.includes('/ignored/'));
-  root = createRoot(document.createElement('div'));
+  container = document.createElement('div');
+  root = createRoot(container);
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -116,5 +143,49 @@ describe('watchImages', () => {
     const ref = createRef();
     await render({ source: { uri: 'https://cdn.test/r.png' }, ref });
     expect(last().ref).toBe(ref);
+  });
+
+  it("calls React Native's Image within its own component, so an image costs no component more, hooks and all", async () => {
+    let renders = 0;
+    function HookedImage(props: Record<string, any>) {
+      const [count] = useState(() => ++renders);
+      rendered.push({ ...props, count });
+      return null;
+    }
+    watchOnly(HookedImage);
+    await render({ source: { uri: 'https://cdn.test/h.png' } });
+    await render({ source: { uri: 'https://cdn.test/h.png' }, style: { width: 1 } });
+    expect(componentTypes()).toEqual([reactNative.Image]);
+    expect(rendered.map((props) => props.count)).toEqual([1, 1]);
+    last().onError({ nativeEvent: { error: 'boom' } });
+    expect(events.map((event) => event.kind)).toEqual(['network.request', 'network.error', 'log']);
+  });
+
+  it('calls a forwardRef Image (React Native on React 18) with its ref, within its own component', async () => {
+    const Forwarded = forwardRef((props: Record<string, any>, ref) => {
+      rendered.push({ ...props, refArgument: ref, refInProps: 'ref' in props });
+      return null;
+    });
+    watchOnly(Forwarded);
+    const ref = createRef();
+    await render({ source: { uri: 'https://cdn.test/f.png' }, ref });
+    expect(componentTypes()).toEqual([reactNative.Image]);
+    expect(last()).toMatchObject({ refArgument: ref, refInProps: false, source: { uri: 'https://cdn.test/f.png' } });
+    last().onError({ nativeEvent: { error: 'gone' } });
+    expect(events[1]).toMatchObject({ kind: 'network.error', payload: { message: 'gone' } });
+  });
+
+  it('renders any other kind of Image, a class, as a child', async () => {
+    class ClassImage extends Component<Record<string, any>> {
+      override render() {
+        rendered.push(this.props);
+        return null;
+      }
+    }
+    watchOnly(ClassImage);
+    await render({ source: { uri: 'https://cdn.test/c.png' } });
+    expect(componentTypes()).toEqual([reactNative.Image, ClassImage]);
+    last().onError({ nativeEvent: {} });
+    expect(events[0]).toMatchObject({ kind: 'network.request', payload: { url: 'https://cdn.test/c.png' } });
   });
 });
