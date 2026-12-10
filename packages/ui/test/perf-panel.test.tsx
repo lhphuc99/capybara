@@ -83,6 +83,46 @@ describe('the Performance overview', () => {
     expect(text('.pf-explain')).toContain('2.6 s of it waiting for the server to start sending it');
   });
 
+  it('says what each Web Vital measures from the (i) beside its name, without opening the card', async () => {
+    await render();
+    const info = (name: string) => container.querySelector<HTMLElement>(`.pf-vitals button[aria-label="What ${name} measures"]`);
+    // As a pointer presses: the mousedown is what closes a note open elsewhere.
+    const press = (element: Element | null | undefined) =>
+      act(async () => {
+        element!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        (element as HTMLElement).click();
+      });
+    expect(['LCP', 'INP', 'CLS', 'FCP', 'TTFB'].map((name) => info(name)?.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'false', 'false']);
+    expect(container.querySelector('.pf-info-note')).toBeNull();
+
+    await press(info('LCP'));
+    expect(info('LCP')!.getAttribute('aria-expanded')).toBe('true');
+    expect(text('.pf-info-note')).toBe(
+      'Largest Contentful PaintWhen the largest image or block of text in view finished painting, counted from the start of the page load. It stands for the moment the main content shows.Good: 2.5 s or less · Poor: over 4 s, by Google’s thresholds.',
+    );
+    // The note is said to a screen reader as it opens, and the card under the (i) was not pressed.
+    expect(container.querySelector('.pf-info-note')!.closest('[role=status]')!.id).toBe(info('LCP')!.getAttribute('aria-controls'));
+    expect(container.querySelector('.pf-explain')).toBeNull();
+
+    await press(info('CLS'));
+    expect(text('.pf-info-note')).toContain('Good: 0.1 or less · Poor: over 0.25');
+    await press(info('INP'));
+    expect(text('.pf-info-note')).toContain('Good: 200 ms or less · Poor: over 500 ms');
+
+    // Escape closes the note alone: what is selected stays for the next press.
+    await press(all('.pf-vitals .pf-card')[0]);
+    await press(info('TTFB'));
+    expect(all('.pf-info-note')).toHaveLength(1);
+    await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(container.querySelector('.pf-info-note')).toBeNull();
+    expect(container.querySelector('.pf-explain')).not.toBeNull();
+    // Where a Web Vital is explained, its name has the (i) too.
+    await press(container.querySelector('.pf-explain button[aria-label="What LCP measures"]'));
+    expect(text('.pf-explain .pf-info-note')).toContain('Largest Contentful Paint');
+    await act(async () => void document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    expect(container.querySelector('.pf-info-note')).toBeNull();
+  });
+
   it('says whose measurements these are: under the overview, and where a Web Vital is explained', async () => {
     await render();
     expect(text('.pf-measured')).toBe(
@@ -102,6 +142,7 @@ describe('the Performance overview', () => {
     expect(panel('Slowest resources').querySelector('.note')?.textContent).toBe('2 dev-server modules hidden');
     expect(panel('Layout shifts').textContent).toContain('1 shift right after input, not counted');
     expect(panel('Most render time').querySelector('.pf-prow')?.textContent).toContain('ProductRow×3,000');
+    expect(panel('Most render time').querySelector('.note')?.textContent).toBe('1 commit');
 
     await click(panel('Longest frames').querySelectorAll('.pf-prow')[1]);
     expect(container.querySelector('.pf-subbar .tab[aria-selected=true]')?.textContent).toBe('Frames2');

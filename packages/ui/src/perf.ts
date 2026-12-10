@@ -32,6 +32,22 @@ export const METRIC_NAMES: Record<PerfMetricName, string> = {
   TTFB: 'Time to First Byte',
 };
 
+/** What each Web Vital measures, in a sentence or two, for whoever forgot: shown from the (i) beside its name. */
+export const METRIC_MEANING: Record<PerfMetricName, string> = {
+  LCP: 'When the largest image or block of text in view finished painting, counted from the start of the page load. It stands for the moment the main content shows.',
+  INP: 'How long the page takes to paint its next frame after a click, tap or key press. A page’s INP is its slowest interaction, leaving one outlier out for every 50.',
+  CLS: 'How much of what is in view moved without a click or key press just before. Each shift scores the share of the screen that moved times how far; CLS is the worst burst of shifts, up to 5 seconds long. It has no unit.',
+  FCP: 'When the first text or image painted, counted from the start of the page load.',
+  TTFB: 'When the first byte of the page arrived, counted from the start of the navigation: redirects, DNS, the connection and the server’s own work.',
+};
+
+/** How Google rates a Web Vital, in words: `Good: 2.5 s or less · Poor: over 4 s`. */
+export function metricRatingText(name: PerfMetricName): string {
+  const [good, poor] = METRIC_THRESHOLDS[name];
+  const show = (value: number) => (name === 'CLS' ? String(value) : formatMs(value));
+  return `Good: ${show(good)} or less · Poor: over ${show(poor)}`;
+}
+
 export type PerfTone = 'ok' | 'warn' | 'error';
 
 export const RATING_TONE: Record<PerfRating, PerfTone> = { good: 'ok', 'needs-improvement': 'warn', poor: 'error' };
