@@ -21,6 +21,8 @@ export interface PageProbe {
   /** What the SDK's network plugin tells the bridge, and whether the bridge's flag was on from the page's start. */
   network?: Record<string, unknown> | null;
   flagged?: boolean;
+  /** The SDK's plugins and version; a page with the SDK gets this branch's by default. */
+  records?: { plugins: string[]; version?: string } | null;
 }
 
 /**
@@ -198,6 +200,7 @@ export class FakeChrome {
               hidden: false,
               network: probe.network ?? null,
               flagged: probe.flagged ?? false,
+              records: probe.records !== undefined ? probe.records : probe.sdk ? { plugins: ['console', 'network', 'websocket', 'eventsource', 'storage', 'performance', 'app'], version: '0.11.0' } : null,
             }),
           },
         };

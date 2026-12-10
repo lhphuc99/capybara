@@ -379,16 +379,23 @@ describe('Chrome bridge', () => {
     it('records only what an older SDK does not, and says so with the session', async () => {
       const { fake, server, port, joined } = await setup();
       await sdkSession(port, 'sdk-3');
-      fake.probes.set('T1', { sdk: 'sdk-3' });
+      // SDK 0.9 records WebSockets, but neither EventSources nor beacons.
+      fake.probes.set('T1', { sdk: 'sdk-3', records: { plugins: ['console', 'network', 'websocket', 'storage'], version: '0.9.0' } });
       const { sessionId } = fake.attachPage('about:blank');
       await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
       fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
       fake.emit('Network.requestWillBeSent', fetchRequest('F1', 'http://localhost:5173/api/cart'), sessionId);
       fake.emit('Network.requestWillBeSent', { requestId: 'I1', type: 'Image', timestamp: 3, request: { url: 'http://localhost:5173/logo.png', method: 'GET', headers: {} } }, sessionId);
+      fake.emit('Network.requestWillBeSent', { requestId: 'E1', type: 'EventSource', timestamp: 3, request: { url: 'http://localhost:5173/api/updates', method: 'GET', headers: {} } }, sessionId);
+      fake.emit('Network.requestWillBeSent', { requestId: 'P1', type: 'Ping', timestamp: 3, request: { url: 'http://localhost:5173/api/beacon', method: 'POST', headers: {} } }, sessionId);
+      fake.emit('Network.webSocketCreated', { requestId: 'W1', url: 'ws://localhost:5173/live' }, sessionId);
       fake.domContent(sessionId);
       const recorded = () => server.recorded().find((one) => one.info.id === 'sdk-3')?.events ?? [];
-      await until(() => recorded().some((event) => event.kind === 'network.request' && (event.payload as { id: string }).id === 'I1'));
-      expect(recorded().filter((event) => event.kind === 'network.request').map((event) => (event.payload as { id: string }).id)).toEqual(['L1', 'I1']);
+      await until(() => recorded().some((event) => event.kind === 'network.request' && (event.payload as { id: string }).id === 'P1'));
+      await delay(50);
+      expect(recorded().filter((event) => event.kind === 'network.request').map((event) => (event.payload as { id: string }).id)).toEqual(['L1', 'I1', 'P1']);
+      expect(recorded().filter((event) => event.kind === 'sse.connect').map((event) => (event.payload as { id: string }).id)).toEqual(['E1']);
+      expect(recorded().some((event) => event.kind === 'ws.connect')).toBe(false);
       expect(joined[0]!.options?.note).toContain('A newer @capybara-devtools/web');
     });
 
