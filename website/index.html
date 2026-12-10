@@ -53,7 +53,8 @@
             <p class="lead">
               Logs, network (including WebSockets), storage, state from Redux, Zustand, TanStack Query, SWR, React Context, Riverpod
               and Bloc, and what makes a web page slow and what to fix, streamed live from your app to a local UI. React Native 0.85 and later needs
-              no SDK for logs, network and storage, and Flutter none for logs and network.
+              no SDK for logs, network and storage, Flutter none for logs and network, and a web page none when Capybara opens it in
+              Chrome.
             </p>
             <div class="actions">
               <a class="button primary" id="hero-download" href="#download">Download</a>
@@ -114,6 +115,33 @@
                     height="620"
                     loading="lazy"
                     alt="A failed request explained: blocked by CORS because the response has no Access-Control-Allow-Origin header."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>Read a page without the SDK</h3>
+                <p>
+                  Capybara opens your page in a Chrome of its own and reads it as the browser sees it: every file it loads, the
+                  headers that went over the wire, and the cookies it sent, held back or refused, with why, HttpOnly ones too.
+                  Slow its CPU and network down to see it as a phone would.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/chrome-dark.webp 1x, ./src/assets/screenshots/chrome-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/chrome-light.webp"
+                    srcset="./src/assets/screenshots/chrome-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="A page read through Chrome without the SDK: the Network tab lists its document, style sheet, script, fonts, images and API calls, and a request's Cookies tab shows the cookies sent, one held back because its path does not cover the URL, and a Set-Cookie the browser refused."
                   />
                 </picture>
               </figure>
@@ -392,10 +420,11 @@
 
           <div class="feature-grid">
             <article class="feature">
-              <h3>No SDK for React Native or Flutter</h3>
+              <h3>No SDK for React Native, Flutter or a page in Chrome</h3>
               <p>
-                Capybara attaches to React Native 0.85 and later through Metro, and to Flutter apps through the Dart VM service. Start
-                your app as usual; nothing to install in it.
+                Capybara attaches to React Native 0.85 and later through Metro, to Flutter apps through the Dart VM service, and to
+                a web page through a Chrome of its own, or through Chrome and WebViews on an Android device. Start your app as usual;
+                nothing to install in it.
               </p>
             </article>
             <article class="feature">
@@ -491,6 +520,10 @@
                   it runs before your stores load; in Next.js, in <code>instrumentation-client.ts</code>. Or let your
                   <a href="#ai-assistants">AI assistant</a> do it.
                 </p>
+                <p>
+                  Or install nothing: Capybara opens the page in a Chrome of its own and reads it through the browser, also from
+                  <strong>Open in Chrome…</strong> in its window.
+                </p>
               </div>
               <div class="step-body">
                 <div class="code-block">
@@ -504,6 +537,10 @@ import capybara from '@capybara-devtools/web/vite';
 export default defineConfig({
   plugins: [react(), capybara({ appName: 'My web app' })],
 });</code></pre>
+                  <button type="button" class="copy-button" data-copy>Copy</button>
+                </div>
+                <div class="code-block">
+                  <pre><code>npx capybara-devtools --chrome http://localhost:5173</code></pre>
                   <button type="button" class="copy-button" data-copy>Copy</button>
                 </div>
               </div>
@@ -557,7 +594,7 @@ export default defineConfig({
           <ol class="flow">
             <li>
               <strong>Your app</strong>
-              <span>React Native through Metro, Flutter through the Dart VM service, or the SDK in your app</span>
+              <span>React Native through Metro, Flutter through the Dart VM service, a web page through Chrome, or the SDK in your app</span>
             </li>
             <li>
               <strong>Capybara</strong>

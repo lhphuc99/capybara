@@ -509,6 +509,137 @@ function answerState(method, params) {
 
 // What the Performance tab shows for the web app: a development build of the shop, a slow hero image, a slow
 // "Add to cart" and a promo banner that pushes the page down. Times named `start` are ms after the page began to load.
+/**
+ * The same shop as a production build, opened in Capybara's Chrome: no SDK in the page, so the session is the
+ * browser's, with every request it made and what it alone knows of each: the headers on the wire and the cookies.
+ */
+const chromePage = {
+  id: 'demo-chrome',
+  appName: 'Yuzu Market',
+  platform: 'web',
+  sdk: { name: 'chrome', version: '0.11.0' },
+  startedAt: START,
+  url: 'http://localhost:4173/account',
+  userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36',
+  runtime: 'Chrome 158 · no SDK',
+  plugins: ['console', 'errors', 'network', 'performance', 'storage', 'app'],
+};
+
+function chromeEvents() {
+  const { events, add } = timeline();
+  const site = 'http://localhost:4173';
+  const sent = (extra = {}) => ({
+    Accept: '*/*',
+    'Accept-Encoding': 'gzip, deflate, br, zstd',
+    'Accept-Language': 'en-US,en;q=0.9',
+    Connection: 'keep-alive',
+    Host: 'localhost:4173',
+    Referer: `${site}/account`,
+    'User-Agent': chromePage.userAgent,
+    ...extra,
+  });
+  /** A file the page loads, as Chrome reports it: what it was loaded as, its priority, the headers on the wire. */
+  const load = (id, resource, url, priority, type, size, duration, after = 3) => {
+    add(after, 'network.request', { id, initiator: resource === 'image' ? 'image' : 'other', method: 'GET', url, headers: {}, resource, priority });
+    add(1, 'network.extra', { id, requestHeaders: sent({ 'Sec-Fetch-Dest': resource === 'stylesheet' ? 'style' : resource }) });
+    add(duration, 'network.response', {
+      id,
+      status: 200,
+      statusText: 'OK',
+      duration,
+      headers: { 'content-type': type, 'content-length': String(size), 'cache-control': 'public, max-age=31536000, immutable' },
+    });
+  };
+  const okJson = (id, duration, value, headers = {}) =>
+    add(duration, 'network.response', { id, status: 200, statusText: 'OK', duration, headers: { 'content-type': 'application/json; charset=utf-8', ...headers }, body: json(value) });
+
+  add(0, 'network.request', { id: 'c1', initiator: 'other', method: 'GET', url: `${site}/account`, headers: {}, resource: 'document', priority: 'VeryHigh' });
+  add(1, 'network.extra', { id: 'c1', requestHeaders: sent({ Accept: 'text/html,application/xhtml+xml', 'Sec-Fetch-Dest': 'document', Cookie: 'session=s%3A9f2c41d8; cart_id=c_88' }) });
+  add(9, 'network.response', { id: 'c1', status: 200, statusText: 'OK', duration: 9, headers: { 'content-type': 'text/html', 'content-length': '1184' } });
+  load('c2', 'stylesheet', `${site}/assets/index-B7xq2c.css`, 'VeryHigh', 'text/css', 18_406, 4);
+  load('c3', 'script', `${site}/assets/index-D9f3kA.js`, 'High', 'text/javascript', 214_532, 11);
+  load('c4', 'font', `${site}/assets/inter-latin-400.woff2`, 'VeryHigh', 'font/woff2', 23_664, 6, 18);
+  load('c5', 'font', `${site}/assets/inter-latin-600.woff2`, 'VeryHigh', 'font/woff2', 24_120, 6);
+  load('c6', 'manifest', `${site}/manifest.webmanifest`, 'Medium', 'application/manifest+json', 412, 3);
+
+  add(12, 'network.request', { id: 'c7', initiator: 'fetch', method: 'GET', url: `${site}/api/account`, headers: { accept: 'application/json' }, resource: 'fetch', priority: 'High' });
+  add(1, 'network.extra', {
+    id: 'c7',
+    requestHeaders: sent({ Accept: 'application/json', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin', Cookie: 'session=s%3A9f2c41d8; cart_id=c_88' }),
+    cookies: [
+      { name: 'session', value: 's%3A9f2c41d8', domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+      { name: 'cart_id', value: 'c_88', domain: 'localhost', path: '/', sameSite: 'Lax' },
+      { name: 'checkout_step', value: 'shipping', domain: 'localhost', path: '/checkout', sameSite: 'Lax', blocked: ['NotOnPath'] },
+    ],
+  });
+  add(38, 'network.extra', {
+    id: 'c7',
+    responseHeaders: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Set-Cookie': 'session=s%3A4b81e0c7; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600\npromo=spring; Domain=yuzu-market.example; Path=/',
+      'X-Request-Id': 'req_51c0aa',
+    },
+    setCookies: [
+      { line: 'session=s%3A4b81e0c7; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600', name: 'session' },
+      { line: 'promo=spring; Domain=yuzu-market.example; Path=/', name: 'promo', blocked: ['InvalidDomain'] },
+    ],
+  });
+  okJson('c7', 2, { id: 'u_1042', name: 'Ada', plan: 'pro', email: 'ada@example.com', cart: { id: 'c_88', items: 2 } }, { 'cache-control': 'no-store' });
+
+  add(6, 'network.request', { id: 'c8', initiator: 'xhr', method: 'GET', url: `${site}/api/cart/c_88`, headers: { accept: 'application/json' }, resource: 'xhr', priority: 'High' });
+  add(1, 'network.extra', { id: 'c8', requestHeaders: sent({ Accept: 'application/json', 'Sec-Fetch-Dest': 'empty', Cookie: 'session=s%3A4b81e0c7; cart_id=c_88' }) });
+  okJson('c8', 27, { id: 'c_88', items: [{ sku: 'tea-yuzu-01', qty: 1 }, { sku: 'snack-mochi-03', qty: 1 }], total: 19.75 });
+
+  add(4, 'network.request', { id: 'c9', initiator: 'fetch', method: 'GET', url: `${site}/api/orders`, headers: { accept: 'application/json' }, resource: 'fetch', priority: 'High' });
+  add(19, 'network.redirect', {
+    id: 'c9',
+    hop: {
+      url: `${site}/api/orders`,
+      method: 'GET',
+      status: 308,
+      statusText: 'Permanent Redirect',
+      location: '/api/v2/orders',
+      requestHeaders: sent({ Accept: 'application/json', Cookie: 'session=s%3A4b81e0c7; cart_id=c_88' }),
+      responseHeaders: { Location: '/api/v2/orders', 'Content-Length': '0' },
+      duration: 19,
+    },
+  });
+  okJson('c9', 41, { orders: [{ id: 'o_3310', total: 31.5, status: 'shipped' }], page: 1 });
+
+  for (const [id, file, size, priority, duration] of [
+    ['c10', 'yuzu-tea.webp', 48_213, 'High', 64],
+    ['c11', 'hojicha.webp', 39_876, 'Low', 71],
+    ['c12', 'yuzu-mochi.webp', 52_110, 'Low', 80],
+  ]) {
+    add(5, 'network.request', { id, initiator: 'image', method: 'GET', url: `${site}/images/${file}`, headers: {}, resource: 'image', priority });
+    add(1, 'network.extra', { id, requestHeaders: sent({ Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8', 'Sec-Fetch-Dest': 'image' }) });
+    add(duration, 'network.response', { id, status: 200, statusText: 'OK', duration, headers: { 'content-type': 'image/webp', 'content-length': String(size) } });
+  }
+
+  add(8, 'network.request', { id: 'c13', initiator: 'fetch', method: 'GET', url: 'http://localhost:4000/api/rewards', headers: { accept: 'application/json' }, resource: 'fetch', priority: 'High' });
+  add(1, 'network.extra', { id: 'c13', requestHeaders: sent({ Host: 'localhost:4000', Origin: site, Accept: 'application/json', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-site' }) });
+  add(22, 'network.extra', { id: 'c13', status: 200, responseHeaders: { 'Content-Type': 'application/json', 'Content-Length': '14' } });
+  add(1, 'network.error', { id: 'c13', message: 'Blocked by CORS: the answer has no Access-Control-Allow-Origin', duration: 23, cause: 'cross-origin', corsError: 'MissingAllowOriginHeader', netError: 'net::ERR_FAILED' });
+  add(0, 'log', {
+    level: 'error',
+    source: 'browser',
+    args: [
+      "Access to fetch at 'http://localhost:4000/api/rewards' from origin 'http://localhost:4173' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.",
+    ],
+    request: 'c13',
+  });
+
+  add(20, 'ws.connect', { id: 'c14', url: 'ws://localhost:4173/api/live' });
+  add(9, 'ws.open', { id: 'c14', duration: 9 });
+  add(4, 'ws.message', { id: 'c14', direction: 'sent', data: { kind: 'text', text: '{"type":"subscribe","channel":"orders"}' } });
+  add(160, 'ws.message', { id: 'c14', direction: 'received', data: { kind: 'text', text: '{"type":"order","id":"o_3310","status":"shipped"}' } });
+
+  add(30, 'network.request', { id: 'c15', initiator: 'beacon', method: 'POST', url: `${site}/api/analytics`, headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: { kind: 'text', text: '{"event":"view","page":"/account"}', size: 34, contentType: 'text/plain;charset=UTF-8' }, resource: 'other', priority: 'VeryLow' });
+  add(12, 'network.response', { id: 'c15', status: 204, statusText: 'No Content', duration: 12, headers: {} });
+  return { events };
+}
+
 function perfEvents() {
   const site = 'http://localhost:5173';
   const events = [];
@@ -708,6 +839,7 @@ export const apps = {
     answer: (method, params, plugin) =>
       plugin === 'state' ? answerState(method, params) : plugin === 'performance' ? answerPerformance(method) : plugin === 'storage' ? answerWebStorage(method, params) : null,
   },
+  chrome: { session: chromePage, ...chromeEvents() },
   native: { session: nativeApp, ...nativeEvents() },
   nativeWithSdk: {
     session: { ...nativeApp, id: 'demo-native-sdk', sdk: { name: '@capybara-devtools/react-native', version: '0.1.0' } },
