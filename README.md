@@ -115,7 +115,20 @@ void main() => Capybara.run(() {
 
 ### Web (React, Vite, Next.js client)
 
-Call `init()` in a file of its own, and import that file on the first line of your entry file so early logs and requests are captured:
+With Vite, add the plugin:
+
+```ts
+// vite.config.ts
+import capybara from '@capybara-devtools/web/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+export default defineConfig({ plugins: [react(), capybara({ appName: 'My web app' })] });
+```
+
+While the dev server runs, the plugin puts `init()` in the page before your own scripts, so logs, requests and stores made while the app loads are all recorded, with no file to import first. It sends `Document-Policy: js-profiling`, so Chrome samples which functions ran in a slow interaction (`profile: false` leaves the header out), and `vite build` leaves the SDK out unless you pass `build: true`, to measure a production build with `vite preview`. Plain options of `init()` go in `init: { … }`; for options that are functions, such as `sanitizeState`, name a file of yours that calls `init()` itself with `setup: '/src/capybara.ts'`. A framework that renders pages on a server and serves no `index.html` takes `entry`, its client entry file. `capybara setup-guide` (and `get_setup_guide` for an AI assistant) adds the plugin to a Vite app.
+
+Without Vite, call `init()` in a file of its own, and import that file on the first line of your entry file so early logs and requests are captured:
 
 ```ts
 // capybara.ts
@@ -148,6 +161,8 @@ On older versions, call it at the top of a client component rendered from the ro
 
 - Stack traces of logged errors, uncaught errors and `console.trace()` point into your source files (`src/App.tsx:49:43`): Capybara reads the source maps your dev server serves with each script, Vite's and Next.js's alike. It fetches only scripts from the page's own dev server, and only when that server runs on the same computer.
 - WebSockets the page creates after `init()` are recorded, which is another reason to import the SDK first. Dev server sockets (Vite, Next.js and Metro HMR) are skipped.
+- **Streams**: a server-sent event stream or NDJSON, as AI APIs answer, is read as the app reads it, through a Response of the SDK's over the real body, so the server sees backpressure, a cancel and an abort as it would without Capybara. Its **Events** tab lists each event with the time since the request started; for an answer from the Anthropic Messages API, the AI SDK or OpenAI, the Response tab puts the text together. A stream stopped early keeps what came and says why. `EventSource` connections are recorded with the events the page listens to and how often they connect again, and `navigator.sendBeacon` with what it sent and whether the browser queued it. `network: { streams: false }`, `eventSource: false` and `beacon: false` turn each off.
+- **GraphQL and JSON-RPC**: a request to one such URL says which operation or method it runs, and an answer that holds errors under status 200 shows amber, with the errors above the body.
 - React's "Download the React DevTools" notice, which its development build prints on every page load, is not recorded. It still prints in the browser console.
 - Cookie writes refresh the Storage tab automatically where the Cookie Store API exists (such as Chrome); elsewhere use Refresh.
 - `react-native-mmkv` on the web keeps values as text in localStorage under `<id>\<key>`, so they appear in **Local Storage** with their exact values. Edits made there are read by MMKV, but listeners from `addOnValueChangedListener` (and hooks built on them) are not notified. Instances that fall back to memory because localStorage is blocked are not visible.
@@ -274,7 +289,7 @@ With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, 
 - **Web Vitals** (LCP, INP, CLS, FCP, TTFB) of each page load, and of each route of a single-page app where Chrome reports soft navigations, rated against Google's thresholds, each with what caused it. Click one for its parts: for LCP, the wait for the first byte, how late the image started loading, how long it took to arrive (and how much of that was the server) and to paint. The tab shows everything since the page loaded, so a slow click that changes the route stays in view; pick a route to see it alone.
 - **Interactions**: every click, tap or key press of 16 ms or more, split into input delay, processing and presentation. Their details say what took the time, with the handler that ran, the React components that rendered and for how long, and the scripts the browser ran, on one time axis. The app's own scripts point to their line in your source files, read from the dev server's source maps as stack traces are; a package's scripts are named by the package, and React's handling of an event is called that.
 - **Where it is in your code**: with a development build of React, an interaction names your own component, not the UI library's inside it, and the file and line where you gave the control its handler, or where you use it when the handler is the library's (a router's link, a menu's item). The image behind LCP and the elements that shifted say which of your components renders them, and where. **Open in editor** opens that line through the dev server of Vite or Next.js, from the Capybara on the same computer.
-- **Long frames** with their scripts, **layout shifts** with the elements that moved and how far, a **waterfall** of what the page loaded (the dev server's own modules hidden until you ask for them), `performance.mark()` and `measure()`, and **React render times** by commit and by component.
+- **Long frames** with their scripts, **layout shifts** with the elements that moved and how far, a **waterfall** of what the page loaded (the dev server's own modules hidden until you ask for them), `performance.mark()` and `measure()`, and **React render times** by commit and by component, with why a component rendered again: its props were the same (a component above it rendered), a prop changed and how (a new function, a new object, a new value), its own state or a store it reads changed, or a context it reads. Up to 50 updates of a component are looked at in each commit, and props are compared by identity, never read. **What to fix** advises from that: memo when the props were the same, making functions and objects once when they were new each time, passing each row only what it shows when a value changed, a narrower store selector, or a split context.
 - **What to fix**: the overview lists what to change, the most at stake first, each with why, what to do, and where: the element (**Highlight in page**), the line of your code, and the entries it was worked out from. It reads what the page measured and, while the page loads, a few facts the page itself has: whether the LCP image is lazy-loaded, asked for first or a CSS background, and how large its file is for where it is shown; what likely moved the page in a layout shift (an image or iframe with no size given, a web font that just arrived, an animation of a property that changes layout); images larger than shown or far down the page and loaded with the first screen; web fonts that hide text while they load; the number of elements when laying them out is slow; the viewport tag on a touch screen; and why going back reloaded the page instead of restoring it. **Check the page again** reads those facts once more after a change.
 - **Which functions ran** in a slow interaction or long frame, from the page's call stacks: [one header](#which-functions-ran) on the dev server turns it on.
 - **Timeline**: the page load and what ran after it on one time axis: the steps of the navigation, the resources by kind, long frames, interactions, layout shifts and React commits, with the first paint, the LCP and each route change marked. Drag to zoom, click a box for its details.
@@ -330,6 +345,7 @@ The Web Vitals, interactions, long frames, layout shifts, resources and render t
 | Marks and measures | The browser's User Timing | [User Timing](https://w3c.github.io/user-timing/) |
 | Which functions ran | The browser's sampling profiler, every 10 ms | [JS Self-Profiling](https://wicg.github.io/js-self-profiling/) |
 | React render times | React's development build, the times it records for its profiler | [`<Profiler>`](https://react.dev/reference/react/Profiler) |
+| Why a component rendered again | Capybara, comparing React's record of the component's last render with this one: its props, its state hooks and the contexts it read | [`render-why.ts`](packages/core/src/plugins/performance/render-why.ts) |
 
 The few numbers Capybara works out itself say how. A function's time is counted from the samples, so it is an estimate. **What to fix** is worked out from the measurements above by fixed rules: each suggestion links to the entries it was worked out from, and says when a number is an estimate (bytes from a file's size and the share of its pixels no screen shows). On a development build, rules whose numbers would describe the dev server rather than your app are left out. The monitor counts the page's elements and frames once a second. The code that collects each entry is [`observe.ts`](packages/core/src/plugins/performance/observe.ts), and the rules are [`perf-insights.ts`](packages/protocol/src/perf-insights.ts).
 
@@ -374,7 +390,7 @@ The SDK also watches `<Image>`, whose pictures React Native loads in native code
 
 In the UI, WebSocket connections are **WS** rows in the Network tab. Select one to see its messages, filter them by text or direction, and inspect JSON payloads; socket.io frames are decoded into event names and arguments.
 
-The Network tab's filter matches the URL, method and status; with **Headers & bodies** on, it also matches headers, bodies and WebSocket messages. **Pause** keeps the list still while you read it: requests that come in meanwhile are counted, and **Resume** adds them. A response whose body is still arriving after half a second, such as a streamed answer from an AI API or a long poll, shows its status and headers with `streaming` in place of its time. With `fetch` in the SDK, its **Events** tab shows each part as it comes, and its Response tab what has come so far; through Metro the body shows once it has all arrived.
+The Network tab's filter matches the URL, method, status and GraphQL operation; with **Headers & bodies** on, it also matches headers, bodies, WebSocket messages and the events of streams. **Pause** keeps the list still while you read it: requests that come in meanwhile are counted, and **Resume** adds them. **Clear** in the Logs or Network tab clears only that tab; **Clear everything recorded for …** in the app menu clears all of it. WebSockets, EventSources and responses still streaming stay through a clear, without what came so far, so what they get next still has a row. A response whose body is still arriving after half a second, such as a streamed answer from an AI API or a long poll, shows its status and headers with `streaming` in place of its time. With `fetch` in the SDK, its **Events** tab shows each part as it comes, and its Response tab what has come so far; through Metro the body shows once it has all arrived.
 
 To share what you see, **Copy all** in the Logs tab copies the entries that match the current filters as text, and the copy icon that appears when you hover over an entry copies just that one. Objects are copied in full as JSON and errors with their stack. In the Storage tab, **Copy** copies the selected value, and every object or value in a JSON tree has its own copy icon.
 
@@ -442,10 +458,11 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_setup_guide` | How to add Capybara to an app, worked out from its package.json or pubspec.yaml. Works before Capybara runs |
 | `list_sessions` | Connected apps and their session ids |
 | `get_logs` | Logs, filtered by level, text or `/regex/` and source (uncaught errors, unhandled rejections); one entry in full by `seq` |
-| `get_network` | Requests and WebSockets, one per line, filtered by status (`404`, `5xx`, `failed`), method, URL (with `inContent`, also headers, bodies and WebSocket messages), type and duration |
-| `get_request` | One request with its headers and bodies |
+| `get_network` | Requests, WebSockets, EventSources and beacons, one per line, with the GraphQL operation or JSON-RPC method, the errors such an API answered under status 200, and how many events a stream carried; filtered by status (`404`, `5xx`, `failed`), method, URL or operation (with `inContent`, also headers, bodies, WebSocket messages and stream events), type (`stream` for streamed responses and EventSources) and duration |
+| `get_request` | One request with its headers and bodies; for a stream, how it went, its last events and an AI answer put together from its deltas |
 | `diagnose_request` | Why a request from a web page failed, the same check as **Find out why**; or, given a `url`, what its server answers this computer |
-| `get_websocket` | The messages of one WebSocket |
+| `get_websocket` | The messages of one WebSocket, GraphQL subscriptions labelled |
+| `get_stream` | The events of a streamed response or an EventSource, by label or text, with the time since the request started, and the answer an AI stream carried |
 | `get_storage` | The app's stores, their keys, or one value |
 | `get_state` | The app's state stores with their ids and latest change, or one store's current state, whole or at a `path` such as `cart.items[0]` |
 | `get_state_actions` | Changes to the stores, newest last: the action and the paths it changed, with skipped and missed changes marked; one change in full by `seq`. Works after the app disconnects |
@@ -454,7 +471,8 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
 | `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on |
 | `act_on_query` | Refetch, invalidate, reset, cancel or remove a TanStack Query query, or revalidate, clear or reset an SWR key, as the State tab's buttons do |
-| `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its state changes or its performance entries), or remove a disconnected app from the list |
+| `reload_app` | Reload a web page or a React Native app that runs the SDK, and read the session it comes back as: with a baseline, an assistant can change the code, reload and compare without anyone pressing a key |
+| `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its logs, its requests, its state changes or its performance entries), or remove a disconnected app from the list |
 
 - The tools that change things are marked as such, so clients that confirm such tools ask you first, and the server tells the assistant to use them only when you ask. `capybara mcp --read-only` leaves them out. The others only read; `diagnose_request` sends the request's preflight and, for GET and HEAD, the request itself again from this computer, without the app's credentials.
 - What the tools return goes to the AI model. Values that look like credentials are replaced with `[hidden]`: Authorization and cookie headers, JSON keys and query parameters such as `token`, `password`, `jwt` or `privateKey`, and storage keys such as `authToken`. In state, so are values at a path through such a key, the rest of an action whose type names one (`auth/setToken`), and the data of a query or SWR key named like one. JWTs, `Bearer …` values and Stripe, GitHub, Slack and AWS keys are hidden in the keys and errors of queries and SWR entries. Empty values (`null`, `undefined`, `false`, `''`) are shown as they are, so a signed-out app reads differently from a signed-in one. A credential under an ordinary name still reaches the model, as in storage. Pass `--show-secrets` to turn that off.
