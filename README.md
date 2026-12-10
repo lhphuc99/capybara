@@ -238,7 +238,7 @@ Measured on Chrome 158 on an M3 Pro Mac, a page read through Chrome against the 
 - A page is a session about 0.1 s after its tab opens; 0.5 to 0.8 s when Capybara has to start Chrome first.
 - Its Web Vitals are those it measures itself: the example's LCP was 2,684 ms with the SDK and without it, and Capybara reported each of ten loads exactly as the page measured it.
 - A request takes 0.1 ms longer (300 fetches: median 0.2 against 0.3 ms).
-- A click is as fast in a production build (a 300 ms click that renders 3,000 rows: 592 and 592 ms). In React's development build it is about 6% slower (872 against 928 ms): React's development build reports every component it renders to the browser's performance tools, which costs more while the browser is read.
+- A click in a production build takes at most 8 ms longer, the step the browser rounds an interaction's time to (a 300 ms click that renders 3,000 rows: 592 against 592 to 600 ms). In React's development build it is about 6% slower (872 against 920 to 928 ms): React's development build reports every component it renders to the browser's performance tools, which costs more while the browser is read.
 - The Performance monitor costs nothing measurable (a 13 ms task: 13.2 against 13.3 ms).
 
 Tried on macOS with Chrome 158, and on an Android 14 emulator with Chrome 157 and WebView 158; not yet on Windows and Linux, or with Edge and Brave.
