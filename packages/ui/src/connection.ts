@@ -3,6 +3,7 @@ import {
   DEFAULT_PORT,
   VIEWER_PATH,
   type AppCommands,
+  type ChromeAction,
   type CommandResult,
   type NetworkDiagnosis,
   type PerformanceCommands,
@@ -109,6 +110,12 @@ export function diagnose(sessionId: string, requestId: string): Promise<NetworkD
 /** Asks the server for a URL from its computer, with nothing of the app's: for what no inspector records. */
 export function checkUrl(sessionId: string, url: string): Promise<NetworkDiagnosis> {
   return request((id) => ({ t: 'diagnose', id, sessionId, url, method: 'GET' }), 60_000);
+}
+
+/** What to do with the Chrome the server reads pages through; only viewers on its computer may. */
+export function chromeAction<T = unknown>(action: ChromeAction): Promise<T> {
+  // Opening a page starts Chrome first, which takes a few seconds the first time.
+  return request((id) => ({ t: 'chrome', id, action }), 30_000);
 }
 
 /** Asks the server to read the Flutter app at this Dart VM service address; resolves to the app's name. */

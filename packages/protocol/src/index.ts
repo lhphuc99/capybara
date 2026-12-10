@@ -11,6 +11,8 @@ export const VIEWER_PATH = '/viewer';
 export const METRO_SDK = 'metro';
 /** `sdk.name` of sessions the server reads through the Dart VM service, for Flutter apps without the Capybara package. */
 export const FLUTTER_VM_SDK = 'dart-vm-service';
+/** `sdk.name` of sessions the server reads through Chrome's DevTools protocol, for pages that run without the SDK. */
+export const CHROME_SDK = 'chrome';
 /** Service extensions of the Flutter package. The server leaves apps that register them to the package. */
 export const DART_EXTENSION_PREFIX = 'ext.capybara.';
 
@@ -71,10 +73,10 @@ export function isFlutterSession(info: Pick<SessionInfo, 'sdk'>): boolean {
   return name === FLUTTER_VM_SDK || (name !== undefined && isPubPackage(name));
 }
 
-/** Capybara reads the app itself, through Metro or the Dart VM service, instead of the app sending through an SDK. */
+/** Capybara reads the app itself, through Metro, the Dart VM service or Chrome, instead of the app sending through an SDK. */
 export function readsWithoutSdk(info: Pick<SessionInfo, 'sdk'>): boolean {
   const name = info.sdk?.name;
-  return name === METRO_SDK || name === FLUTTER_VM_SDK;
+  return name === METRO_SDK || name === FLUTTER_VM_SDK || name === CHROME_SDK;
 }
 
 /** Sessions of one app on one device, as each reload or restart of an app starts a new session. */
@@ -1185,7 +1187,69 @@ export interface ServerInfo {
    * and everything for any other scope.
    */
   clear?: ClearScope[];
+  /**
+   * The server reads pages through a Chrome it opens with a profile of its own (`chrome` messages). Only viewers on
+   * this computer are told, as only they may use it. Missing from older servers and with `--no-chrome`.
+   */
+  chrome?: ChromeStatus;
 }
+
+/** The Chrome Capybara reads pages through, as `ServerInfo.chrome` tells a viewer on this computer. */
+export interface ChromeStatus {
+  /** Capybara's own Chrome: `idle` until a page is opened in it, `starting` while it starts, `open` while it runs. */
+  state: 'idle' | 'starting' | 'open';
+  /** The browsers read now: Capybara's own, one given with `--chrome-endpoint`, or one on an Android device. */
+  browsers: ChromeBrowserStatus[];
+  /** adb was found, so Android devices can be listed (`devices`). */
+  android?: boolean;
+}
+
+export interface ChromeBrowserStatus {
+  id: string;
+  kind: 'own' | 'endpoint' | 'android';
+  /** E.g. `Chrome 158`, or `WebView 158 · com.example.app` on Android. */
+  name: string;
+  /** The Android device, by its model. */
+  device?: string;
+  /** Tabs it reads now. */
+  tabs: number;
+}
+
+/** A tab of a browser Capybara reads, as `chrome` `tabs` lists them. */
+export interface ChromeTab {
+  /** `ChromeBrowserStatus.id` of its browser. */
+  browser: string;
+  targetId: string;
+  url: string;
+  title: string;
+  /** Capybara reads it already. */
+  watched: boolean;
+}
+
+/** A browser or an app's WebView that can be debugged on an Android device, as `chrome` `devices` lists them. */
+export interface AndroidTarget {
+  serial: string;
+  /** The device's model. */
+  device: string;
+  /** Its DevTools socket on the device, to give back to `android`. */
+  socket: string;
+  /** `Chrome`, or `WebView` and the app's package. */
+  name: string;
+}
+
+/**
+ * What a viewer on this computer asks of the Chrome Capybara reads pages through. `open` opens a page in a new tab of
+ * Capybara's Chrome, starting it first; `tabs` lists the tabs of the browsers it reads (`ChromeTab[]`) and `watch`
+ * starts reading one; `close` closes Capybara's Chrome; `devices` lists what can be read on Android devices
+ * (`AndroidTarget[]`) and `android` starts reading one. A page read through Chrome reloads through `app.reload`.
+ */
+export type ChromeAction =
+  | { kind: 'open'; url: string }
+  | { kind: 'tabs' }
+  | { kind: 'watch'; browser: string; targetId: string }
+  | { kind: 'close' }
+  | { kind: 'devices' }
+  | { kind: 'android'; serial: string; socket: string };
 
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
 export interface DiagnosisCheck {
@@ -1247,7 +1311,12 @@ export type ViewerToServer =
    */
   | { t: 'attach'; id: string; uri: string }
   /** Stop the server, as Ctrl+C in its terminal would. Answered with a CommandResult before the server closes. */
-  | { t: 'stop'; id: string };
+  | { t: 'stop'; id: string }
+  /**
+   * Control the Chrome Capybara reads pages through (`ServerInfo.chrome`). The server takes it only from a viewer on
+   * this computer and answers with a CommandResult.
+   */
+  | { t: 'chrome'; id: string; action: ChromeAction };
 
 export type ServerToViewer =
   /** `baselines` are the performance baselines kept, by `perfAppKey`; missing from older servers. */

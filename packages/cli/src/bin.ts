@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { CLI_PACKAGE, DEFAULT_PORT, isNewerVersion, type ServerInfo } from '@capybara-devtools/protocol';
 import { reverseAndroidPorts } from './adb.js';
+import { startChromeBridge, type ChromeBridge } from './chrome.js';
+import { openInRunningChrome } from './chrome-remote.js';
 import { BACKGROUND_LOG, receiveSessions, reportStarted, startInBackground, type Handover } from './background.js';
 import { isLoopbackVmUri, redactVmUri } from './flutter-discovery.js';
 import { startFlutterBridge, type FlutterBridge } from './flutter.js';
@@ -31,6 +33,12 @@ Options:
       --no-metro            Only show apps that have the SDK
       --flutter-vm-service <uri>  Also read the Flutter app at this Dart VM service address, repeatable
       --no-flutter          Don't read Flutter apps started with flutter run
+      --chrome <url>        Open this page in a Chrome of Capybara's own, which reads it without the SDK
+      --chrome-endpoint <url>  Also read the browser whose DevTools port is at this address on this computer,
+                            e.g. one started with --remote-debugging-port=9222: http://127.0.0.1:9222
+      --chrome-android [serial]  Also read Chrome and the debuggable WebViews of this Android device, or of each
+                            one adb sees when no serial is given
+      --no-chrome           Don't read pages through Chrome
       --no-update-check     Don't look up newer versions on npm (or set $CAPYBARA_NO_UPDATE_CHECK)
   -h, --help                Show this help
   -v, --version             Show the version
@@ -94,6 +102,9 @@ if (values.version) {
   process.exit(0);
 }
 
+const noChrome = process.argv.slice(2).includes('--no-chrome');
+const chromeAndroid = androidDevices(process.argv.slice(2));
+
 const portValue = values.port ?? process.env.CAPYBARA_PORT;
 const port = readPort(portValue, true);
 if (port === undefined) {
@@ -109,6 +120,16 @@ for (const value of values.metro ? (values['metro-port'] ?? DEFAULT_METRO_PORTS.
     process.exit(1);
   }
   metroPorts.push(metroPort);
+}
+
+const chromeEndpoint = values['chrome-endpoint'];
+if (chromeEndpoint !== undefined && !isLoopbackAddress(chromeEndpoint)) {
+  console.error(`Invalid browser address: ${chromeEndpoint} (only http or ws addresses on this computer)`);
+  process.exit(1);
+}
+if (values.chrome !== undefined && !/^https?:\/\//i.test(values.chrome)) {
+  console.error(`Invalid page address: ${values.chrome} (give an http or https address)`);
+  process.exit(1);
 }
 
 const flutterUris = values['flutter-vm-service'] ?? [];
@@ -164,6 +185,16 @@ try {
 if (!started.server) {
   // The desktop app or another `capybara` has the port; apps already reach it there.
   const url = `http://localhost:${started.port}`;
+  if (values.chrome !== undefined) {
+    // What it was started for can still be done, by the Capybara that is there.
+    try {
+      console.log(`\n  ${await openInRunningChrome(started.port, values.chrome)}\n`);
+      process.exit(0);
+    } catch (error) {
+      console.error(`\n  ${(error as Error).message}\n`);
+      process.exit(1);
+    }
+  }
   console.log(`\n${alreadyRunning(url, started.port, started.running)}\n`);
   if (values.open) openBrowser(url);
   process.exit(0);
@@ -189,12 +220,32 @@ if (values.flutter || flutterUris.length > 0) {
   });
   server.setFlutterAttach(flutterBridge.attach);
 }
+let chromeBridge: ChromeBridge | undefined;
+if (!noChrome) {
+  chromeBridge = startChromeBridge({
+    port: started.port,
+    version,
+    join: (sessionId, options) => server.join(sessionId, options),
+    open: values.chrome,
+    endpoint: chromeEndpoint,
+    android: chromeAndroid,
+    addresses: () => reachableAddresses(started.address),
+    onHint: (hint) => server.hint(hint),
+  });
+  server.setChrome(chromeBridge);
+}
 if (values.open) openBrowser(`http://${hostOf(address)}:${started.port}`);
 
+let shuttingDown = false;
 const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   metroBridge?.stop();
   flutterBridge?.stop();
-  void server.close().finally(() => process.exit(0));
+  // Capybara's Chrome goes with it, as nothing reads its pages any more.
+  void Promise.resolve(chromeBridge?.stop({ closeBrowser: true }))
+    .catch(() => {})
+    .finally(() => void server.close().finally(() => process.exit(0)));
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
@@ -223,9 +274,11 @@ async function moveToBackground() {
   console.log('  Moving to the background…');
   metroBridge?.stop();
   flutterBridge?.stop();
+  // Chrome stays open with its tabs, and the Capybara in the background finds it again.
+  await chromeBridge?.stop({ closeBrowser: false });
   // Appended, so they win over the command's own. No second browser tab, as the UI reconnects on its own; the
-  // same port, as apps know only that one, also when --port 0 picked it.
-  const args = [...process.argv.slice(2), '--background', '--no-open', '--port', String(started.port)];
+  // same port, as apps know only that one, also when --port 0 picked it. The page --chrome opened is open already.
+  const args = [...withoutOption(process.argv.slice(2), '--chrome'), '--background', '--no-open', '--port', String(started.port)];
   // Apps with the SDK go on sending here meanwhile, and send it again to the new server, from where it took over.
   await runInBackground(args, { sessions: server.recorded(), release: () => server.close() });
 }
@@ -255,8 +308,46 @@ function inForeground(): boolean {
   }
 }
 
+/** `--chrome-android [serial]`: the device named, every device for none, undefined when not given. */
+function androidDevices(args: string[]): string[] | undefined {
+  const index = args.indexOf('--chrome-android');
+  if (index < 0) return undefined;
+  const next = args[index + 1];
+  return next && !next.startsWith('-') ? [next] : [];
+}
+
+/** `args` without `--chrome-android` and the serial after it; parseArgs has no option whose value may be left out. */
+function withoutAndroid(args: string[]): string[] {
+  const index = args.indexOf('--chrome-android');
+  if (index < 0) return args;
+  const next = args[index + 1];
+  return [...args.slice(0, index), ...args.slice(index + (next && !next.startsWith('-') ? 2 : 1))];
+}
+
+/** `args` without `name` and its value, given as `--name value` or `--name=value`. */
+function withoutOption(args: string[], name: string): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === name) i++;
+    else if (!args[i]!.startsWith(`${name}=`)) kept.push(args[i]!);
+  }
+  return kept;
+}
+
+/** An address of a browser's DevTools port on this computer. */
+function isLoopbackAddress(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return /^(https?|wss?):$/.test(url.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 function parseCli() {
   return parseArgs({
+    // A string option has no --no- form of its own.
+    args: withoutAndroid(process.argv.slice(2)).filter((arg) => arg !== '--no-chrome'),
     allowNegative: true,
     options: {
       port: { type: 'string', short: 'p' },
@@ -269,6 +360,8 @@ function parseCli() {
       'metro-port': { type: 'string', multiple: true },
       flutter: { type: 'boolean', default: true },
       'flutter-vm-service': { type: 'string', multiple: true },
+      chrome: { type: 'string' },
+      'chrome-endpoint': { type: 'string' },
       'update-check': { type: 'boolean', default: true },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
@@ -323,6 +416,7 @@ function printBanner(actualPort: number, address: string) {
     lines.push(`  Metro     ${ports} (React Native apps show up without the SDK)`);
   }
   if (values.flutter) lines.push('  Flutter   apps started with flutter run show up without a package');
+  if (!noChrome) lines.push('  Chrome    open a page with --chrome <url>, or Open in Chrome… in the UI');
   if (backgroundLog === undefined) {
     // An assistant that started this in the background reads the banner from a log, with no terminal to press Ctrl+C in.
     lines.push(`  Stop      Ctrl+C, or ${stopCommand(actualPort, address)} from another terminal`);

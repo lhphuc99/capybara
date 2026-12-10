@@ -10,11 +10,13 @@ import {
   readPort,
   remoteUiFrom,
   reverseAndroidPorts,
+  startChromeBridge,
   startFlutterBridge,
   startMetroBridge,
   startOrReuse,
   updateCheckFrom,
   type CapybaraServer,
+  type ChromeBridge,
   type FlutterBridge,
   type MetroBridge,
   type ServerOptions,
@@ -30,6 +32,7 @@ let url = '';
 let mainWindow: BrowserWindow | null = null;
 let metroBridge: MetroBridge | undefined;
 let flutterBridge: FlutterBridge | undefined;
+let chromeBridge: ChromeBridge | undefined;
 let takeoverTimer: ReturnType<typeof setTimeout> | undefined;
 let quitting = false;
 let settings: DesktopSettings = DEFAULT_SETTINGS;
@@ -42,6 +45,8 @@ app.on('before-quit', () => {
   clearTimeout(takeoverTimer);
   metroBridge?.stop();
   flutterBridge?.stop();
+  // Its Chrome goes with it: the close is sent at once, before the app is gone.
+  void chromeBridge?.stop({ closeBrowser: true });
 });
 
 if (!app.requestSingleInstanceLock()) {
@@ -108,6 +113,7 @@ async function main() {
     own = { server: started.server, port: started.port };
     restartMetro();
     restartFlutter();
+    restartChrome();
     buildMenu();
   } else {
     console.log(`Using the Capybara server already running on port ${started.port}`);
@@ -156,6 +162,7 @@ function takeOverWhenFree(options: ServerOptions) {
     own = taken;
     restartMetro();
     restartFlutter();
+    restartChrome();
     buildMenu();
     // The page came from the other server, which may be a different version.
     if (mainWindow) load(mainWindow);
@@ -180,6 +187,25 @@ function restartFlutter() {
   const { server, port } = own;
   flutterBridge = startFlutterBridge({ port, version: app.getVersion(), onHint: (hint) => server.hint(hint), addresses: lanAddresses });
   server.setFlutterAttach(flutterBridge.attach);
+}
+
+/** Reads pages through a Chrome of Capybara's own, or stops, closing that Chrome. */
+function restartChrome() {
+  void chromeBridge?.stop({ closeBrowser: true });
+  chromeBridge = undefined;
+  own?.server.setChrome(undefined);
+  if (!own || !settings.chrome) return;
+  const { server, port } = own;
+  chromeBridge = startChromeBridge({
+    port,
+    version: app.getVersion(),
+    join: (sessionId, options) => server.join(sessionId, options),
+    webVitals: join(app.getAppPath(), 'dist', 'web-vitals.attribution.iife.js'),
+    adb: findAdb(),
+    addresses: lanAddresses,
+    onHint: (hint) => server.hint(hint),
+  });
+  server.setChrome(chromeBridge);
 }
 
 async function setRemoteUi(on: boolean) {
@@ -226,6 +252,11 @@ function buildMenu() {
       setFlutter: (on) => {
         saveSettings({ flutter: on });
         restartFlutter();
+        buildMenu();
+      },
+      setChrome: (on) => {
+        saveSettings({ chrome: on });
+        restartChrome();
         buildMenu();
       },
     },

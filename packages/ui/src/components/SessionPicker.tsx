@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { describeSession, formatClock, platformLabel } from '../format';
 import { useListKeys } from '../listKeys';
 import { clearSession, removeSession, selectSession, type SessionState } from '../store';
+import { CHROME_SDK } from '@capybara-devtools/protocol';
 import { AttachFlutterMenuItem } from './AttachFlutter';
+import { ChromeMenuSection } from './Chrome';
 
 interface Props {
   sessions: Record<string, SessionState>;
@@ -101,6 +103,7 @@ export function SessionPicker({ sessions, selectedId }: Props) {
                   <span className="picker-text">
                     <span className="picker-title">
                       {info.appName} <span className="tag">{platformLabel(info.platform)}</span>
+                      {info.sdk.name === CHROME_SDK && <span className="tag">no SDK</span>}
                     </span>
                     <small>
                       {describeSession(info) || 'Unknown device'}
@@ -144,6 +147,7 @@ export function SessionPicker({ sessions, selectedId }: Props) {
               </div>
             </>
           )}
+          <ChromeMenuSection onDone={() => setOpen(false)} />
           <AttachFlutterMenuItem onAttached={() => setOpen(false)} />
         </div>
       )}

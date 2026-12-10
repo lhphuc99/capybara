@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { CLIENT_GLOBAL } from '@capybara-devtools/core';
 import { CLIENT_PATH, MAX_SOCKET_MESSAGE_SIZE, METRO_SDK, type SessionInfo } from '@capybara-devtools/protocol';
-import { platformOf } from './cdp.js';
+import { isDevServerRequest, platformOf } from './cdp.js';
 import { debug } from './debug.js';
 import { CdpClient, CdpError, connect, METHOD_NOT_FOUND, type CdpEvent, type EvaluateResult } from './metro-debugger.js';
 import { relayEvent, releaseEvent, type ConsoleCall, type Request, type SiteTable } from './metro-events.js';
@@ -369,7 +369,7 @@ function watchApp(
       requests: current.requests,
       groups: current.groups,
       sites: current.sites,
-      metroPort,
+      ignore: (url) => isDevServerRequest(url, metroPort),
       label,
     });
   };

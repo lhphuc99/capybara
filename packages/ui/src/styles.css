@@ -2189,6 +2189,81 @@ button.log-site:focus-visible {
   font-size: 12px;
 }
 
+.chrome-head {
+  display: grid;
+  grid-template-columns: 14px auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 2px;
+  font-weight: 600;
+}
+
+.chrome-head svg {
+  color: var(--text-muted);
+}
+
+.chrome-head .chrome-state {
+  justify-self: end;
+  overflow: hidden;
+  max-width: 100%;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chrome-head.other {
+  padding-top: 0;
+}
+
+.chrome-tabs {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  margin: 0 8px 6px 30px;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.chrome-tab {
+  display: grid;
+  width: 100%;
+  gap: 1px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chrome-tab:hover {
+  background: var(--bg-hover);
+}
+
+.chrome-tab-title,
+.chrome-tab-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chrome-tab-url {
+  color: var(--text-muted);
+  font: 11.5px var(--font-mono);
+}
+
+.android-targets {
+  display: grid;
+  gap: 6px;
+}
+
+.android-targets .chrome-tabs {
+  margin: 0;
+}
+
 .platform-tabs {
   display: inline-flex;
   gap: 2px;

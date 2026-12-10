@@ -1,0 +1,428 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { browserName, startChromeBridge, type ChromeBridgeOptions } from '../src/chrome.js';
+import { createServer, type JoinOptions } from '../src/server.js';
+import { FakeChrome } from './fake-chrome.js';
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until<T>(check: () => T | undefined | false | null, timeout = 3_000): Promise<T> {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const value = check();
+    if (value) return value;
+    if (Date.now() > end) throw new Error('Timed out');
+    await delay(10);
+  }
+}
+
+let cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const step of cleanup.reverse()) await step();
+  cleanup = [];
+});
+
+async function setup({ running = true, options = {} }: { running?: boolean; options?: Partial<ChromeBridgeOptions> } = {}) {
+  const fake = await new FakeChrome().start();
+  const dataDir = mkdtempSync(join(tmpdir(), 'capybara-chrome-'));
+  mkdirSync(join(dataDir, 'Chrome'), { recursive: true });
+  // Capybara's Chrome from an earlier run, still open: found again through the file it wrote.
+  if (running) writeFileSync(join(dataDir, 'Chrome', 'DevToolsActivePort'), `${fake.port}\n${fake.path}`);
+  const server = createServer({ port: 0, host: '127.0.0.1', version: '0.0.0-test' });
+  const { port } = await server.start();
+  const hints: string[] = [];
+  const joined: Array<{ id: string; options?: JoinOptions }> = [];
+  const bridge = startChromeBridge({
+    port,
+    version: '0.0.0-test',
+    join: (id, joinOptions) => {
+      joined.push({ id, options: joinOptions });
+      return server.join(id, joinOptions);
+    },
+    dataDir,
+    onHint: (hint) => hints.push(hint),
+    browsers: () => [],
+    // No adb of this computer's: the devices on it are not the test's.
+    adb: join(dataDir, 'no-adb'),
+    ...options,
+  });
+  cleanup.push(async () => {
+    await bridge.stop();
+    await server.close();
+    await fake.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  if (running) await until(() => bridge.status().state === 'open');
+  const sessions = () => server.recorded().filter((recorded) => recorded.info.sdk.name === 'chrome');
+  const kinds = (index = 0) => (sessions()[index]?.events ?? []).map((event) => event.kind);
+  return { fake, server, port, bridge, dataDir, hints, joined, sessions, kinds };
+}
+
+/** A tab Capybara opened and that loaded `url`, with its session open. */
+async function loadedTab(fake: FakeChrome, sessions: () => unknown[], url = 'http://localhost:5173/', loaderId = 'L1') {
+  const { sessionId, targetId } = fake.attachPage('about:blank');
+  await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+  const before = sessions().length;
+  fake.navigate(sessionId, url, loaderId);
+  fake.domContent(sessionId);
+  await until(() => sessions().length > before);
+  return { sessionId, targetId };
+}
+
+describe('Chrome bridge', () => {
+  it('finds Capybara’s Chrome from before, connects without an Origin and auto-attaches flattened tabs', async () => {
+    const { fake } = await setup();
+    expect(fake.origins).toEqual([undefined]);
+    expect(fake.callsOf('Target.setDiscoverTargets')[0]?.params).toEqual({ discover: true });
+    expect(fake.callsOf('Target.setAutoAttach')[0]?.params).toEqual({ autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    // Chrome refuses any other key, and its error then names no call.
+    for (const call of fake.calls) expect(call.keys.every((key) => ['id', 'method', 'sessionId', 'params'].includes(key))).toBe(true);
+  });
+
+  it('lets a new tab run on only once its domains are on and answered', async () => {
+    const { fake } = await setup();
+    let enabledAt = 0;
+    fake.handlers['Page.enable'] = async () => {
+      await delay(80);
+      enabledAt = Date.now();
+      return {};
+    };
+    const { sessionId } = fake.attachPage('about:blank');
+    await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+    const methods = fake.calls.filter((call) => call.sessionId === sessionId).map((call) => call.method);
+    expect(methods.slice(0, 6).sort()).toEqual(
+      ['Network.enable', 'Page.addScriptToEvaluateOnNewDocument', 'Page.enable', 'Runtime.addBinding', 'Runtime.enable', 'Target.setAutoAttach'].sort(),
+    );
+    expect(methods.at(-1)).toBe('Runtime.runIfWaitingForDebugger');
+    expect(enabledAt).toBeGreaterThan(0);
+    expect(fake.callsOf('Network.enable', sessionId)[0]!.params).toEqual({ maxPostDataSize: 128 * 1024 });
+    expect(fake.callsOf('Runtime.addBinding', sessionId)[0]!.params).toEqual({ name: '__capybaraPerf' });
+    expect(fake.callsOf('Page.addScriptToEvaluateOnNewDocument', sessionId)[0]!.params.source).toContain('webVitals');
+  });
+
+  it('opens a page in the blank tab a new window starts with, then in new tabs, navigating once the tab is set up', async () => {
+    const { fake, bridge } = await setup();
+    const blank = fake.attachPage('about:blank', { waiting: false });
+    await until(() => fake.callsOf('Page.addScriptToEvaluateOnNewDocument', blank.sessionId).length > 0);
+    await bridge.act({ kind: 'open', url: 'http://localhost:5173/' });
+    expect(fake.callsOf('Target.createTarget')).toHaveLength(0);
+    expect(fake.callsOf('Page.navigate', blank.sessionId)[0]!.params).toEqual({ url: 'http://localhost:5173/' });
+
+    await bridge.act({ kind: 'open', url: 'http://localhost:3000/about' });
+    expect(fake.callsOf('Target.createTarget')[0]!.params).toEqual({ url: 'about:blank' });
+    const second = fake.sessionOf.get('T2')!;
+    const sent = fake.calls.filter((call) => call.sessionId === second).map((call) => call.method);
+    // The page is asked for only after the batch: navigating sooner lost a new window's first requests (spike 15).
+    expect(sent.indexOf('Page.navigate')).toBeGreaterThan(sent.indexOf('Page.addScriptToEvaluateOnNewDocument'));
+    expect(fake.callsOf('Target.activateTarget').map((call) => call.params.targetId)).toEqual(['T1', 'T2']);
+  });
+
+  it('refuses addresses that are not http or https', async () => {
+    const { bridge } = await setup();
+    await expect(bridge.act({ kind: 'open', url: 'file:///etc/hosts' })).rejects.toThrow(/http or https/);
+  });
+
+  it('makes each page load a session of its own, its document request included', async () => {
+    const { fake, sessions, kinds } = await setup();
+    fake.probes.set('T1', { title: 'Yuzu Market', userAgent: 'Mozilla/5.0 (Macintosh) Chrome/158.0.0.0' });
+    const { sessionId } = await loadedTab(fake, sessions);
+    const [first] = sessions();
+    expect(first!.info).toMatchObject({
+      appName: 'Yuzu Market',
+      platform: 'web',
+      sdk: { name: 'chrome', version: '0.0.0-test' },
+      url: 'http://localhost:5173/',
+      runtime: 'Chrome 158 · no SDK',
+      userAgent: 'Mozilla/5.0 (Macintosh) Chrome/158.0.0.0',
+      plugins: ['console', 'errors', 'network', 'performance', 'app'],
+    });
+    expect(first!.info.attachedLate).toBeUndefined();
+    await until(() => kinds().includes('network.response'));
+    expect(first!.events.find((event) => event.kind === 'perf.env')?.payload).toEqual({ source: 'chrome', timeOrigin: 1_000, entryTypes: ['navigation'] });
+    expect(sessions()[0]!.events.find((event) => event.kind === 'network.request')?.payload).toMatchObject({ id: 'L1', url: 'http://localhost:5173/' });
+
+    fake.navigate(sessionId, 'http://localhost:5173/cart', 'L2');
+    fake.domContent(sessionId);
+    await until(() => sessions().length === 2);
+    await until(() => sessions()[1]!.events.some((event) => event.kind === 'network.request'));
+    expect(sessions()[1]!.info.url).toBe('http://localhost:5173/cart');
+    expect(sessions()[1]!.events.find((event) => event.kind === 'network.request')?.payload).toMatchObject({ id: 'L2' });
+    expect(sessions()[0]!.events.filter((event) => event.kind === 'network.request')).toHaveLength(1);
+  });
+
+  it('leaves pages of other hosts alone until asked, then reads them as joined late', async () => {
+    const { fake, bridge, sessions } = await setup();
+    const { targetId } = fake.attachPage('https://example.com/', { waiting: false, title: 'Example' });
+    await until(() => fake.callsOf('Page.getFrameTree').length > 0);
+    await delay(50);
+    expect(sessions()).toHaveLength(0);
+    const tabs = (await bridge.act({ kind: 'tabs' })) as Array<{ targetId: string; watched: boolean; browser: string }>;
+    expect(tabs).toEqual([{ browser: 'b1', targetId, url: 'https://example.com/', title: 'Example', watched: false }]);
+    await bridge.act({ kind: 'watch', browser: 'b1', targetId });
+    await until(() => sessions().length === 1);
+    expect(sessions()[0]!.info).toMatchObject({ url: 'https://example.com/', attachedLate: true });
+    // The collector the page did not get at its start runs now, on what the browser still buffers.
+    await until(() => fake.callsOf('Runtime.evaluate').some((call) => String(call.params.expression).includes('webVitals')));
+  });
+
+  it('reads the pages of this computer’s network addresses too', async () => {
+    const { fake, sessions } = await setup({ options: { addresses: () => ['192.168.1.20'] } });
+    await loadedTab(fake, sessions, 'http://192.168.1.20:5173/');
+    expect(sessions()[0]!.info.url).toBe('http://192.168.1.20:5173/');
+  });
+
+  it('adds to the session of a page that runs the SDK instead of opening another', async () => {
+    const { fake, joined, sessions } = await setup();
+    fake.probes.set('T1', { sdk: 'sdk-session-1' });
+    const { sessionId } = fake.attachPage('about:blank');
+    await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+    fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+    fake.domContent(sessionId);
+    await until(() => joined.length > 0);
+    expect(joined[0]!.id).toBe('sdk-session-1');
+    await delay(50);
+    expect(sessions()).toHaveLength(0);
+  });
+
+  it('reads logged values in the page, through the session that logged them', async () => {
+    const { fake, sessions, kinds } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    fake.handlers['Runtime.callFunctionOn'] = () => ({ result: { value: JSON.stringify([{ items: 3 }]) } });
+    fake.emit(
+      'Runtime.consoleAPICalled',
+      {
+        type: 'log',
+        args: [{ type: 'string', value: 'cart' }, { type: 'object', objectId: 'obj-1', description: 'Object' }],
+        executionContextId: 1,
+        timestamp: Date.now(),
+        stackTrace: { callFrames: [{ functionName: 'addToCart', url: 'http://localhost:5173/src/cart.ts', lineNumber: 11, columnNumber: 4 }] },
+      },
+      sessionId,
+    );
+    await until(() => kinds().includes('log'));
+    const log = sessions()[0]!.events.find((event) => event.kind === 'log')!;
+    expect(log.payload).toMatchObject({ level: 'log', source: 'console', args: ['cart', { items: 3 }] });
+    expect(fake.callsOf('Runtime.callFunctionOn')[0]!.sessionId).toBe(sessionId);
+    await until(() => fake.callsOf('Runtime.releaseObject').length > 0);
+    expect(fake.callsOf('Runtime.releaseObject')[0]).toMatchObject({ sessionId, params: { objectId: 'obj-1' } });
+  });
+
+  it('keeps what the collector measured and drops anything else the page sends through its binding', async () => {
+    const { fake, sessions, kinds } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const send = (payload: string) => fake.emit('Runtime.bindingCalled', { name: '__capybaraPerf', payload, executionContextId: 1 }, sessionId);
+    send(JSON.stringify({ kind: 'log', payload: { level: 'log' } }));
+    send(JSON.stringify({ kind: 'perf.metric', payload: [] }));
+    send('not json');
+    send(JSON.stringify({ kind: 'perf.metric', payload: { name: 'X', padding: 'x'.repeat(600 * 1024) } }));
+    send(JSON.stringify({ kind: 'perf.metric', payload: { name: 'LCP', value: 1_200 } }));
+    await until(() => kinds().includes('perf.metric'));
+    const metrics = sessions()[0]!.events.filter((event) => event.kind === 'perf.metric');
+    expect(metrics.map((event) => event.payload)).toEqual([{ name: 'LCP', value: 1_200 }]);
+    expect(kinds().filter((kind) => kind === 'log')).toHaveLength(0);
+  });
+
+  it('reloads the tab for app.reload, as reload_app asks', async () => {
+    const { fake, port, sessions } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const ui = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
+    cleanup.push(() => ui.close());
+    await new Promise((resolve) => ui.once('open', resolve));
+    const answer = new Promise<any>((resolve) =>
+      ui.on('message', (data) => {
+        const message = JSON.parse(String(data));
+        if (message.t === 'result' && message.id === 'r1') resolve(message);
+      }),
+    );
+    ui.send(JSON.stringify({ t: 'command', id: 'r1', sessionId: sessions()[0]!.info.id, plugin: 'app', method: 'reload' }));
+    expect(await answer).toMatchObject({ ok: true, result: { reloading: true } });
+    await until(() => fake.callsOf('Page.reload', sessionId).length > 0);
+  });
+
+  it('sets up frames and workers under a tab, reads their logs as part of its page, measures only the page, and leaves service workers out', async () => {
+    const { fake, sessions, kinds } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const frame = fake.attachChild(sessionId, 'iframe', 'https://widgets.example/embed');
+    const worker = fake.attachChild(sessionId, 'worker', 'http://localhost:5173/worker.js');
+    const serviceWorker = fake.attachChild(sessionId, 'service_worker', 'http://localhost:5173/sw.js');
+    await until(() => [frame, worker, serviceWorker].every((one) => fake.callsOf('Runtime.runIfWaitingForDebugger', one).length > 0));
+    expect(fake.calls.filter((call) => call.sessionId === frame).map((call) => call.method)).toEqual([
+      'Target.setAutoAttach',
+      'Network.enable',
+      'Page.enable',
+      'Runtime.enable',
+      'Runtime.runIfWaitingForDebugger',
+    ]);
+    expect(fake.calls.filter((call) => call.sessionId === worker).map((call) => call.method)).toEqual(['Network.enable', 'Runtime.enable', 'Runtime.runIfWaitingForDebugger']);
+    expect(fake.calls.filter((call) => call.sessionId === serviceWorker).map((call) => call.method)).toEqual(['Runtime.runIfWaitingForDebugger']);
+    const log = (text: string, from: string) =>
+      fake.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: text }], executionContextId: 7, timestamp: Date.now() }, from);
+    log('from the sw', serviceWorker);
+    log('from the frame', frame);
+    log('from the worker', worker);
+    await until(() => kinds().filter((kind) => kind === 'log').length === 2);
+    await delay(50);
+    const logs = sessions()[0]!.events.filter((event) => event.kind === 'log').map((event) => (event.payload as { args: string[] }).args[0]);
+    expect(logs).toEqual(['from the frame', 'from the worker']);
+  });
+
+  it('lets go of targets that are not tabs, such as extensions’ service workers', async () => {
+    const { fake } = await setup();
+    const sessionId = fake.attachOther('service_worker', 'chrome-extension://abc/background.js');
+    await until(() => fake.callsOf('Target.detachFromTarget').length > 0);
+    expect(fake.calls.filter((call) => call.sessionId === sessionId).map((call) => call.method)).toEqual(['Runtime.runIfWaitingForDebugger']);
+    expect(fake.callsOf('Target.detachFromTarget')[0]!.params).toEqual({ sessionId });
+  });
+
+  it('shows no row for a preflight of its own', async () => {
+    const { fake, sessions } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    fake.emit(
+      'Network.requestWillBeSent',
+      { requestId: 'pf-1', type: 'Other', timestamp: 3, request: { url: 'http://api.localhost/cart', method: 'OPTIONS', headers: {} }, initiator: { type: 'preflight', requestId: '42.1' } },
+      sessionId,
+    );
+    fake.emit('Network.requestWillBeSent', { requestId: '42.1', type: 'Fetch', timestamp: 3, request: { url: 'http://api.localhost/cart', method: 'PUT', headers: {} }, initiator: { type: 'script' } }, sessionId);
+    await until(() => sessions()[0]!.events.filter((event) => event.kind === 'network.request').length === 2);
+    await delay(50);
+    const requests = sessions()[0]!.events.filter((event) => event.kind === 'network.request').map((event) => (event.payload as { method: string }).method);
+    expect(requests).toEqual(['GET', 'PUT']);
+  });
+
+  it('tells its state: open with the tabs it reads, idle once the browser is gone', async () => {
+    const { fake, bridge, sessions } = await setup();
+    let changes = 0;
+    bridge.subscribe(() => changes++);
+    await loadedTab(fake, sessions);
+    expect(bridge.status()).toEqual({ state: 'open', browsers: [{ id: 'b1', kind: 'own', name: 'Chrome 158', tabs: 1 }] });
+    expect(changes).toBeGreaterThan(0);
+    fake.disconnect();
+    await until(() => bridge.status().state === 'idle');
+    expect(bridge.status().browsers).toEqual([]);
+  });
+
+  it('closes Capybara’s Chrome when asked, and when it stops only if told to', async () => {
+    const first = await setup();
+    await first.bridge.act({ kind: 'close' });
+    expect(first.fake.callsOf('Browser.close')).toHaveLength(1);
+
+    const second = await setup();
+    await second.bridge.stop({ closeBrowser: false });
+    expect(second.fake.callsOf('Browser.close')).toHaveLength(0);
+    const third = await setup();
+    await third.bridge.stop({ closeBrowser: true });
+    expect(third.fake.callsOf('Browser.close')).toHaveLength(1);
+  });
+
+  it('says what to do when no browser is installed', async () => {
+    const { bridge } = await setup({ running: false });
+    await expect(bridge.act({ kind: 'open', url: 'http://localhost:5173/' })).rejects.toThrow(/No Chrome, Edge, Brave or Chromium/);
+    expect(bridge.status().state).toBe('idle');
+  });
+
+  it('reads a browser given by its address on this computer, and refuses one elsewhere', async () => {
+    const fake = await new FakeChrome().start();
+    cleanup.push(() => fake.close());
+    const { bridge } = await setup({ running: false, options: { endpoint: `http://127.0.0.1:${fake.port}` } });
+    await until(() => bridge.status().browsers.length === 1);
+    expect(bridge.status().browsers[0]).toMatchObject({ kind: 'endpoint', name: 'Chrome 158' });
+    expect(fake.origins).toEqual([undefined]);
+
+    const { hints } = await setup({ running: false, options: { endpoint: 'http://192.168.1.5:9222' } });
+    await until(() => hints.length > 0);
+    expect(hints[0]).toMatch(/Only a browser on this computer/);
+  });
+
+  it('names browsers as people call them', () => {
+    expect(browserName('Chrome/158.0.8127.108')).toBe('Chrome 158');
+    expect(browserName('HeadlessChrome/158.0.8127.108')).toBe('Chrome 158');
+    expect(browserName('Edg/158.0.3000.1')).toBe('Edge 158');
+    expect(browserName(undefined)).toBe('Chrome');
+  });
+});
+
+/** adb as it answers for an emulator with Chrome and an app's WebView; it forwards every socket to `chromePort`. */
+function fakeAdb(dir: string, chromePort: number) {
+  const file = join(dir, 'fake-adb.mjs');
+  const log = join(dir, 'adb.log');
+  writeFileSync(
+    file,
+    `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+if (args[0] === 'version') console.log('Android Debug Bridge version 1.0.41');
+else if (args[0] === 'devices') console.log('List of devices attached\\nemulator-5580          device product:sdk_gphone64_arm64 model:Pixel_Fold transport_id:3\\n');
+else if (args[0] === '-s') {
+  const [, , command, ...rest] = args;
+  if (command === 'shell' && rest[1] === '/proc/net/unix') {
+    console.log('Num       RefCount Protocol Flags    Type St Inode Path');
+    console.log('0000000000000000: 00000002 00000000 00010000 0001 01 28528 @stetho_com.example.app_devtools_remote');
+    console.log('0000000000000000: 00000002 00000000 00010000 0001 01 42198 @webview_devtools_remote_4433');
+    console.log('0000000000000000: 00000002 00000000 00010000 0001 01 42199 @chrome_devtools_remote');
+  } else if (command === 'shell' && rest[1] === '/proc/4433/cmdline') process.stdout.write('dev.capybara.webviewtest\\0');
+  else if (command === 'forward' && rest[0] === 'tcp:0') console.log('${chromePort}');
+}
+`,
+  );
+  chmodSync(file, 0o755);
+  return { adb: file, calls: () => readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]) };
+}
+
+describe('Chrome bridge on Android', () => {
+  it('lists the browsers of the devices adb sees, the WebView of each app by its package', async () => {
+    const fake = await new FakeChrome().start();
+    cleanup.push(() => fake.close());
+    const dir = mkdtempSync(join(tmpdir(), 'capybara-adb-'));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const { adb, calls } = fakeAdb(dir, fake.port);
+    const { bridge } = await setup({ running: false, options: { adb } });
+    await until(() => bridge.status().android === true);
+    expect(await bridge.act({ kind: 'devices' })).toEqual([
+      { serial: 'emulator-5580', device: 'Pixel Fold', socket: 'webview_devtools_remote_4433', name: 'WebView · dev.capybara.webviewtest' },
+      { serial: 'emulator-5580', device: 'Pixel Fold', socket: 'chrome_devtools_remote', name: 'Chrome' },
+    ]);
+    // Every command but the lookups of adb itself and its devices names the device.
+    for (const args of calls()) if (args[0] !== 'version' && args[0] !== 'devices') expect(args.slice(0, 2)).toEqual(['-s', 'emulator-5580']);
+  });
+
+  it('reads a WebView through a port adb forwards, never asks it for /json/protocol, and removes the rule after', async () => {
+    const fake = await new FakeChrome().start();
+    cleanup.push(() => fake.close());
+    fake.product = 'Chrome/158.0.8127.46';
+    const dir = mkdtempSync(join(tmpdir(), 'capybara-adb-'));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const { adb, calls } = fakeAdb(dir, fake.port);
+    const { bridge } = await setup({ running: false, options: { adb } });
+    expect(await bridge.act({ kind: 'android', serial: 'emulator-5580', socket: 'webview_devtools_remote_4433' })).toEqual({ browser: 'b1' });
+    expect(bridge.status().browsers).toEqual([{ id: 'b1', kind: 'android', name: 'WebView 158 · dev.capybara.webviewtest', device: 'Pixel Fold', tabs: 0 }]);
+    expect(calls()).toContainEqual(['-s', 'emulator-5580', 'forward', 'tcp:0', 'localabstract:webview_devtools_remote_4433']);
+    expect(fake.paths).toEqual(['/json/version']);
+    // Asked again, the same WebView is not read twice.
+    expect(await bridge.act({ kind: 'android', serial: 'emulator-5580', socket: 'webview_devtools_remote_4433' })).toEqual({ browser: 'b1' });
+    fake.disconnect();
+    await until(() => calls().some((args) => args[2] === 'forward' && args[3] === '--remove'));
+    expect(calls()).toContainEqual(['-s', 'emulator-5580', 'forward', '--remove', `tcp:${fake.port}`]);
+    expect(bridge.status().browsers).toEqual([]);
+  });
+
+  it('reads every browser of the devices given as it starts', async () => {
+    const fake = await new FakeChrome().start();
+    cleanup.push(() => fake.close());
+    const dir = mkdtempSync(join(tmpdir(), 'capybara-adb-'));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const { adb } = fakeAdb(dir, fake.port);
+    const { bridge } = await setup({ running: false, options: { adb, android: ['emulator-5580'] } });
+    await until(() => bridge.status().browsers.length === 2);
+    expect(bridge.status().browsers.map((browser) => browser.name).sort()).toEqual(['Chrome 158', 'WebView 158 · dev.capybara.webviewtest']);
+  });
+
+  it('says so when adb is missing', async () => {
+    const { bridge } = await setup({ running: false });
+    await expect(bridge.act({ kind: 'devices' })).rejects.toThrow(/adb was not found/);
+    expect(bridge.status().android).toBeUndefined();
+  });
+});

@@ -3,7 +3,6 @@ import { isUnhandledRejection, MAX_CALL_SITES, type BodyPreview, type LogPayload
 import {
   headerValue,
   initiatorOf,
-  isDevServerRequest,
   isTextual,
   logLevel,
   type CallFrame,
@@ -86,6 +85,8 @@ export interface Request {
   start: number;
   ignored: boolean;
   initiator?: NetworkInitiator;
+  /** The resource type the browser gave, e.g. `Script`. */
+  type?: string;
   response?: ResponseReceived['response'];
   responseAt?: number;
   streaming?: ReturnType<typeof setTimeout>;
@@ -103,7 +104,12 @@ export interface EventContext {
   groups: { depth: number };
   /** The call sites of this run, by stack: an app without the SDK has them from the stacks CDP sends. */
   sites: SiteTable;
-  metroPort: number;
+  /** Requests left out, e.g. the dev server's own. */
+  ignore(url: string): boolean;
+  /** What made a request, when the source says it plainly; React Native leaves it to be told from the stack. */
+  initiatorOf?(type: string | undefined, initiator?: RequestInitiator): NetworkInitiator;
+  /** Requests of this resource type keep their body unread, e.g. a page's scripts. */
+  skipBody?(type: string | undefined): boolean;
   /** Names the app in debug lines. */
   label(): string;
 }
@@ -197,9 +203,9 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
       const { requestId, request, type, initiator, timestamp, wallTime } = event.params as RequestSent;
       // Redirects reuse the id; the first request stands for the chain.
       if (context.requests.has(requestId)) return;
-      const ignored = isDevServerRequest(request.url, context.metroPort);
-      const kind = initiatorOf(type, initiator);
-      context.requests.set(requestId, { start: timestamp, ignored, initiator: kind });
+      const ignored = context.ignore(request.url);
+      const kind = context.initiatorOf ? context.initiatorOf(type, initiator) : initiatorOf(type, initiator);
+      context.requests.set(requestId, { start: timestamp, ignored, initiator: kind, type });
       if (ignored) return;
       const headers = request.headers ?? {};
       const site = siteOf(initiator?.stack?.callFrames, context);
@@ -259,7 +265,9 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
         status: response.status,
         statusText: response.statusText || undefined,
         headers,
-        body: await readBody(requestId, contentType, encodedDataLength, context),
+        body: context.skipBody?.(request.type)
+          ? { kind: 'unknown', contentType, size: encodedDataLength, summary: contentType ?? 'Not read' }
+          : await readBody(requestId, contentType, encodedDataLength, context),
         duration: elapsed(request.start, request.responseAt ?? timestamp),
         // Expo reports every request as "Other", the images its native code loads too: their content type tells.
         ...(request.initiator === 'other' && /^image\//i.test(contentType ?? '') && { initiator: 'image' as const }),

@@ -15,6 +15,8 @@ export interface DesktopSettings {
   metroPorts: number[];
   /** Read Flutter apps started with flutter run through the Dart VM service. */
   flutter: boolean;
+  /** Read pages without the SDK through a Chrome of Capybara's own. */
+  chrome: boolean;
 }
 
 export const DEFAULT_SETTINGS: DesktopSettings = {
@@ -23,6 +25,7 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   metro: true,
   metroPorts: [8081, 8082],
   flutter: true,
+  chrome: true,
 };
 
 export function isAppearance(value: unknown): value is Appearance {
@@ -47,6 +50,7 @@ export function parseSettings(text: string | undefined): DesktopSettings {
     metro: saved.metro !== false,
     metroPorts: ports.length > 0 ? [...new Set(ports)].sort((a, b) => a - b) : DEFAULT_SETTINGS.metroPorts,
     flutter: saved.flutter !== false,
+    chrome: saved.chrome !== false,
   };
 }
 
@@ -69,6 +73,7 @@ export interface SettingsMenuActions {
   setMetro(on: boolean): void;
   setMetroPort(port: number, on: boolean): void;
   setFlutter(on: boolean): void;
+  setChrome(on: boolean): void;
 }
 
 export function settingsMenu({ settings, ownServer, remoteUiFromEnv }: SettingsMenuState, actions: SettingsMenuActions): MenuItemConstructorOptions {
@@ -110,6 +115,13 @@ export function settingsMenu({ settings, ownServer, remoteUiFromEnv }: SettingsM
         checked: settings.flutter,
         enabled: ownServer,
         click: (item) => actions.setFlutter(item.checked),
+      },
+      {
+        label: 'Read Pages in Chrome',
+        type: 'checkbox',
+        checked: settings.chrome,
+        enabled: ownServer,
+        click: (item) => actions.setChrome(item.checked),
       },
     ],
   };

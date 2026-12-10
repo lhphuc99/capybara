@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AppearanceMenu } from './components/AppearanceMenu';
 import { AttachFlutterButton } from './components/AttachFlutter';
+import { ChromeButton } from './components/Chrome';
 import { EmptyState } from './components/EmptyState';
 import { HintBanner } from './components/HintBanner';
 import { RemoteAccess } from './components/RemoteAccess';
@@ -106,6 +107,7 @@ export function App() {
           </div>
         )}
         <ConnectionBadge status={status} session={session} />
+        <ChromeButton />
         <AttachFlutterButton />
         <RemoteAccess />
         <AppearanceMenu />

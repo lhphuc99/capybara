@@ -1,4 +1,6 @@
 import { cpSync, existsSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'rolldown';
 
@@ -40,3 +42,6 @@ await build({
 cpSync(ui, `${dist}ui`, { recursive: true });
 // The Linux window icon. Only dist/ is packaged, so the copy in build/ isn't in the app.
 cpSync(path('../build/icon.png'), `${dist}icon.png`);
+// What measures pages read through Chrome is injected as text, which the bundle cannot hold: it is read from here.
+const vitals = join(dirname(createRequire(import.meta.url).resolve('web-vitals/attribution')), 'web-vitals.attribution.iife.js');
+cpSync(vitals, `${dist}web-vitals.attribution.iife.js`);

@@ -271,6 +271,8 @@ export default defineConfig({
   plugins: [
     react(),
     capybara({
+      // VITE_CAPYBARA=0 serves the page without the SDK, as a page Capybara reads through Chrome.
+      enabled: VITE_CAPYBARA !== '0',
       appName: 'Example web app',
       port: Number(VITE_CAPYBARA_PORT) || undefined,
       init: { performance: VITE_CAPYBARA_PERFORMANCE !== '0' },
