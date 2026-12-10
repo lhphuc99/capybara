@@ -8,6 +8,7 @@ import {
   type ChromeAction,
   type CommandResult,
   type NetworkDiagnosis,
+  type PerfAction,
   type PerformanceCommands,
   type ScriptPosition,
   type ServerToViewer,
@@ -183,6 +184,11 @@ export function locate(sessionId: string, positions: ScriptPosition[]): Promise<
 /** Has the page's dev server open a source file in the editor; rejects with why it could not. */
 export function editSource(sessionId: string, position: SourcePosition): Promise<void> {
   return request((id) => ({ t: 'edit', id, sessionId, file: position.file, line: position.line, column: position.column }), 8_000);
+}
+
+/** Slows the session's page down, or watches it, through Capybara's DevTools connection to it; rejects with why it could not. */
+export function perfAction<T = unknown>(sessionId: string, action: PerfAction): Promise<T> {
+  return request((id) => ({ t: 'perf', id, sessionId, action }), 10_000);
 }
 
 /** Keeps what the session measures now as its app's baseline, or forgets the one kept; rejects with why it could not. */

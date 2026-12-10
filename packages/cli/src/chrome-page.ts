@@ -1,16 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import { BRIDGE_GLOBAL, CLIENT_GLOBAL, NETWORK_GLOBAL, type BridgeNetworkInfo } from '@capybara-devtools/core';
-import { CHROME_SDK, MAX_BODY_SIZE, type SessionInfo } from '@capybara-devtools/protocol';
+import {
+  CHROME_SDK,
+  conditionsLabel,
+  isPerfNetworkPreset,
+  MAX_BODY_SIZE,
+  PERF_MAX_CPU_RATE,
+  type PerfAction,
+  type PerfConditions,
+  type PerfControlName,
+  type PerfEnvPayload,
+  type PerfOverlay,
+  type SessionInfo,
+} from '@capybara-devtools/protocol';
 import type { RemoteObject } from './cdp.js';
 import { parsePerfReport, PERF_BINDING } from './chrome-collector.js';
+import { conditionCalls, CONTROL_PROBES, FULL_SPEED, sameConditions, type ConditionCall, type Conditions } from './chrome-conditions.js';
 import { ChromeConsole } from './chrome-console.js';
+import { ChromeMonitor } from './chrome-monitor.js';
 import { ChromeNetwork } from './chrome-network.js';
 import { ChromeStorage } from './chrome-storage.js';
 import { debug } from './debug.js';
-import type { CdpCall, CdpEvent, EvaluateResult } from './metro-debugger.js';
+import { CdpError, METHOD_NOT_FOUND, type CdpCall, type CdpEvent, type EvaluateResult } from './metro-debugger.js';
 import { relayEvent, releaseEvent, siteOf, type Request, type SiteTable } from './metro-events.js';
 import { MAX_HELD_EVENTS, openSession, type Session } from './metro-relay.js';
-import type { JoinOptions, SessionSink } from './server.js';
+import type { JoinOptions, PerfControl, SessionSink } from './server.js';
 
 /** What a tab's watcher needs from the bridge. */
 export interface PageHost {
@@ -34,6 +48,12 @@ export interface PageHost {
   changed(): void;
   /** The script that measures a page, run before the page's own. */
   collector(): string;
+  /** What slows a session's page down and watches it, for viewers to reach; undefined once the page load ended. */
+  setPerfControl(sessionId: string, control: PerfControl | undefined): void;
+  /** Shown in the UI and the terminal. */
+  hint(message: string): void;
+  /** Printed in the terminal only. */
+  log(line: string): void;
 }
 
 /** Requests are Chrome's own relay's; the Metro one only reads logs here. */
@@ -82,6 +102,21 @@ const SDK_RECORDS = new Set(['EventSource', 'WebSocket', 'Ping']);
 
 const OLD_SDK_NOTE =
   "The page's fetch and XHR requests come from its SDK, without what the browser itself saw of them (the headers that went over the wire, cookies, redirects). A newer @capybara-devtools/web leaves them to Capybara's Chrome, which shows all of that.";
+
+/** Conditions kept in a page load's `perf.env`, the latest last. */
+const MAX_PERIODS = 20;
+/** Network rules Capybara set in a tab, remembered to tell its slowed requests by. */
+const MAX_RULES = 1_000;
+
+const CONTROL_NAMES: Record<PerfControlName, string> = {
+  cpu: 'slow its CPU down',
+  network: 'slow its network down',
+  cache: 'disable its cache',
+  overlays: 'draw overlays',
+  monitor: 'read its Performance monitor',
+};
+
+const OVERLAY_NAMES = new Set<PerfOverlay>(['paint', 'layout-shifts', 'fps']);
 
 const PROBE = `JSON.stringify({
   sdk: (function () {
@@ -141,6 +176,16 @@ interface Doc {
    * that started while none held, as when this process was held up, the SDK recorded itself.
    */
   leases?: Array<{ from: number; until: number }>;
+  /** What the page load's session is told of what Capybara can measure, without the conditions. */
+  env?: PerfEnvPayload;
+  /** Sends to the page load's session: its own, or the SDK's. */
+  emit?: SessionSink['emit'];
+  /** The conditions of this page load, the latest last; none while it ran at full speed from its start. */
+  periods: PerfConditions[];
+  /** The session viewers reach its perf control by. */
+  controlFor?: string;
+  /** Another DevTools client set the tab's network rule first, and viewers were told. */
+  foreignRule?: boolean;
 }
 
 interface Child {
@@ -173,6 +218,17 @@ export class PageWatcher {
   // In order, so events reach the UI as the page produced them.
   private queue: Promise<void> = Promise.resolve();
   private ended = false;
+  /**
+   * What Capybara slows the tab down with, and since when (epoch ms). Chrome keeps it through reloads and navigations,
+   * and lets go of it as Capybara's socket closes.
+   */
+  private conditions: Conditions = FULL_SPEED;
+  private conditionsSince = 0;
+  /** Network rules Capybara set in the tab: a request that names one was slowed down by Capybara. */
+  private readonly rules = new Set<string>();
+  /** What the browser has of the controls, found once: one it lacks is left out, with why. */
+  private controls: Promise<{ controls: PerfControlName[]; notes: string[] }> | undefined;
+  private readonly monitor: ChromeMonitor;
 
   constructor(
     readonly targetId: string,
@@ -181,7 +237,16 @@ export class PageWatcher {
     url: string,
     waiting: boolean,
   ) {
+    this.monitor = new ChromeMonitor({
+      call: (method, params) => this.host.call(method, params ?? {}, { sessionId: this.sessionId }),
+      emit: (payload) => this.doc?.emit?.('perf.samples', payload),
+    });
     this.ready = this.setUp(url, waiting);
+  }
+
+  /** Capybara slows the tab down now. */
+  get slowed(): boolean {
+    return !sameConditions(this.conditions, FULL_SPEED);
   }
 
   /** Read by this tab: its current page load has a session, its own or the SDK's. */
@@ -325,6 +390,8 @@ export class PageWatcher {
     } else if (targetInfo.type === 'worker' || targetInfo.type === 'shared_worker') {
       steps.push(call('Network.enable', { maxPostDataSize: MAX_BODY_SIZE }, on), call('Runtime.enable', {}, on), call('Log.enable', {}, on));
     }
+    // Before it runs, so its first requests are slowed down as the page's are.
+    steps.push(...this.sendConditions(sessionId, conditionCalls(targetInfo.type, this.conditions)));
     // Last in the batch and not awaited: a stopped service worker answers nothing until it runs on (spike 07).
     if (waitingForDebugger) steps.push(call('Runtime.runIfWaitingForDebugger', {}, on));
     for (const step of steps) step.catch((error: unknown) => debug(`Setting up a ${targetInfo.type} of a tab failed`, error));
@@ -341,11 +408,19 @@ export class PageWatcher {
       held: [],
       groups: { depth: 0 },
       sites: { ids: new Map(), next: 0 },
+      periods: this.slowed ? [publicConditions(this.conditions, this.conditionsSince)] : [],
     };
     this.doc = doc;
     if (!this.explicit && !this.host.isLocal(url)) {
       doc.state = 'skipped';
       for (const event of held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
+      // Nothing shows the slowdown of a page Capybara does not read, so it does not stay.
+      if (this.slowed) {
+        void this.setConditions(FULL_SPEED).then(
+          () => this.host.hint(`Capybara stopped slowing down a tab of ${this.host.browserName()}: it went to ${hostOf(url)}, which Capybara does not read.`),
+          (error: unknown) => debug('Could not stop slowing a tab down', error),
+        );
+      }
       return;
     }
     doc.held = held;
@@ -384,13 +459,16 @@ export class PageWatcher {
   private async decide(doc: Doc): Promise<void> {
     if (doc.state !== 'deciding' || doc !== this.doc) return;
     clearTimeout(doc.timer);
-    const probe = await this.host
-      .call<EvaluateResult>('Runtime.evaluate', { expression: PROBE, returnByValue: true, ...(this.contextId && { contextId: this.contextId }) }, { sessionId: this.sessionId })
-      .then((reply) => parseProbe(reply.result?.value))
-      .catch((error: unknown) => {
-        debug(`Could not check ${doc.url} for the SDK`, error);
-        return undefined;
-      });
+    const [probe, found] = await Promise.all([
+      this.host
+        .call<EvaluateResult>('Runtime.evaluate', { expression: PROBE, returnByValue: true, ...(this.contextId && { contextId: this.contextId }) }, { sessionId: this.sessionId })
+        .then((reply) => parseProbe(reply.result?.value))
+        .catch((error: unknown) => {
+          debug(`Could not check ${doc.url} for the SDK`, error);
+          return undefined;
+        }),
+      this.probeControls(),
+    ]);
     if (doc.state !== 'deciding' || doc !== this.doc || this.ended) return;
     if (probe?.sdk) {
       await this.joinSdk(doc, probe, probe.sdk);
@@ -418,6 +496,7 @@ export class PageWatcher {
       (command) => this.command(doc, command.plugin, command.method, command.params, command.local === true),
     );
     const session = doc.session;
+    doc.emit = (kind, payload, ts) => session.emit(kind, payload, ts);
     doc.storage = this.storage(doc, false, (kind, payload) => session.emit(kind, payload));
     const site = (frames: Parameters<typeof siteOf>[0]) => siteOf(frames, { sites: doc.sites, session });
     doc.network = new ChromeNetwork({
@@ -427,6 +506,7 @@ export class PageWatcher {
       site,
       label: () => doc.url,
       onCookies: () => doc.storage?.changed('cookies'),
+      throttles: (rule) => this.throttles(doc, rule),
     });
     const network = doc.network;
     doc.console = new ChromeConsole({
@@ -434,14 +514,14 @@ export class PageWatcher {
       site,
       requestFor: (url) => network.requestFor(url),
     });
-    if (probe) {
-      doc.session.emit('perf.env', {
-        source: 'chrome',
-        ...(probe.timeOrigin !== null && { timeOrigin: probe.timeOrigin }),
-        entryTypes: probe.entryTypes,
-        ...(probe.hidden && { background: true as const }),
-      });
-    }
+    doc.env = {
+      source: 'chrome',
+      ...(probe?.timeOrigin != null && { timeOrigin: probe.timeOrigin }),
+      ...(probe && { entryTypes: probe.entryTypes }),
+      ...(probe?.hidden && { background: true as const }),
+    };
+    this.control(doc, info.id);
+    this.emitEnv(doc, found);
     // Loaded before Capybara came: the collector the page did not get at its start measures what is still buffered.
     if (doc.late) {
       void this.host
@@ -503,6 +583,7 @@ export class PageWatcher {
     }
     doc.state = 'sdk';
     doc.sink = sink;
+    doc.emit = (kind, payload, ts) => sink.emit(kind, payload, ts);
     doc.storage = this.storage(doc, true, (kind, payload) => sink.emit(kind, payload));
     if (yields) {
       doc.renew = setInterval(() => {
@@ -529,6 +610,7 @@ export class PageWatcher {
       site,
       label: () => doc.url,
       onCookies: () => doc.storage?.changed('cookies'),
+      throttles: (rule) => this.throttles(doc, rule),
     });
     const network = doc.network;
     doc.console = new ChromeConsole({
@@ -536,6 +618,8 @@ export class PageWatcher {
       site,
       requestFor: (url) => network.requestFor(url),
     });
+    this.control(doc, sdk);
+    void this.announce(doc);
     const held = doc.held;
     doc.held = [];
     for (const event of held) this.route(event);
@@ -648,6 +732,7 @@ export class PageWatcher {
     for (const event of doc.held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
     doc.held = [];
     clearInterval(doc.renew);
+    if (doc.controlFor) this.host.setPerfControl(doc.controlFor, undefined);
     doc.network?.dispose();
     doc.storage?.dispose();
     const wasRead = doc.state === 'reading' || doc.state === 'sdk';
@@ -669,9 +754,169 @@ export class PageWatcher {
     if (this.ended) return;
     // The SDK records the page's requests again at once, not only once the lease runs out.
     if (this.doc?.renew) void this.evaluate(RELEASE);
+    this.monitor.stop();
     this.finish();
     this.ended = true;
   }
+
+  // ---------------------------------------------------------------------------
+  // Conditions and the Performance monitor
+  // ---------------------------------------------------------------------------
+
+  /** Viewers reach this page load's controls through its session. */
+  private control(doc: Doc, sessionId: string): void {
+    doc.controlFor = sessionId;
+    this.host.setPerfControl(sessionId, {
+      act: (action) => (doc === this.doc && !this.ended ? this.act(action) : Promise.reject(new Error('The page has gone'))),
+    });
+  }
+
+  private async act(action: PerfAction): Promise<unknown> {
+    const { controls } = await this.probeControls();
+    const lacking = (control: PerfControlName) => {
+      if (!controls.includes(control)) throw new Error(`${this.host.browserName()} cannot ${CONTROL_NAMES[control]}`);
+    };
+    switch (action?.kind) {
+      case 'monitor':
+        lacking('monitor');
+        return { until: this.monitor.lease(action.ttl) };
+      case 'reset':
+        return this.setConditions(FULL_SPEED);
+      case 'conditions': {
+        const next = { ...this.conditions, overlays: [...this.conditions.overlays] };
+        if (action.cpu !== undefined) {
+          if (typeof action.cpu !== 'number' || !(action.cpu >= 1 && action.cpu <= PERF_MAX_CPU_RATE)) throw new Error(`CPU slowdown goes from 1 to ${PERF_MAX_CPU_RATE}`);
+          if (action.cpu !== 1) lacking('cpu');
+          next.cpu = action.cpu;
+        }
+        if (action.network !== undefined) {
+          if (action.network !== 'off' && !isPerfNetworkPreset(action.network)) throw new Error(`No network preset ${String(action.network)}`);
+          if (action.network !== 'off') lacking('network');
+          next.network = action.network;
+        }
+        if (action.cacheDisabled !== undefined) {
+          if (action.cacheDisabled) lacking('cache');
+          next.cacheDisabled = action.cacheDisabled === true;
+        }
+        if (action.overlays !== undefined) {
+          if (!Array.isArray(action.overlays) || action.overlays.some((overlay: PerfOverlay) => !OVERLAY_NAMES.has(overlay))) throw new Error('Overlays are paint, layout-shifts and fps');
+          if (action.overlays.length > 0) lacking('overlays');
+          next.overlays = [...new Set(action.overlays)];
+        }
+        return this.setConditions(next);
+      }
+      default:
+        throw new Error('Unknown action');
+    }
+  }
+
+  /** Puts the tab and every frame and worker under it at `next`, and tells the page load's session. */
+  private async setConditions(next: Conditions): Promise<PerfConditions> {
+    const before = this.conditions;
+    const doc = this.doc;
+    if (sameConditions(before, next)) return publicConditions(next, this.conditionsSince);
+    // Set first: a frame or worker attaching meanwhile gets these in its own batch.
+    this.conditions = next;
+    this.conditionsSince = Date.now();
+    const since = this.conditionsSince;
+    const targets = [{ sessionId: this.sessionId, type: 'page' }, ...this.children.values()];
+    const replies = targets.map(({ sessionId, type }) => Promise.all(this.sendConditions(sessionId, conditionCalls(type, next, before))));
+    const failed = (await Promise.all(replies)).flat().filter((reply): reply is Error => reply instanceof Error);
+    if (doc && doc === this.doc) {
+      doc.periods = [...doc.periods, publicConditions(next, since)].slice(-MAX_PERIODS);
+      await this.announce(doc);
+    }
+    const label = conditionsLabel(publicConditions(next, since));
+    if (label) this.host.log(`Capybara slows ${doc ? hostOf(doc.url) : 'a tab'} down in ${this.host.browserName()}: ${label}, until it is turned off.`);
+    else if (conditionsLabel(publicConditions(before, 0))) this.host.log(`${doc ? hostOf(doc.url) : 'A tab'} runs at full speed again in ${this.host.browserName()}.`);
+    if (failed.length > 0) throw new Error(`${this.host.browserName()} did not take it all: ${failed[0]!.message}`);
+    return publicConditions(next, since);
+  }
+
+  /**
+   * Sends the calls to one target in a row, without waiting between them; each answer is an error or not. The page's
+   * own failures count, those of a frame or worker gone meanwhile do not.
+   */
+  private sendConditions(sessionId: string, calls: ConditionCall[]): Array<Promise<Error | undefined>> {
+    return calls.map(({ method, params }) =>
+      this.host.call<{ ruleIds?: string[] }>(method, params, { sessionId }).then(
+        (reply) => {
+          for (const rule of reply?.ruleIds ?? []) {
+            this.rules.add(rule);
+            if (this.rules.size > MAX_RULES) this.rules.delete(this.rules.values().next().value!);
+          }
+          return undefined;
+        },
+        (error: unknown) => {
+          debug(`${method} failed in a target of a tab`, error);
+          return sessionId === this.sessionId ? (error instanceof Error ? error : new Error(String(error))) : undefined;
+        },
+      ),
+    );
+  }
+
+  /** Whether Capybara's rule slowed a request; another client's, set first, keeps Capybara's from applying (spike 07). */
+  private throttles(doc: Doc, rule: string): boolean {
+    if (this.rules.has(rule)) return true;
+    if (this.conditions.network !== 'off' && !doc.foreignRule) {
+      doc.foreignRule = true;
+      this.host.hint(
+        `Another DevTools client slows the network of ${hostOf(doc.url)} in ${this.host.browserName()}, as DevTools does when its throttling is on: Chrome keeps the first rule set, so Capybara's ${conditionsLabel({ network: this.conditions.network, since: 0 })} does not apply. Turn it off there.`,
+      );
+    }
+    return false;
+  }
+
+  /** Tells the page load's session what Capybara can do in the page and under which conditions it runs. */
+  private async announce(doc: Doc): Promise<void> {
+    this.emitEnv(doc, await this.probeControls());
+  }
+
+  private emitEnv(doc: Doc, { controls, notes }: { controls: PerfControlName[]; notes: string[] }): void {
+    if (doc !== this.doc || !doc.emit) return;
+    const base: PerfEnvPayload = doc.env ?? { source: 'chrome' };
+    const current = doc.periods.at(-1);
+    doc.emit('perf.env', {
+      ...base,
+      controls,
+      ...(notes.length > 0 && { notes: [...(base.notes ?? []), ...notes] }),
+      ...(current && { conditions: current }),
+      ...(doc.periods.length > 1 && { earlier: doc.periods.slice(0, -1) }),
+    });
+  }
+
+  /** Which controls the browser has: each command asked without its parameters refuses them if it is there (spike 19). */
+  private probeControls(): Promise<{ controls: PerfControlName[]; notes: string[] }> {
+    this.controls ??= (async () => {
+      const on = { sessionId: this.sessionId };
+      const there = (method: string, params: object = {}) =>
+        this.host.call(method, params, on).then(
+          () => true,
+          (error: unknown) => !(error instanceof CdpError && error.code === METHOD_NOT_FOUND),
+        );
+      const found = await Promise.all([
+        ...CONTROL_PROBES.map(async ({ control, method }) => ({ control, there: await there(method) })),
+        there('Performance.getMetrics').then((answer) => ({ control: 'monitor' as const, there: answer })),
+      ]);
+      const missing = found.filter((one) => !one.there).map((one) => one.control);
+      return {
+        controls: found.filter((one) => one.there).map((one) => one.control),
+        notes: missing.map((control) => `${this.host.browserName()} cannot ${CONTROL_NAMES[control]} through the DevTools protocol, so Capybara cannot either.`),
+      };
+    })();
+    return this.controls;
+  }
+}
+
+/** The conditions as viewers are told of them: only what is on. */
+function publicConditions(conditions: Conditions, since: number): PerfConditions {
+  return {
+    ...(conditions.cpu !== 1 && { cpu: conditions.cpu }),
+    ...(conditions.network !== 'off' && { network: conditions.network }),
+    ...(conditions.cacheDisabled && { cacheDisabled: true }),
+    ...(conditions.overlays.length > 0 && { overlays: [...conditions.overlays] }),
+    since,
+  };
 }
 
 interface AttachedToTarget {

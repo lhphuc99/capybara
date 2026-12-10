@@ -66,6 +66,8 @@ export interface NetworkHost {
   maxBody?: number;
   /** A response set cookies, which the Storage tab then shows again. */
   onCookies?(): void;
+  /** Whether a network rule (`appliedNetworkConditionsId`) is one Capybara set, to slow the page down. */
+  throttles?(ruleId: string): boolean;
 }
 
 interface CdpRequest {
@@ -125,6 +127,7 @@ interface BlockedCookie {
 interface RequestExtra {
   requestId: string;
   headers?: Record<string, string>;
+  appliedNetworkConditionsId?: string;
   associatedCookies?: Array<{
     cookie: { name: string; value: string; domain?: string; path?: string; httpOnly?: boolean; secure?: boolean; sameSite?: string };
     blockedReasons?: string[];
@@ -567,6 +570,16 @@ export class ChromeNetwork {
     this.sync(chain);
   }
 
+  private requestWire(id: string, extra: RequestExtra): NetworkExtraPayload {
+    const rule = extra.appliedNetworkConditionsId;
+    return {
+      id,
+      ...(extra.headers && { requestHeaders: extra.headers }),
+      cookies: sentCookies(extra),
+      ...(rule && this.host.throttles?.(rule) && { throttled: true as const }),
+    };
+  }
+
   private extraInfo(params: RequestExtra | ResponseExtra, kind: 'request' | 'response'): void {
     const id = params.requestId;
     if (kind === 'response' && setCookies(params as ResponseExtra).some((line) => !line.blocked)) this.host.onCookies?.();
@@ -579,7 +592,7 @@ export class ChromeNetwork {
     }
     const socket = this.sockets.get(id);
     if (socket) {
-      this.emit('network.extra', kind === 'request' ? requestWire(id, params as RequestExtra) : responseWire(id, params as ResponseExtra));
+      this.emit('network.extra', kind === 'request' ? this.requestWire(id, params as RequestExtra) : responseWire(id, params as ResponseExtra));
       return;
     }
     const chain = this.chains.get(id);
@@ -627,7 +640,7 @@ export class ChromeNetwork {
         return;
       }
       const fresh: Partial<NetworkExtraPayload> = {};
-      if (request && request !== hop.sentRequest) Object.assign(fresh, requestWire(chain.id, request));
+      if (request && request !== hop.sentRequest) Object.assign(fresh, this.requestWire(chain.id, request));
       if (response && response !== hop.sentResponse) Object.assign(fresh, responseWire(chain.id, response));
       hop.sentRequest = request ?? hop.sentRequest;
       hop.sentResponse = response ?? hop.sentResponse;
@@ -1167,9 +1180,7 @@ function contentTypeOf(response: CdpResponse): string | undefined {
   return headerValue(response.headers ?? {}, 'content-type') || response.mimeType || undefined;
 }
 
-function requestWire(id: string, extra: RequestExtra): NetworkExtraPayload {
-  return { id, ...(extra.headers && { requestHeaders: extra.headers }), cookies: sentCookies(extra) };
-}
+
 
 function responseWire(id: string, extra: ResponseExtra): NetworkExtraPayload {
   return {

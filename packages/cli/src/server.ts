@@ -26,6 +26,7 @@ import {
   type EventOf,
   type EventPayloads,
   type LatestVersions,
+  type PerfAction,
   type PerfBaseline,
   type ServerInfo,
   type ServerToClient,
@@ -142,6 +143,12 @@ export interface ChromeControl {
   subscribe(listener: () => void): () => void;
 }
 
+/** What changes how a session's page runs, through Capybara's DevTools connection to it (`t: 'perf'`). */
+export interface PerfControl {
+  /** Asked by any viewer for `monitor`; by one on this computer for the rest. */
+  act(action: PerfAction): Promise<unknown>;
+}
+
 /** Adds events to a session from inside this process, e.g. what a bridge measures on a page that runs the SDK. */
 export interface SessionSink {
   emit<K extends EventKind>(kind: K, payload: EventPayloads[K], ts?: number): void;
@@ -171,6 +178,8 @@ export interface CapybaraServer {
   join(sessionId: string, options?: JoinOptions): SessionSink | undefined;
   /** What reads pages through Chrome, so viewers on this computer can open pages and choose tabs. Undefined when it is off. */
   setChrome(control: ChromeControl | undefined): void;
+  /** What slows a session's page down and watches it; undefined once it no longer can, as when the page went. */
+  setPerfControl(sessionId: string, control: PerfControl | undefined): void;
 }
 
 /** A source that joined a session, answering the commands of its plugins. */
@@ -296,6 +305,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   let remoteUi = options.remoteUi === true;
   let flutterAttach: ((uri: string) => Promise<{ appName: string }>) | undefined;
   let chrome: { control: ChromeControl; unsubscribe: () => void } | undefined;
+  const perfControls = new Map<string, PerfControl>();
   const mayView = (req: http.IncomingMessage) => remoteUi || isLocalConnection(req.socket);
   /** Whether each viewer is on this machine, so others can be let go when remote UI is turned off. */
   const localViewers = new WeakMap<WebSocket, boolean>();
@@ -778,6 +788,20 @@ export function createServer(options: ServerOptions): CapybaraServer {
     }
   };
 
+  // Slowing a page down changes the person's browser; watching it only reads numbers.
+  const perfAction = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'perf' }>) => {
+    const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    if (message.action?.kind !== 'monitor' && !localViewers.get(viewer)) return fail('Only the computer Capybara runs on can slow a page down');
+    const control = perfControls.get(message.sessionId);
+    if (!control) return fail(sessions.get(message.sessionId)?.socket ? 'Capybara cannot slow this app down' : 'The app is not connected');
+    try {
+      const result = await control.act(message.action);
+      send(viewer, { t: 'result', id: message.id, ok: true, result });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const stop = (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'stop' }>) => {
     const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
     if (!localViewers.get(viewer)) return fail('Only the computer Capybara runs on can stop it');
@@ -947,6 +971,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
         case 'chrome':
           void chromeAction(ws, message);
           break;
+        case 'perf':
+          void perfAction(ws, message);
+          break;
         case 'locate':
           void locate(ws, message);
           break;
@@ -1058,6 +1085,11 @@ export function createServer(options: ServerOptions): CapybaraServer {
       if (flutterAttach === next) return;
       flutterAttach = next;
       broadcastServer();
+    },
+
+    setPerfControl(sessionId, control) {
+      if (control) perfControls.set(sessionId, control);
+      else perfControls.delete(sessionId);
     },
 
     setChrome(control) {

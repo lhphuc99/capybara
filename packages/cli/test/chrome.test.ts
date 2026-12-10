@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import type { CapybaraEvent, PerfAction } from '@capybara-devtools/protocol';
 import { browserName, startChromeBridge, type ChromeBridgeOptions } from '../src/chrome.js';
 import { createServer, type JoinOptions } from '../src/server.js';
 import { FakeChrome } from './fake-chrome.js';
@@ -35,6 +36,7 @@ async function setup({ running = true, options = {} }: { running?: boolean; opti
   const server = createServer({ port: 0, host: '127.0.0.1', version: '0.0.0-test' });
   const { port } = await server.start();
   const hints: string[] = [];
+  const logs: string[] = [];
   const joined: Array<{ id: string; options?: JoinOptions }> = [];
   const bridge = startChromeBridge({
     port,
@@ -45,6 +47,8 @@ async function setup({ running = true, options = {} }: { running?: boolean; opti
     },
     dataDir,
     onHint: (hint) => hints.push(hint),
+    onLog: (line) => logs.push(line),
+    setPerfControl: (id, control) => server.setPerfControl(id, control),
     browsers: () => [],
     // No adb of this computer's: the devices on it are not the test's.
     adb: join(dataDir, 'no-adb'),
@@ -59,8 +63,29 @@ async function setup({ running = true, options = {} }: { running?: boolean; opti
   if (running) await until(() => bridge.status().state === 'open');
   const sessions = () => server.recorded().filter((recorded) => recorded.info.sdk.name === 'chrome');
   const kinds = (index = 0) => (sessions()[index]?.events ?? []).map((event) => event.kind);
-  return { fake, server, port, bridge, dataDir, hints, joined, sessions, kinds };
+  return { fake, server, port, bridge, dataDir, hints, logs, joined, sessions, kinds };
 }
+
+/** A viewer on this computer, asking for `t: 'perf'` actions. */
+async function perfViewer(port: number) {
+  const ui = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
+  cleanup.push(() => ui.close());
+  const answers = new Map<string, (message: { ok: boolean; result?: unknown; error?: string }) => void>();
+  ui.on('message', (data) => {
+    const message = JSON.parse(String(data));
+    if (message.t === 'result') answers.get(message.id)?.(message);
+  });
+  await new Promise((resolve) => ui.once('open', resolve));
+  let asked = 0;
+  return <T = unknown>(sessionId: string, action: PerfAction) =>
+    new Promise<T>((resolve, reject) => {
+      const id = `p${++asked}`;
+      answers.set(id, (message) => (message.ok ? resolve(message.result as T) : reject(new Error(message.error))));
+      ui.send(JSON.stringify({ t: 'perf', id, sessionId, action }));
+    });
+}
+
+const latestEnv = (events: CapybaraEvent[]) => events.filter((event) => event.kind === 'perf.env').at(-1)?.payload as Record<string, unknown> | undefined;
 
 /** A tab Capybara opened and that loaded `url`, with its session open. */
 async function loadedTab(fake: FakeChrome, sessions: () => unknown[], url = 'http://localhost:5173/', loaderId = 'L1') {
@@ -173,7 +198,12 @@ describe('Chrome bridge', () => {
     });
     expect(first!.info.attachedLate).toBeUndefined();
     await until(() => kinds().includes('network.response'));
-    expect(first!.events.find((event) => event.kind === 'perf.env')?.payload).toEqual({ source: 'chrome', timeOrigin: 1_000, entryTypes: ['navigation'] });
+    expect(first!.events.find((event) => event.kind === 'perf.env')?.payload).toEqual({
+      source: 'chrome',
+      timeOrigin: 1_000,
+      entryTypes: ['navigation'],
+      controls: ['cpu', 'network', 'cache', 'overlays', 'monitor'],
+    });
     expect(sessions()[0]!.events.find((event) => event.kind === 'network.request')?.payload).toMatchObject({ id: 'L1', url: 'http://localhost:5173/' });
 
     fake.navigate(sessionId, 'http://localhost:5173/cart', 'L2');
@@ -640,5 +670,166 @@ describe('Chrome bridge on Android', () => {
     const { bridge } = await setup({ running: false });
     await expect(bridge.act({ kind: 'devices' })).rejects.toThrow(/adb was not found/);
     expect(bridge.status().android).toBeUndefined();
+  });
+});
+
+describe('Chrome bridge: slowing a page down', () => {
+  it('slows the page, its frames and its workers down for a viewer on this computer, and tells the session', async () => {
+    const { fake, port, sessions, logs } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const frame = fake.attachChild(sessionId, 'iframe', 'http://localhost:4000/frame.html');
+    const worker = fake.attachChild(sessionId, 'worker', 'http://localhost:5173/worker.js');
+    const serviceWorker = fake.attachChild(sessionId, 'service_worker', 'http://localhost:5173/sw.js');
+    await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', serviceWorker).length > 0);
+    const perf = await perfViewer(port);
+    const result = await perf<Record<string, unknown>>(sessions()[0]!.info.id, { kind: 'conditions', cpu: 4, network: 'slow-4g' });
+    expect(result).toEqual({ cpu: 4, network: 'slow-4g', since: expect.any(Number) });
+    // Not the probes, which ask each command with no parameters.
+    const sent = (target: string) =>
+      fake.calls
+        .filter((call) => call.sessionId === target && /Emulation|NetworkConditions|NetworkState|Network\.(enable|disable)$/.test(call.method) && (call.method === 'Network.enable' || Object.keys(call.params).length > 0))
+        .map((call) => call.method);
+    expect(sent(sessionId)).toEqual(['Network.enable', 'Emulation.setCPUThrottlingRate', 'Network.emulateNetworkConditionsByRule', 'Network.overrideNetworkState']);
+    expect(sent(frame)).toEqual(['Network.enable', 'Emulation.setCPUThrottlingRate', 'Network.emulateNetworkConditionsByRule', 'Network.overrideNetworkState']);
+    expect(sent(worker)).toEqual(['Network.enable', 'Network.emulateNetworkConditionsByRule']);
+    expect(sent(serviceWorker)).toEqual(['Network.enable', 'Network.emulateNetworkConditionsByRule']);
+    expect(fake.callsOf('Emulation.setCPUThrottlingRate', sessionId).at(-1)!.params).toEqual({ rate: 4 });
+    await until(() => latestEnv(sessions()[0]!.events)?.conditions);
+    expect(latestEnv(sessions()[0]!.events)).toMatchObject({ source: 'chrome', timeOrigin: 1_000, conditions: result, controls: ['cpu', 'network', 'cache', 'overlays', 'monitor'] });
+    expect(logs.at(-1)).toBe('Capybara slows localhost:5173 down in Chrome 158: CPU 4× · Slow 4G, until it is turned off.');
+  });
+
+  it('gives a frame that attaches later the conditions in its own batch, before it runs', async () => {
+    const { fake, port, sessions } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const perf = await perfViewer(port);
+    await perf(sessions()[0]!.info.id, { kind: 'conditions', cpu: 6, cacheDisabled: true });
+    const frame = fake.attachChild(sessionId, 'iframe', 'http://localhost:4000/frame.html');
+    await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', frame).length > 0);
+    const methods = fake.calls.filter((call) => call.sessionId === frame).map((call) => call.method);
+    expect(methods.at(-1)).toBe('Runtime.runIfWaitingForDebugger');
+    expect(methods).toContain('Network.setCacheDisabled');
+    expect(fake.callsOf('Emulation.setCPUThrottlingRate', frame)[0]!.params).toEqual({ rate: 6 });
+    expect(methods.indexOf('Network.enable')).toBeLessThan(methods.indexOf('Network.setCacheDisabled'));
+  });
+
+  it('keeps them through a reload, and stops where the tab goes to a page Capybara does not read', async () => {
+    const { fake, port, sessions, hints } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const perf = await perfViewer(port);
+    const set = await perf<{ since: number }>(sessions()[0]!.info.id, { kind: 'conditions', cpu: 4 });
+    fake.navigate(sessionId, 'http://localhost:5173/', 'L2');
+    fake.domContent(sessionId);
+    await until(() => sessions().length === 2);
+    await until(() => latestEnv(sessions()[1]!.events));
+    // Chrome keeps them through the reload (spike 19): nothing is sent again, and the new page load is told.
+    expect(latestEnv(sessions()[1]!.events)?.conditions).toEqual({ cpu: 4, since: set.since });
+    const rates = () => fake.callsOf('Emulation.setCPUThrottlingRate', sessionId).filter((call) => call.params.rate !== undefined);
+    expect(rates()).toHaveLength(1);
+    fake.navigate(sessionId, 'https://example.com/', 'L3');
+    await until(() => rates().length === 2);
+    expect(rates()[1]!.params).toEqual({ rate: 1 });
+    await until(() => hints.length > 0);
+    expect(hints.at(-1)).toBe('Capybara stopped slowing down a tab of Chrome 158: it went to example.com, which Capybara does not read.');
+  });
+
+  it('runs the page at full speed again on reset, and keeps what came before for what was measured then', async () => {
+    const { fake, port, sessions } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const perf = await perfViewer(port);
+    const id = sessions()[0]!.info.id;
+    await perf(id, { kind: 'conditions', network: '3g', cacheDisabled: true, overlays: ['fps', 'paint'] });
+    expect(await perf(id, { kind: 'reset' })).toEqual({ since: expect.any(Number) });
+    const undone = (method: string) => fake.callsOf(method, sessionId).at(-1)!.params;
+    expect(undone('Network.emulateNetworkConditionsByRule')).toEqual({ emulateOfflineServiceWorker: false, matchedNetworkConditions: [] });
+    expect(undone('Network.overrideNetworkState')).toEqual({ offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    expect(undone('Network.setCacheDisabled')).toEqual({ cacheDisabled: false });
+    expect(undone('Overlay.setShowFPSCounter')).toEqual({ show: false });
+    expect(undone('Overlay.setShowPaintRects')).toEqual({ result: false });
+    await until(() => (latestEnv(sessions()[0]!.events)?.earlier as unknown[] | undefined)?.length === 1);
+    const env = latestEnv(sessions()[0]!.events)!;
+    expect(env.conditions).toEqual({ since: expect.any(Number) });
+    expect(env.earlier).toEqual([{ network: '3g', cacheDisabled: true, overlays: ['fps', 'paint'], since: expect.any(Number) }]);
+    await expect(perf(id, { kind: 'conditions', cpu: 50 })).rejects.toThrow('CPU slowdown goes from 1 to 20');
+    await expect(perf(id, { kind: 'conditions', network: '5g' as never })).rejects.toThrow('No network preset 5g');
+  });
+
+  it('leaves out a control the browser lacks, and says why', async () => {
+    const { fake, port, sessions } = await setup();
+    fake.handlers['Emulation.setCPUThrottlingRate'] = () => {
+      throw Object.assign(new Error("'Emulation.setCPUThrottlingRate' wasn't found"), { code: -32601 });
+    };
+    await loadedTab(fake, sessions);
+    await until(() => latestEnv(sessions()[0]!.events));
+    expect(latestEnv(sessions()[0]!.events)).toMatchObject({
+      controls: ['network', 'cache', 'overlays', 'monitor'],
+      notes: ['Chrome 158 cannot slow its CPU down through the DevTools protocol, so Capybara cannot either.'],
+    });
+    const perf = await perfViewer(port);
+    await expect(perf(sessions()[0]!.info.id, { kind: 'conditions', cpu: 4 })).rejects.toThrow('Chrome 158 cannot slow its CPU down');
+    expect(await perf(sessions()[0]!.info.id, { kind: 'conditions', network: 'fast-4g' })).toEqual({ network: 'fast-4g', since: expect.any(Number) });
+  });
+
+  it('marks the requests its network rule slowed down, and says when another client’s rule wins', async () => {
+    const { fake, port, sessions, hints } = await setup();
+    let rules = 0;
+    fake.handlers['Network.emulateNetworkConditionsByRule'] = (params) => ({ ruleIds: params.matchedNetworkConditions.map(() => `R${++rules}`) });
+    const { sessionId } = await loadedTab(fake, sessions);
+    const perf = await perfViewer(port);
+    await perf(sessions()[0]!.info.id, { kind: 'conditions', network: 'slow-4g' });
+    const request = (requestId: string, rule: string) => {
+      fake.emit('Network.requestWillBeSent', { requestId, type: 'Fetch', timestamp: 3, request: { url: `http://localhost:5173/api/${requestId}`, method: 'GET', headers: {} }, initiator: { type: 'script' } }, sessionId);
+      fake.emit('Network.requestWillBeSentExtraInfo', { requestId, headers: { accept: '*/*' }, associatedCookies: [], appliedNetworkConditionsId: rule }, sessionId);
+      fake.emit('Network.responseReceived', { requestId, type: 'Fetch', timestamp: 3.6, hasExtraInfo: true, response: { status: 204, headers: {} } }, sessionId);
+      fake.emit('Network.responseReceivedExtraInfo', { requestId, headers: {}, statusCode: 204 }, sessionId);
+      fake.emit('Network.loadingFinished', { requestId, timestamp: 3.7, encodedDataLength: 0 }, sessionId);
+    };
+    request('mine', 'R1');
+    request('theirs', 'DEVTOOLS-1');
+    const extra = (id: string) => sessions()[0]!.events.find((event) => event.kind === 'network.extra' && (event.payload as { id: string }).id === id)?.payload;
+    await until(() => extra('mine') && extra('theirs'), 4_000);
+    expect(extra('mine')).toMatchObject({ throttled: true });
+    expect(extra('theirs')).not.toHaveProperty('throttled');
+    expect(hints.at(-1)).toMatch(/^Another DevTools client slows the network of localhost:5173 in Chrome 158.*Capybara's Slow 4G does not apply/);
+  });
+
+  it('reads the Performance monitor while a viewer watches, then turns it off', async () => {
+    const { fake, port, sessions } = await setup();
+    let readings = 0;
+    fake.handlers['Performance.getMetrics'] = () => {
+      readings++;
+      return { metrics: [{ name: 'Timestamp', value: readings }, { name: 'TaskDuration', value: readings * 0.25 }, { name: 'Nodes', value: 321 }, { name: 'JSHeapUsedSize', value: 2_000_000 }] };
+    };
+    const { sessionId } = await loadedTab(fake, sessions);
+    const perf = await perfViewer(port);
+    const { until: end } = await perf<{ until: number }>(sessions()[0]!.info.id, { kind: 'monitor', ttl: 2_200 });
+    expect(end).toBeGreaterThan(Date.now());
+    expect(fake.callsOf('Performance.enable', sessionId)[0]!.params).toEqual({ timeDomain: 'timeTicks' });
+    const samples = () => sessions()[0]!.events.filter((event) => event.kind === 'perf.samples').map((event) => event.payload as { source: string; samples: Array<{ values: Record<string, number> }> });
+    await until(() => samples().length >= 2, 4_000);
+    expect(samples()[0]!.source).toBe('chrome');
+    expect(samples()[1]!.samples[0]!.values).toEqual({ domNodes: 321, jsHeap: 2_000_000, cpu: 25 });
+    await until(() => fake.callsOf('Performance.disable', sessionId).length > 0, 4_000);
+  });
+
+  it('adds its controls to the session of a page that runs the SDK', async () => {
+    const { fake, port, server, joined } = await setup();
+    const app = new WebSocket(`ws://127.0.0.1:${port}/client`);
+    cleanup.push(() => app.close());
+    await new Promise((resolve) => app.once('open', resolve));
+    const welcome = new Promise((resolve) => app.once('message', resolve));
+    app.send(JSON.stringify({ t: 'hello', protocol: 1, session: { id: 'sdk-1', appName: 'Shop', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '0.11.0' }, startedAt: 1, url: 'http://localhost:5173/' } }));
+    await welcome;
+    fake.probes.set('T1', { sdk: 'sdk-1' });
+    const { sessionId } = fake.attachPage('about:blank');
+    await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+    fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+    fake.domContent(sessionId);
+    await until(() => joined.length > 0);
+    const perf = await perfViewer(port);
+    expect(await perf('sdk-1', { kind: 'conditions', cpu: 2 })).toEqual({ cpu: 2, since: expect.any(Number) });
+    const events = () => server.recorded().find((recorded) => recorded.info.id === 'sdk-1')!.events;
+    await until(() => latestEnv(events())?.conditions);
+    expect(latestEnv(events())).toMatchObject({ source: 'chrome', conditions: { cpu: 2 }, controls: ['cpu', 'network', 'cache', 'overlays', 'monitor'] });
   });
 });

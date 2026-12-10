@@ -85,6 +85,8 @@ export interface NetworkEntry {
   cookies?: NetworkCookie[];
   /** The `Set-Cookie` of its answer, stored or refused, with why. */
   setCookies?: NetworkSetCookie[];
+  /** The browser slowed it down as Capybara asked. */
+  throttled?: true;
 }
 
 /** A place in the app's code that logged or made requests, as the session's events tell it. */
@@ -304,7 +306,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         break;
       }
       case 'network.extra': {
-        const { id, hop, requestHeaders, responseHeaders, status, cookies, setCookies } = event.payload;
+        const { id, hop, requestHeaders, responseHeaders, status, cookies, setCookies, throttled } = event.payload;
         const index = findRequest(network, id);
         if (index < 0) break;
         const list = editableNetwork();
@@ -329,6 +331,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
             ...(typeof status === 'number' && { wireStatus: status }),
             ...(cookies && { cookies }),
             ...(setCookies && { setCookies }),
+            ...(throttled === true && { throttled: true as const }),
           };
         }
         break;

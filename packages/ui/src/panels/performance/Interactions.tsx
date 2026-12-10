@@ -1,4 +1,4 @@
-import { baselineInteraction, describeScript, overlapping, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { baselineInteraction, describeScript, interactionUnderOther, measuredUnder, overlapping, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { formatClock } from '../../format';
@@ -22,7 +22,7 @@ import { usePlaces } from '../../source/locate';
 import { PerfList } from './PerfList';
 import { FunctionsSection, SlowestFunction } from './Functions';
 import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
-import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
+import { ConditionsTag, DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
 import { OpenSourceButton, PlaceLink } from '../../source/Source';
 
 export type InteractionFilter = 'all' | 'click' | 'key' | 'slow';
@@ -113,7 +113,7 @@ export function InteractionsView({
           <span className="num">Duration</span>
         </>
       }
-      row={(entry) => <InteractionCells entry={entry} max={max} inp={entry.id === ctx.inpId} delta={interactionDelta(ctx, entry)} />}
+      row={(entry) => <InteractionCells entry={entry} max={max} inp={entry.id === ctx.inpId} delta={interactionDelta(ctx, entry)} under={measuredUnder(ctx.slice, entry.start)} />}
       empty={
         <EmptyMessage title={all.length === 0 ? 'No interactions yet' : 'No interactions match'}>
           <p>
@@ -131,10 +131,13 @@ export function InteractionsView({
   return <Split list={list} detail={selected && <InteractionDetail ctx={ctx} entry={selected} onClose={() => onSelect(null)} />} />;
 }
 
-/** How an interaction compares with the baseline's measurement of the same one, when there is one and it differs. */
+/**
+ * How an interaction compares with the baseline's measurement of the same one, when there is one, it differs, and
+ * both were measured under the same conditions.
+ */
 export function interactionDelta(ctx: PerfContext, entry: PerfInteractionEntry): Delta | undefined {
   const before = baselineInteraction(ctx.baseline, entry, ctx.sessionId);
-  return before ? compare(entry.duration, before.duration) : undefined;
+  return before && !interactionUnderOther(ctx.slice, before, entry) ? compare(entry.duration, before.duration) : undefined;
 }
 
 export function DeltaTag({ delta }: { delta: Delta | undefined }) {
@@ -146,7 +149,7 @@ export function DeltaTag({ delta }: { delta: Delta | undefined }) {
   );
 }
 
-export function InteractionCells({ entry, max, inp, delta }: { entry: PerfInteractionEntry; max: number; inp: boolean; delta?: Delta }) {
+export function InteractionCells({ entry, max, inp, delta, under = '' }: { entry: PerfInteractionEntry; max: number; inp: boolean; delta?: Delta; under?: string }) {
   return (
     <>
       <span className="pf-t">{formatAt(entry.start)}</span>
@@ -156,6 +159,7 @@ export function InteractionCells({ entry, max, inp, delta }: { entry: PerfIntera
         </span>
         {inp && <span className="pf-tag accent">INP</span>}
         <DeltaTag delta={delta} />
+        <ConditionsTag label={under} />
       </span>
       <PhaseBar parts={interactionParts(entry)} max={max} ticks={TICKS} />
       <Duration value={entry.duration} rating={rateInteraction(entry.duration)} />
@@ -297,6 +301,20 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
 function BaselineCompare({ ctx, entry }: { ctx: PerfContext; entry: PerfInteractionEntry }) {
   const before = baselineInteraction(ctx.baseline, entry, ctx.sessionId);
   if (!before || !ctx.baseline) return null;
+  const other = interactionUnderOther(ctx.slice, before, entry);
+  if (other) {
+    return (
+      <section className="section">
+        <h3>
+          Against the baseline <span className="pf-h3note">taken at {formatClock(ctx.baseline.at)}</span>
+        </h3>
+        <p className="pf-cmp-text">
+          Measured under different conditions: the baseline took {formatMs(before.duration)} {other.baseline ? `at ${other.baseline}` : 'at full speed'}, this {other.now ? `at ${other.now}` : 'at full speed'}.
+          They compare once both are measured the same way.
+        </p>
+      </section>
+    );
+  }
   const change = entry.duration - before.duration;
   const delta = compare(entry.duration, before.duration);
   const max = Math.max(before.duration, entry.duration);

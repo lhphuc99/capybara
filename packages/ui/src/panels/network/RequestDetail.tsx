@@ -154,7 +154,7 @@ function HeadersTab({ entry }: { entry: NetworkEntry }) {
     ['Status', statusText(entry)],
     ...(answer ? [['Server answered', answer] as [string, string]] : []),
     ['Started', formatTime(entry.ts)],
-    ['Duration', formatDuration(entry.duration)],
+    ['Duration', entry.throttled ? `${formatDuration(entry.duration)}, slowed down by Capybara’s network throttling` : formatDuration(entry.duration)],
     // What the Initiator tab tells is where in the code; this is what kind of request it was.
     ['Type', requestType(entry)],
     ...(entry.priority ? [['Priority', entry.priority] as [string, string]] : []),

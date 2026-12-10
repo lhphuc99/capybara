@@ -213,6 +213,15 @@ describe('what the browser tells of a request (pages read through Chrome)', () =
     expect(entry!.wireResponseHeaders).toEqual({ 'content-type': 'application/json', 'set-cookie': 'a=1' });
     expect(entry!.responseHeaders).toEqual({ 'content-type': 'application/json' });
     expect(entry!.setCookies).toEqual([{ line: 'a=1', name: 'a' }]);
+    expect(entry!.throttled).toBeUndefined();
+  });
+
+  it('marks a request Capybara’s network throttling slowed down', () => {
+    const [entry] = apply([
+      event('network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://localhost:5173/api/orders', headers: {} }),
+      event('network.extra', { id: 'r1', requestHeaders: { accept: '*/*' }, throttled: true }),
+    ]).network;
+    expect(entry!.throttled).toBe(true);
   });
 
   it('moves what the browser told of a hop to that hop once it turns out to be a redirect', () => {

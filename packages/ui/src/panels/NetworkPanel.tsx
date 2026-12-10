@@ -419,6 +419,11 @@ function NetworkRow({
         {errors > 0 && <span className="net-op-errors">{errors === 1 ? '1 error' : `${errors} errors`}</span>}
         {hops > 0 && <span className="net-tag">{hops === 1 ? '1 redirect' : `${hops} redirects`}</span>}
         {entry.preflight && <span className={`net-tag${preflightRefused ? ' warn' : ''}`}>{preflightRefused ? 'preflight failed' : 'preflight'}</span>}
+        {entry.throttled && (
+          <span className="net-tag slowed" title="Capybara’s network throttling added to its time">
+            slowed
+          </span>
+        )}
       </span>
       <span className="muted">{host}</span>
       <span className="muted">{requestType(entry)}</span>

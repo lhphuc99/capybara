@@ -159,7 +159,7 @@ export class FakeChrome {
       const result = handler ? await handler(call.params, call.sessionId) : {};
       reply = { id: message.id, result: result ?? {} };
     } catch (error) {
-      reply = { id: message.id, error: { code: -32000, message: (error as Error).message } };
+      reply = { id: message.id, error: { code: (error as { code?: number }).code ?? -32000, message: (error as Error).message } };
     }
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message.sessionId ? { ...reply, sessionId: message.sessionId } : reply));
   }

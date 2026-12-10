@@ -1161,6 +1161,12 @@ button.log-site:focus-visible {
   color: var(--warn);
 }
 
+.net-tag.slowed {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
 /* The kinds of request of a page read through Chrome, under the toolbar. */
 .toolbar.net-types {
   padding-top: 5px;
@@ -3044,6 +3050,20 @@ body.resizing {
   color: var(--accent);
 }
 
+/* Measured while Capybara slowed the page down. */
+.pf-tag.pf-cond {
+  gap: 3px;
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.pf-card .pf-tag.pf-cond {
+  max-width: 100%;
+  margin-top: 5px;
+  overflow: hidden;
+}
+
 /* A change since the baseline: the arrow says which way, the colour whether that is better. */
 .pf-delta {
   font-weight: 600;
@@ -3732,7 +3752,7 @@ button.pf-prow:hover {
 
 .pf-monitor {
   display: grid;
-  grid-template-columns: 200px repeat(3, minmax(0, 1fr));
+  grid-template-columns: 200px repeat(var(--tiles, 3), minmax(0, 1fr));
   align-items: center;
   gap: 10px;
   margin: 0 12px 12px;
@@ -4925,7 +4945,7 @@ button.pf-loc-open:hover {
   }
 
   .pf-monitor {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--tiles, 3), minmax(0, 1fr));
   }
 
   .pf-monitor-title {
@@ -4954,4 +4974,120 @@ button.pf-loc-open:hover {
   .pf-card-value {
     font-size: 19px;
   }
+}
+
+/* ---- Slowing a page read through Chrome down ---- */
+
+.pf-cchip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--warn-border);
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.pf-cchip[aria-expanded='true'] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 30%, transparent);
+}
+
+.pf-chrome {
+  display: grid;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.pf-ctl {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.pf-ctl-label {
+  color: var(--text-muted);
+}
+
+.pf-ctl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.pf-seg {
+  display: inline-flex;
+  justify-self: start;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+}
+
+.pf-seg button {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pf-seg button[aria-pressed='true'] {
+  background: var(--bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pf-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.pf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.pf-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.pf-ctl-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.pf-ctl-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pf-ctl-foot .spacer {
+  flex: 1;
+}
+
+.pf-cond-note {
+  color: var(--text-muted);
+  font-size: 11.5px;
 }

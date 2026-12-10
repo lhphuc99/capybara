@@ -783,6 +783,34 @@ describe('access control', () => {
     expect(attached).toEqual(['http://127.0.0.1:50300/abc=/']);
   });
 
+  it.skipIf(!lan)('lets other devices watch a page but only this machine slow it down, even with remote UI', async () => {
+    await start({ remoteUi: true });
+    const asked: unknown[] = [];
+    server!.setPerfControl('page-1', {
+      act: async (action) => {
+        asked.push(action);
+        return action.kind === 'monitor' ? { until: 1 } : { cpu: 4, since: 1 };
+      },
+    });
+    const mine = viewer();
+    await mine.opened;
+    const device = connect('/viewer', { origin: `http://127.0.0.1:${port}` }, { localAddress: lan });
+    await device.opened;
+    device.send({ t: 'perf', id: 'd1', sessionId: 'page-1', action: { kind: 'conditions', cpu: 4 } });
+    expect(await device.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'd1', ok: false, error: 'Only the computer Capybara runs on can slow a page down' });
+    device.send({ t: 'perf', id: 'd2', sessionId: 'page-1', action: { kind: 'monitor', ttl: 15_000 } });
+    expect(await device.next((m) => m.t === 'result' && m.id === 'd2')).toEqual({ t: 'result', id: 'd2', ok: true, result: { until: 1 } });
+    mine.send({ t: 'perf', id: 'm1', sessionId: 'page-1', action: { kind: 'conditions', cpu: 4 } });
+    expect(await mine.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'm1', ok: true, result: { cpu: 4, since: 1 } });
+    expect(asked).toEqual([{ kind: 'monitor', ttl: 15_000 }, { kind: 'conditions', cpu: 4 }]);
+    // A session Capybara reads no page of, and one whose page went.
+    mine.send({ t: 'perf', id: 'm2', sessionId: 'app-1', action: { kind: 'reset' } });
+    expect(await mine.next((m) => m.t === 'result' && m.id === 'm2')).toMatchObject({ ok: false, error: 'The app is not connected' });
+    server!.setPerfControl('page-1', undefined);
+    mine.send({ t: 'perf', id: 'm3', sessionId: 'page-1', action: { kind: 'reset' } });
+    expect(await mine.next((m) => m.t === 'result' && m.id === 'm3')).toMatchObject({ ok: false });
+  });
+
   it.skipIf(!lan)('lets other devices in and out as remote UI is turned on and off while running', async () => {
     await start();
     const elsewhere = { localAddress: lan };

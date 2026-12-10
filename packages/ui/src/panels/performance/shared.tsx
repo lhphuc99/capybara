@@ -89,6 +89,27 @@ export function HighlightButton({ ctx, selector, label = 'Highlight in page' }: 
   );
 }
 
+/** What Capybara slowed the page down with as it measured something (`conditionsLabel`); nothing at full speed. */
+export function ConditionsTag({ label }: { label: string }) {
+  if (!label) return null;
+  return (
+    <span className="pf-tag pf-cond" title={`Measured while Capybara slowed the page down: ${label}. It compares only with what was measured the same way.`}>
+      <GaugeIcon />
+      {label}
+    </span>
+  );
+}
+
+export function GaugeIcon({ size = 11 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden>
+      <path d="M2.2 11.5a6 6 0 1 1 11.6 0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M8 9.6 11 5.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="8" cy="9.8" r="1.3" fill="currentColor" />
+    </svg>
+  );
+}
+
 function TargetIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden>

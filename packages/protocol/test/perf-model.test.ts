@@ -5,10 +5,15 @@ import {
   baselineMetric,
   baselineOf,
   clearPerfRecords,
+  conditionsAt,
+  conditionsLabel,
   describeScript,
   emptySessionModel,
   inNavigation,
+  interactionUnderOther,
   looksMinified,
+  measuredUnder,
+  metricConditions,
   navigationAt,
   overlapping,
   perfAppKey,
@@ -275,6 +280,59 @@ describe('perf model', () => {
     expect(baselineInteraction(baseline, { type: 'click', target: save, seq: last - 3 }, 'load-1')).toBeUndefined();
     expect(baselineInteraction(baseline, { type: 'click', target: save, seq: last + 1 }, 'load-1')?.duration).toBe(968);
     expect(baselineInteraction(baseline, { type: 'click', target: save, seq: 1 }, 'load-2')?.duration).toBe(968);
+  });
+
+  it('tells under which conditions Capybara had the page run at each moment', () => {
+    const env = {
+      conditions: { since: 3_000 },
+      earlier: [
+        { cpu: 4, since: 1_000 },
+        { cpu: 4, network: 'slow-4g', cacheDisabled: true, overlays: ['fps' as const], since: 2_000 },
+      ],
+    };
+    expect(conditionsAt(env, 500)).toBeUndefined();
+    expect(conditionsLabel(conditionsAt(env, 1_500))).toBe('CPU 4×');
+    expect(conditionsLabel(conditionsAt(env, 2_500))).toBe('CPU 4× · Slow 4G · cache disabled');
+    // Back at full speed; overlays change no number.
+    expect(conditionsLabel(conditionsAt(env, 3_500))).toBe('');
+    expect(conditionsLabel({ overlays: ['paint'], since: 1 })).toBe('');
+    // A name an older server wrote.
+    expect(conditionsLabel({ network: 'Regular 3G', since: 1 })).toBe('Regular 3G');
+    const { perf } = apply([event('perf.env', { source: 'chrome', timeOrigin: 0, ...env }), event('perf.env', { source: 'sdk', timeOrigin: 0 })]);
+    expect(measuredUnder(perf, 1_200)).toBe('CPU 4×');
+    expect(measuredUnder(perf, 9_000)).toBe('');
+    // Without the page's clock: the conditions set last.
+    expect(measuredUnder(apply([event('perf.env', { source: 'chrome', conditions: { cpu: 6, since: 5 } })]).perf, 0)).toBe('CPU 6×');
+    expect(measuredUnder(emptySessionModel().perf, 0)).toBe('');
+  });
+
+  it('compares with the baseline only what was measured under the same conditions', () => {
+    const slowed = { cpu: 4, network: 'slow-4g', since: 999_000 };
+    const page = (conditions?: typeof slowed) => [
+      event('perf.env', { source: 'chrome', timeOrigin: 1_000_000, ...(conditions && { conditions }) }),
+      pageLoad(),
+      event('perf.metric', { name: 'LCP', value: 1_200, rating: 'good', id: 'l', navigation: 578 }),
+      interaction(1, 3_000, 300),
+    ];
+    const then = apply(page()).perf;
+    const baseline = baselineOf(then, { at: 1, session: 'load-1', seq: 99, url: 'http://localhost:5173/' });
+    expect(baseline.conditions).toBeUndefined();
+    expect(baseline.interactions[0]!.conditions).toBeUndefined();
+    // Reloaded at CPU 4× and Slow 4G: slower, but not because of the code.
+    const now = apply(page(slowed)).perf;
+    expect(metricConditions(now, wholePage(now)!.metrics.LCP!)).toBe('CPU 4× · Slow 4G');
+    expect(baselineMetric(now, baseline, { id: 'load-2', url: 'http://localhost:5173/' }, 'LCP')).toEqual({
+      wait: 'measure it as the baseline was, at full speed (now CPU 4× · Slow 4G)',
+      hint: 'measured under different conditions',
+    });
+    expect(interactionUnderOther(now, baseline.interactions[0]!, now.interactions[0]!)).toEqual({ baseline: '', now: 'CPU 4× · Slow 4G' });
+    // A baseline taken under them compares with what is measured under them, and only that.
+    const slow = baselineOf(now, { at: 2, session: 'load-2', seq: 99, url: 'http://localhost:5173/' });
+    expect(slow.conditions).toEqual({ LCP: 'CPU 4× · Slow 4G' });
+    expect(slow.interactions[0]!.conditions).toBe('CPU 4× · Slow 4G');
+    expect(baselineMetric(apply(page(slowed)).perf, slow, { id: 'load-3', url: 'http://localhost:5173/' }, 'LCP')).toEqual({ value: 1_200 });
+    expect(baselineMetric(then, slow, { id: 'load-4', url: 'http://localhost:5173/' }, 'LCP')).toMatchObject({ hint: 'measured under different conditions' });
+    expect(interactionUnderOther(then, slow.interactions[0]!, then.interactions[0]!)).toEqual({ baseline: 'CPU 4× · Slow 4G', now: '' });
   });
 
   it('compares a Web Vital with the baseline only once the page has done what the baseline had', () => {

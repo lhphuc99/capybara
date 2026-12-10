@@ -231,6 +231,8 @@ if (!noChrome) {
     android: chromeAndroid,
     addresses: () => reachableAddresses(started.address),
     onHint: (hint) => server.hint(hint),
+    onLog: (line) => console.log(`  ${line}\n`),
+    setPerfControl: (sessionId, control) => server.setPerfControl(sessionId, control),
   });
   server.setChrome(chromeBridge);
 }

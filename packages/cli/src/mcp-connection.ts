@@ -9,6 +9,7 @@ import {
   type ClearScope,
   type CommandResult,
   type NetworkDiagnosis,
+  type PerfAction,
   type PerfBaseline,
   type ScriptPosition,
   type ServerInfo,
@@ -150,6 +151,11 @@ export class ViewerConnection {
   /** Script positions of a web page mapped to its source files by the server, null where nothing maps. */
   locate(sessionId: string, positions: ScriptPosition[]): Promise<Array<SourcePosition | null>> {
     return this.request((id) => ({ t: 'locate', id, sessionId, positions }), TIMEOUT_MS);
+  }
+
+  /** Slows a page read through Chrome down, or lets it run at full speed, as the UI's controls do. */
+  perf<T>(sessionId: string, action: PerfAction): Promise<T> {
+    return this.request((id) => ({ t: 'perf', id, sessionId, action }), TIMEOUT_MS);
   }
 
   /** What the app measured when its baseline was taken, if one was. */

@@ -252,6 +252,7 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
         ? 'pending'
         : `${entry.status}${entry.statusText ? ` ${entry.statusText}` : ''}${entry.streaming ? ', body still arriving' : ''}`;
   lines.push(`Status: ${status} · ${duration(entry.duration)} · ${entry.initiator} · started ${clock(entry.ts)} · request id ${entry.id}`);
+  if (entry.throttled) lines.push('Slowed down by Capybara: the network throttling set with set_performance_conditions (or in the UI) added to its time.');
   lines.push(...calledFromLines(site, redact));
   if (entry.operation) {
     const { kind, batch, persisted } = entry.operation;

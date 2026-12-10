@@ -292,6 +292,8 @@ export interface NetworkExtraPayload {
   status?: number;
   cookies?: NetworkCookie[];
   setCookies?: NetworkSetCookie[];
+  /** The browser slowed it down as Capybara asked (`PerfConditions.network`). */
+  throttled?: true;
 }
 
 /**
@@ -580,6 +582,29 @@ export interface PerfTarget {
   source?: CodePlace;
 }
 
+/** Network presets as DevTools has them, by their numbers whatever a browser calls them (`PERF_NETWORK_PRESETS`). */
+export type PerfNetworkPreset = 'fast-4g' | 'slow-4g' | '3g' | 'offline';
+
+/** What Chrome draws over the page: repainted areas, areas that shifted, and a frame rate meter. */
+export type PerfOverlay = 'paint' | 'layout-shifts' | 'fps';
+
+export type PerfControlName = 'cpu' | 'network' | 'cache' | 'overlays' | 'monitor';
+
+/**
+ * How Capybara slowed a page down through the DevTools protocol, from `since` (epoch ms) on. Nothing set is the page
+ * at full speed again.
+ */
+export interface PerfConditions {
+  /** How many times slower the page's CPU runs. */
+  cpu?: number;
+  /** A `PerfNetworkPreset`; older servers wrote a name. */
+  network?: string;
+  cacheDisabled?: boolean;
+  /** Change no number. */
+  overlays?: PerfOverlay[];
+  since: number;
+}
+
 /** What a session can measure, and under which conditions. The latest of each source is kept through `clear`. */
 export interface PerfEnvPayload {
   source: PerfSource;
@@ -596,7 +621,14 @@ export interface PerfEnvPayload {
   /** The page was not in view when it began loading: browsers time no paint for it, so it has no LCP and no FCP. */
   background?: true;
   /** CPU and network conditions Capybara applied through the DevTools protocol, and since when (epoch ms). */
-  conditions?: { cpu?: number; network?: string; cacheDisabled?: boolean; since: number };
+  conditions?: PerfConditions;
+  /** The conditions before `conditions` in this session, oldest first, each until the next one's `since`. */
+  earlier?: PerfConditions[];
+  /**
+   * What Capybara can change and watch in this page through `t: 'perf'`. A browser that lacks one leaves it out, and
+   * `notes` says so.
+   */
+  controls?: PerfControlName[];
   /**
    * Sampling the page's call stacks: `blocked` when the browser has it but the page was served without the
    * `Document-Policy: js-profiling` header, `unsupported` when the browser has none. `interval` is in ms.
@@ -1401,6 +1433,18 @@ export type ChromeAction =
   | { kind: 'devices' }
   | { kind: 'android'; serial: string; socket: string };
 
+/**
+ * What a viewer on this computer asks of a session's page through Capybara's DevTools connection to it (`t: 'perf'`),
+ * answered with a `CommandResult`. Any viewer may watch (`monitor`); only one on this computer may slow a page down.
+ */
+export type PerfAction =
+  /** Changes the conditions given and keeps the rest; `cpu: 1` and `network: 'off'` turn those off. Answered with the new `PerfConditions`. */
+  | { kind: 'conditions'; cpu?: number; network?: PerfNetworkPreset | 'off'; cacheDisabled?: boolean; overlays?: PerfOverlay[] }
+  /** Back to full speed, without overlays. */
+  | { kind: 'reset' }
+  /** Samples `perf.samples` (source `chrome`) once a second until `ttl` ms from now, at most 60 s; answered with `{ until }`. */
+  | { kind: 'monitor'; ttl: number };
+
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
 export interface DiagnosisCheck {
   label: string;
@@ -1466,7 +1510,9 @@ export type ViewerToServer =
    * Control the Chrome Capybara reads pages through (`ServerInfo.chrome`). The server takes it only from a viewer on
    * this computer and answers with a CommandResult.
    */
-  | { t: 'chrome'; id: string; action: ChromeAction };
+  | { t: 'chrome'; id: string; action: ChromeAction }
+  /** Answered with a `CommandResult`; for sessions whose page Capybara reads through the DevTools protocol. */
+  | { t: 'perf'; id: string; sessionId: string; action: PerfAction };
 
 export type ServerToViewer =
   /** `baselines` are the performance baselines kept, by `perfAppKey`; missing from older servers. */
@@ -1489,6 +1535,7 @@ export * from './js-stack.js';
 export * from './limits.js';
 export * from './network-groups.js';
 export * from './operation.js';
+export * from './perf-conditions.js';
 export * from './perf-insights.js';
 export * from './perf-model.js';
 export * from './perf-timeline.js';
