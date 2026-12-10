@@ -96,13 +96,15 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
     if (store.readOnly) throw new Error(`${store.label} is read-only.${store.note ? ` ${store.note}` : ''}`);
     return store;
   };
+  // A cache's responses and service workers are not written, but one can be removed.
+  const removable = (store: StorageAdapterInfo) => (store.removable ? store : writable(store));
 
   server.registerTool(
     'set_storage',
     {
       title: 'Set a storage key',
       description:
-        "Sets a key in the app's storage (localStorage, sessionStorage, cookies, AsyncStorage, MMKV) to a value, adding the key if it is missing. The value is stored as the text given; for JSON, pass the JSON text. The app must be connected.",
+        "Sets a key in the app's storage (localStorage, sessionStorage, cookies, IndexedDB, AsyncStorage, MMKV) to a value, adding the key if it is missing. The value is stored as the text given; for JSON, pass the JSON text. In IndexedDB, values are JSON, keys keep their type as get_storage lists them (n:42, s:abc), and a value holding what JSON cannot (a Date, a Map, binary data) is not written over. The app must be connected.",
       inputSchema: { session, adapter, key: z.string().describe('The key to set.'), value: z.string().describe('The new value, as text.') },
       annotations: changes,
     },
@@ -110,6 +112,10 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
       run(async () => {
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
         const store = writable(await findAdapter(meta, args.adapter));
+        if (store.paged) {
+          const existing = await connection.storage(meta.info.id, 'get', { adapter: store.id, key: args.key });
+          if (existing?.readOnly) throw new Error(`${args.key} holds what JSON would change (a Date, a Map, binary data); setting it from here would lose that, so it is not set.`);
+        }
         await connection.storage(meta.info.id, 'set', { adapter: store.id, key: args.key, value: args.value });
         return `${sessionHeader(meta)} · ${store.id}: set ${args.key} (${formatBytes(Buffer.byteLength(args.value))}).`;
       }),
@@ -119,14 +125,15 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
     'remove_storage',
     {
       title: 'Remove a storage key',
-      description: "Removes one key from the app's storage. The app must be connected.",
+      description:
+        "Removes one key from the app's storage. From Cache Storage, it removes a cached response, so a service worker that answers from it fetches it again; for a service worker, it unregisters it. The app must be connected.",
       inputSchema: { session, adapter, key: z.string().describe('The key to remove.') },
       annotations: changes,
     },
     (args) =>
       run(async () => {
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
-        const store = writable(await findAdapter(meta, args.adapter));
+        const store = removable(await findAdapter(meta, args.adapter));
         const existing = await connection.storage(meta.info.id, 'get', { adapter: store.id, key: args.key });
         if (!existing) return `${sessionHeader(meta)} · ${store.id} has no key ${args.key}; nothing was removed.`;
         await connection.storage(meta.info.id, 'remove', { adapter: store.id, key: args.key });

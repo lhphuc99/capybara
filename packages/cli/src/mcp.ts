@@ -455,12 +455,13 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     {
       title: 'Read storage',
       description:
-        'Reads the app\'s storage: without adapter, lists the stores (localStorage, sessionStorage, cookies, AsyncStorage, MMKV, and in Flutter SharedPreferences, secure storage and Hive boxes); with adapter, its keys and values; with key, one value in full. The app must be connected.',
+        "Reads the app's storage: without adapter, lists the stores (localStorage, sessionStorage, cookies, IndexedDB object stores, Cache Storage, service workers, AsyncStorage, MMKV, and in Flutter SharedPreferences, secure storage and Hive boxes); with adapter, its keys and values; with key, one value in full. A big store (IndexedDB, a cache) comes a page at a time: pass after with the key the last page ended on. An IndexedDB key keeps its type (n:42, s:abc): name it so in key. The app must be connected.",
       inputSchema: {
         session,
         adapter: z.string().optional().describe('Store id from the list, e.g. localStorage.'),
         key: z.string().optional().describe('Read this key\'s full value.'),
         search: z.string().optional().describe('Text or /pattern/ matched against keys and values.'),
+        after: z.string().optional().describe('For a store read a page at a time: the key the last page ended on.'),
         limit: limit(100, 1000),
       },
       annotations: reads,
@@ -473,8 +474,14 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         if (!meta.connected) throw new Error(`${sessionHeader(meta)} is not connected, so its storage cannot be read.`);
         if (!args.adapter) {
           const adapters = await connection.storage(id, 'list', undefined);
+          // A paged store counts its keys without reading a page.
           const totals = await Promise.all(
-            adapters.map((adapter) => connection.storage(id, 'entries', { adapter: adapter.id }).then((listing) => listing.total, () => undefined)),
+            adapters.map((adapter) =>
+              connection.storage(id, 'entries', { adapter: adapter.id, ...(adapter.paged && { limit: 0 }) }).then(
+                (listing) => listing.total,
+                () => undefined,
+              ),
+            ),
           );
           if (adapters.length === 0) {
             if (meta.info.sdk.name === FLUTTER_VM_SDK) {
@@ -487,17 +494,19 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           return [`${sessionHeader(meta)} storage:`, ...adapters.map((adapter, index) => adapterLine(adapter, totals[index]))].join('\n');
         }
         // Stores whose values are all secrets, as a keychain, say so in the list.
-        const secret = (await connection.storage(id, 'list', undefined)).some((adapter) => adapter.id === args.adapter && adapter.secret);
+        const store = (await connection.storage(id, 'list', undefined)).find((adapter) => adapter.id === args.adapter);
+        const secret = store?.secret === true;
         if (args.key !== undefined) {
           const entry = await connection.storage(id, 'get', { adapter: args.adapter, key: args.key });
           if (!entry) throw new Error(`${args.adapter} has no key ${args.key}.`);
           return `${sessionHeader(meta)} · ${args.adapter}\n${storageEntryText(entry, redact, secret)}`;
         }
-        const listing = await connection.storage(id, 'entries', { adapter: args.adapter });
-        const { lines, matched } = storageEntryLines(listing, redact, args.search, secret);
         const max = args.limit ?? 100;
-        const header = `${sessionHeader(meta)} · ${args.adapter}: ${matched} of ${listing.total} keys match${listing.entries.length < listing.total ? ` (the app sent ${listing.entries.length})` : ''}.`;
-        return [header, ...lines.slice(0, max), ...(lines.length > max ? [`${lines.length - max} more; narrow it with search.`] : [])].join('\n');
+        const listing = await connection.storage(id, 'entries', { adapter: args.adapter, ...(store?.paged && { limit: max, ...(args.after !== undefined && { after: args.after }) }) });
+        const { lines, matched } = storageEntryLines(listing, redact, args.search, secret);
+        const header = `${sessionHeader(meta)} · ${args.adapter}: ${matched} of ${listing.total} keys match${listing.entries.length < listing.total ? ` (the app sent ${listing.entries.length}${store?.paged ? ', a page' : ''})` : ''}.`;
+        const more = listing.next ? [`More: pass after=${JSON.stringify(listing.next)} for the next page.`] : [];
+        return [header, ...lines.slice(0, max), ...(lines.length > max ? [`${lines.length - max} more; narrow it with search.`] : []), ...more].join('\n');
       }),
   );
 

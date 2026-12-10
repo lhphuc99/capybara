@@ -15,7 +15,9 @@ export type { ObserveOptions, PerfCollector, PerfEmit, PerformancePlatform, Perf
 export { hookWebSockets } from './plugins/websocket.js';
 export type { WebSocketEventKind, WebSocketHookOptions } from './plugins/websocket.js';
 export { storagePlugin } from './plugins/storage.js';
-export type { StorageAdapter } from './plugins/storage.js';
+export type { StorageAdapter, StorageProvider } from './plugins/storage.js';
+export { inspectCaches, inspectIndexedDb, inspectServiceWorkers } from './plugins/storage-readers.js';
+export type { CacheParams, IdbDatabaseInfo, IdbParams, IdbSerialize, IdbStoreInfo, ReaderLimits, WorkerParams } from './plugins/storage-readers.js';
 export { statePlugin } from './plugins/state/index.js';
 export type { StatePluginOptions, StateSink, StoreDriver } from './plugins/state/index.js';
 export { walkProviders } from './plugins/state/fibers.js';

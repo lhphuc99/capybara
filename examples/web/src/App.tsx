@@ -293,6 +293,18 @@ const groups: Group[] = [
         },
       },
       { label: 'Remove user from localStorage', run: () => localStorage.removeItem('user') },
+      { label: 'Write to IndexedDB', run: writeIndexedDb },
+      {
+        label: 'Cache a response',
+        run: async () => {
+          await (await caches.open('example-v1')).add('/api/users');
+          return 'cached /api/users in example-v1';
+        },
+      },
+      {
+        label: 'Register a service worker',
+        run: async () => `registered for ${(await navigator.serviceWorker.register('/sw.js')).scope}`,
+      },
     ],
   },
   {
@@ -341,6 +353,33 @@ const groups: Group[] = [
     ],
   },
 ];
+
+/** A shop's database as apps keep one: products keyed by their own id, orders by day and number, a file by its name. */
+function writeIndexedDb(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('example-shop', 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      db.createObjectStore('products', { keyPath: 'id' }).createIndex('byName', 'name');
+      db.createObjectStore('orders', { keyPath: ['day', 'number'] });
+      db.createObjectStore('files');
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction(['products', 'orders', 'files'], 'readwrite');
+      tx.objectStore('products').put({ id: 1, name: 'Yuzu tea', price: 12.5, tags: ['citrus'] });
+      tx.objectStore('products').put({ id: 2, name: 'Hojicha', price: 9, updatedAt: new Date() });
+      tx.objectStore('orders').put({ day: '2026-12-10', number: 7, items: [1, 2], total: 21.5 });
+      tx.objectStore('files').put(new Blob(['Yuzu tea x1, Hojicha x1'], { type: 'text/plain' }), 'receipt.txt');
+      tx.oncomplete = () => {
+        db.close();
+        resolve('wrote 4 records to example-shop');
+      };
+      tx.onerror = () => reject(tx.error);
+    };
+    request.onerror = () => reject(request.error);
+  });
+}
 
 export function App() {
   const [status, setStatus] = useState('Click a button and watch it show up in Capybara.');

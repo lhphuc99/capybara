@@ -2,16 +2,16 @@ import {
   FLUTTER_VM_SDK,
   isPubPackage,
   METRO_SDK,
+  preview,
   type StorageAdapterInfo,
   type StorageEntries,
   type StorageEntry,
 } from '@capybara-devtools/protocol';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { CopyButton } from '../components/CopyButton';
 import { EmptyPanel } from '../components/EmptyMessage';
-import { JsonTree } from '../components/JsonTree';
 import { ColumnHandle, ResizeHandle, useColumnWidth, usePaneWidth } from '../components/ResizeHandle';
 import { SearchInput } from '../components/SearchInput';
+import { ValueEditor } from '../components/ValueEditor';
 import { storageCommand } from '../connection';
 import { formatBytes, makeMatcher, parseJson } from '../format';
 import { focusOnMount, useListKeys } from '../listKeys';
@@ -35,6 +35,7 @@ function StorageBrowser({ session }: { session: SessionState }) {
   const [adding, setAdding] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
   const [scanToken, setScanToken] = useState(0);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const layoutRef = useRef<HTMLDivElement>(null);
   const pane = usePaneWidth('capybara:pane:storage', 40);
   const nav = useColumnWidth('capybara:column:storage-stores');
@@ -47,6 +48,7 @@ function StorageBrowser({ session }: { session: SessionState }) {
   const timerRef = useRef<number | undefined>(undefined);
   const seenRef = useRef<{ adapterId: string | null; reloadToken: number }>({ adapterId: null, reloadToken: 0 });
   const adapter = adapters?.find((a) => a.id === adapterId);
+  const columns = adapter?.columns?.length ? adapter.columns : undefined;
   const version = adapterId ? (session.storageVersions[adapterId] ?? 0) : 0;
 
   useEffect(() => {
@@ -126,9 +128,10 @@ function StorageBrowser({ session }: { session: SessionState }) {
 
   const matcher = useMemo(() => makeMatcher(query), [query]);
   const visible = useMemo(
-    () => (listing?.entries ?? []).filter((entry) => !matcher || matcher.test(`${entry.key}\n${entry.value ?? ''}`)),
+    () => (listing?.entries ?? []).filter((entry) => !matcher || matcher.test(`${entry.keyLabel ?? entry.key}\n${shownValue(entry)}`)),
     [listing, matcher],
   );
+  const sections = useMemo(() => groupAdapters(adapters ?? []), [adapters]);
   const selectedEntry = listing?.entries.find((entry) => entry.key === selectedKey);
   const entryBodyRef = useRef<HTMLDivElement>(null);
   const entryKeys = useMemo(() => visible.map((entry) => entry.key), [visible]);
@@ -144,6 +147,15 @@ function StorageBrowser({ session }: { session: SessionState }) {
   const tabbableKey = selectedKey !== null && entryKeys.includes(selectedKey) ? selectedKey : entryKeys[0];
 
   const reload = () => setReloadToken((n) => n + 1);
+  const loadMore = () => {
+    if (!adapterId || !listing?.next) return;
+    const shown = listing;
+    storageCommand(sessionId, 'entries', { adapter: adapterId, after: listing.next }).then(
+      // Only onto the page it follows: a refresh may have come back since.
+      (page) => setListing((current) => (current === shown ? { ...page, entries: [...shown.entries, ...page.entries] } : current)),
+      (reason: Error) => setError(reason.message),
+    );
+  };
   const run = async (action: () => Promise<unknown>): Promise<boolean> => {
     try {
       await action();
@@ -235,7 +247,7 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
         <button type="button" className="btn" onClick={reload} disabled={!adapterId}>
           {loading ? 'Loading…' : 'Refresh'}
         </button>
-        {adapter && !adapter.readOnly && (
+        {adapter && !adapter.readOnly && adapter.canAdd !== false && (
           <button
             type="button"
             className="btn"
@@ -261,6 +273,21 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
             Clear all
           </button>
         )}
+        {adapter?.drop && (
+          <button
+            type="button"
+            className="btn danger"
+            onClick={() => {
+              if (window.confirm(adapter.drop!.warning)) {
+                void run(() => storageCommand(sessionId, 'drop', { adapter: adapter.id })).then((done) => {
+                  if (done) setScanToken((n) => n + 1);
+                });
+              }
+            }}
+          >
+            {adapter.drop.label}
+          </button>
+        )}
       </div>
       {error && <div className="callout error inline">{error}</div>}
 
@@ -271,27 +298,53 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
       >
         <div ref={navRef} className="nav-column">
           <nav className="adapters">
-            {adapters?.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                className="adapter"
-                aria-current={a.id === adapterId ? 'true' : undefined}
-                onClick={() => {
-                  setAdapterId(a.id);
-                  setSelectedKey(null);
-                  setAdding(false);
-                }}
-              >
-                <span>{a.label}</span>
-                {a.readOnly && <span className="tag">read-only</span>}
-                {a.secret && (
-                  <span className="tag" title="Every value is a secret: capybara mcp hides them">
-                    secret
-                  </span>
-                )}
-              </button>
-            ))}
+            {sections.map((section) => {
+              const item = (a: StorageAdapterInfo) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={section.group === undefined ? 'adapter' : 'adapter grouped'}
+                  aria-current={a.id === adapterId ? 'true' : undefined}
+                  onClick={() => {
+                    setAdapterId(a.id);
+                    setSelectedKey(null);
+                    setAdding(false);
+                  }}
+                >
+                  <span>{a.label}</span>
+                  {a.readOnly && !a.removable && <span className="tag">read-only</span>}
+                  {a.secret && (
+                    <span className="tag" title="Every value is a secret: capybara mcp hides them">
+                      secret
+                    </span>
+                  )}
+                </button>
+              );
+              if (section.group === undefined) return section.adapters.map(item);
+              const group = section.group;
+              const open = !collapsed.has(group);
+              return (
+                <div key={`group:${group}`} className="adapter-group">
+                  <button
+                    type="button"
+                    className="adapter-group-head"
+                    aria-expanded={open}
+                    onClick={() =>
+                      setCollapsed((current) => {
+                        const next = new Set(current);
+                        if (open) next.add(group);
+                        else next.delete(group);
+                        return next;
+                      })
+                    }
+                  >
+                    <span className={`caret${open ? ' open' : ''}`} />
+                    <span title={group}>{group}</span>
+                  </button>
+                  {open && section.adapters.map(item)}
+                </div>
+              );
+            })}
             {adapter?.note && <p className="adapter-note">{adapter.note}</p>}
           </nav>
           <ColumnHandle
@@ -311,7 +364,15 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
         <div
           ref={entriesRef}
           className="entries"
-          style={keyColumn.width ? ({ '--key-width': `${keyColumn.width}px` } as CSSProperties) : undefined}
+          style={
+            keyColumn.width || columns
+              ? ({
+                  ...(keyColumn.width && { '--key-width': `${keyColumn.width}px` }),
+                  // A store's own columns take the place of the value's preview.
+                  ...(columns && { '--entry-columns': `var(--key-width, minmax(140px, 1.6fr)) repeat(${columns.length}, minmax(0, 0.6fr)) 64px` }),
+                } as CSSProperties)
+              : undefined
+          }
         >
           <div className="entry-head">
             <span ref={keyRef} className="resizable-column">
@@ -330,7 +391,7 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
                 label="Resize the key and value columns"
               />
             </span>
-            <span>Value</span>
+            {columns ? columns.map((column) => <span key={column.id}>{column.label}</span>) : <span>Value</span>}
             <span className="num">Size</span>
           </div>
           <div className="entry-body" ref={entryBodyRef} role="listbox" aria-label="Keys">
@@ -348,13 +409,26 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
                 }}
                 onKeyDown={(event) => onEntryKey(event, index)}
               >
-                <span className="entry-key" title={entry.key}>
-                  {entry.key}
+                <span className="entry-key" title={entry.keyLabel ?? entry.key}>
+                  {entry.keyLabel ?? entry.key}
                 </span>
-                <span className="entry-value">{entry.value ?? 'null'}</span>
+                {columns ? (
+                  columns.map((column) => (
+                    <span key={column.id} className="entry-value">
+                      {String(entry.meta?.[column.id] ?? '')}
+                    </span>
+                  ))
+                ) : (
+                  <span className="entry-value">{shownValue(entry)}</span>
+                )}
                 <span className="num muted">{formatBytes(entry.size)}</span>
               </div>
             ))}
+            {listing?.next && (
+              <button type="button" className="btn load-more" onClick={loadMore}>
+                Load more
+              </button>
+            )}
             {listing && visible.length === 0 && (
               <div className="empty small">{listing.total === 0 ? 'This storage is empty.' : 'No keys match the filter.'}</div>
             )}
@@ -383,7 +457,7 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
               }}
             />
           ) : selectedEntry && adapter ? (
-            <ValueEditor
+            <StorageValue
               key={`${adapter.id}:${selectedEntry.key}`}
               sessionId={sessionId}
               adapter={adapter}
@@ -403,7 +477,8 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
   );
 }
 
-function ValueEditor({
+/** A key's value, read in full where the listing has only part of it, and what the store lets the viewer do with it. */
+function StorageValue({
   sessionId,
   adapter,
   entry,
@@ -417,16 +492,11 @@ function ValueEditor({
   onRemoved: () => void;
 }) {
   const [full, setFull] = useState<StorageEntry>(entry);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [raw, setRaw] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  // The listing only carries a preview of long values.
+  // The listing carries a preview of long values, and a paged store less than all of each.
   useEffect(() => {
     setFull(entry);
-    if (!entry.truncated) return;
+    if (!entry.truncated && !adapter.paged) return;
     let cancelled = false;
     storageCommand(sessionId, 'get', { adapter: adapter.id, key: entry.key }).then(
       (value) => {
@@ -437,117 +507,38 @@ function ValueEditor({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, adapter.id, entry]);
+  }, [sessionId, adapter.id, adapter.paged, entry]);
 
-  const value = full.value ?? '';
-  const parsed = useMemo(() => parseJson(value), [value]);
-
-  const save = async () => {
-    let next = draft;
-    // Keep minified JSON minified; the editor pretty-prints it for reading only.
-    if (parsed.ok && !value.includes('\n')) {
-      const edited = parseJson(draft);
-      if (edited.ok) next = JSON.stringify(edited.value);
-    }
-    setBusy(true);
-    try {
-      await storageCommand(sessionId, 'set', { adapter: adapter.id, key: entry.key, value: next });
-      setEditing(false);
-      setError(null);
-      onChanged();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    if (!window.confirm(`Remove "${entry.key}" from ${adapter.label}?`)) return;
-    setBusy(true);
-    try {
-      await storageCommand(sessionId, 'remove', { adapter: adapter.id, key: entry.key });
-      onRemoved();
-    } catch (reason) {
-      setError((reason as Error).message);
-      setBusy(false);
-    }
-  };
-
+  const label = entry.keyLabel ?? entry.key;
+  const editable = !adapter.readOnly && !full.readOnly;
+  const removable = !adapter.readOnly || adapter.removable === true;
   return (
-    <div className="editor">
-      <div className="editor-head">
-        <strong className="editor-key" title={entry.key}>
-          {entry.key}
-        </strong>
-        <span className="note">{formatBytes(full.size)}</span>
-        <div className="pane-actions">
-          {!editing && full.value !== null && (
-            <CopyButton
-              className="btn small"
-              label={`Copy the value of ${entry.key}`}
-              // The tree view copies indented JSON; Raw copies the value exactly as stored.
-              text={() => (parsed.ok && !raw ? JSON.stringify(parsed.value, null, 2) : value)}
-            >
-              Copy
-            </CopyButton>
-          )}
-          {!editing && parsed.ok && (
-            <button type="button" className="btn small" onClick={() => setRaw(!raw)}>
-              {raw ? 'Tree' : 'Raw'}
-            </button>
-          )}
-          {!adapter.readOnly && !editing && (
-            <button
-              type="button"
-              className="btn small"
-              onClick={() => {
-                setDraft(parsed.ok ? JSON.stringify(parsed.value, null, 2) : value);
-                setEditing(true);
-              }}
-            >
-              Edit
-            </button>
-          )}
-          {!adapter.readOnly && (
-            <button type="button" className="btn small danger" onClick={remove} disabled={busy}>
-              Delete
-            </button>
-          )}
-        </div>
-      </div>
-      {error && <p className="callout error">{error}</p>}
-      {editing ? (
-        <>
-          <textarea
-            className="editor-text"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            spellCheck={false}
-            ref={focusOnMount}
-          />
-          <div className="editor-actions">
-            <button type="button" className="btn" onClick={() => setEditing(false)}>
-              Cancel
-            </button>
-            <button type="button" className="btn primary" onClick={save} disabled={busy}>
-              Save
-            </button>
-          </div>
-        </>
-      ) : (
-        <div className="editor-view">
-          {full.value === null ? (
-            <p className="note">null</p>
-          ) : parsed.ok && !raw ? (
-            <JsonTree value={parsed.value} raw expandDepth={2} />
-          ) : (
-            <pre className="code">{value}</pre>
-          )}
-        </div>
-      )}
-      {full.truncated && <p className="callout">This value is over 1 MB; only the beginning is shown.</p>}
-    </div>
+    <ValueEditor
+      title={label}
+      size={full.size}
+      value={full.value}
+      serialized={full.serialized}
+      truncated={full.truncated}
+      note={!adapter.readOnly && !editable ? 'It holds what JSON would change, as a Date, a Map or binary data: shown, not edited.' : undefined}
+      onSave={
+        editable
+          ? async (value) => {
+              await storageCommand(sessionId, 'set', { adapter: adapter.id, key: entry.key, value });
+              onChanged();
+            }
+          : undefined
+      }
+      onRemove={
+        removable
+          ? async () => {
+              await storageCommand(sessionId, 'remove', { adapter: adapter.id, key: entry.key });
+              onRemoved();
+            }
+          : undefined
+      }
+      removeLabel={adapter.removeAction?.label}
+      removeConfirm={adapter.removeAction ? `${adapter.removeAction.label} ${label}? ${adapter.removeAction.warning}` : `Remove "${label}" from ${adapter.label}?`}
+    />
   );
 }
 
@@ -584,4 +575,34 @@ function NewEntry({ onSave, onCancel }: { onSave: (key: string, value: string) =
       </div>
     </div>
   );
+}
+
+/** A value as a listing shows it: a serialized one by what it holds, as a logged value is. */
+function shownValue(entry: StorageEntry): string {
+  if (entry.value === null) return 'null';
+  if (!entry.serialized) return entry.value;
+  const parsed = parseJson(entry.value);
+  return parsed.ok ? preview(parsed.value) : entry.value;
+}
+
+/** The stores in their order, those of one group together under its heading where the first of them comes. */
+function groupAdapters(adapters: readonly StorageAdapterInfo[]): Array<{ group?: string; adapters: StorageAdapterInfo[] }> {
+  const sections: Array<{ group?: string; adapters: StorageAdapterInfo[] }> = [];
+  const byGroup = new Map<string, StorageAdapterInfo[]>();
+  for (const adapter of adapters) {
+    if (adapter.group === undefined) {
+      const last = sections[sections.length - 1];
+      if (last && last.group === undefined) last.adapters.push(adapter);
+      else sections.push({ adapters: [adapter] });
+      continue;
+    }
+    const members = byGroup.get(adapter.group);
+    if (members) members.push(adapter);
+    else {
+      const list = [adapter];
+      byGroup.set(adapter.group, list);
+      sections.push({ group: adapter.group, adapters: list });
+    }
+  }
+  return sections;
 }

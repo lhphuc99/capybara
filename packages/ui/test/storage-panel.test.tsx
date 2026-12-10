@@ -164,3 +164,148 @@ describe('StoragePanel', () => {
     expect(rows().map((row) => row.tabIndex)).toEqual([-1, -1, 0]);
   });
 });
+
+describe('StoragePanel with the page’s databases, caches and service workers', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const IDB = { readOnly: false, canClear: true, paged: true as const, canAdd: false, group: 'IndexedDB · shop' };
+  const STORES: StorageAdapterInfo[] = [
+    { id: 'local', label: 'Local Storage', readOnly: false, canClear: true },
+    { id: 'idb:products', label: 'products', ...IDB, drop: { label: 'Delete database', warning: 'Delete the database shop?' } },
+    { id: 'idb:events', label: 'events', ...IDB },
+    {
+      id: 'cache:v1',
+      label: 'app-v1',
+      readOnly: true,
+      canClear: false,
+      paged: true,
+      removable: true,
+      group: 'Cache Storage',
+      columns: [
+        { id: 'status', label: 'Status' },
+        { id: 'type', label: 'Type' },
+      ],
+    },
+    {
+      id: 'serviceWorkers',
+      label: 'Service workers',
+      readOnly: true,
+      canClear: false,
+      paged: true,
+      removable: true,
+      removeAction: { label: 'Unregister', warning: 'The page keeps its worker until it reloads.' },
+    },
+  ];
+  const SERIALIZED = JSON.stringify({ id: 2, made: { $t: 'date', v: '2026-01-02T00:00:00.000Z' } });
+  const pages: Record<string, StorageEntries> = {
+    'idb:products': {
+      entries: [
+        { key: 'n:1', keyLabel: '1', value: '{"id":1,"name":"Tea"}', size: 21, truncated: false },
+        { key: 'n:2', keyLabel: '2', value: SERIALIZED, size: 30, truncated: false, readOnly: true, serialized: true },
+      ],
+      total: 3,
+      next: 'n:2',
+    },
+    'cache:v1': { entries: [{ key: 'GET https://shop.test/logo.png', value: '{}', size: 1_234, truncated: false, readOnly: true, meta: { status: 200, type: 'image/png' } }], total: 1 },
+    serviceWorkers: { entries: [{ key: 'https://shop.test/', value: '{"scope":"https://shop.test/"}', size: 30, truncated: false, readOnly: true }], total: 1 },
+  };
+  const answer = async (_session: string, method: string, params: any) => {
+    if (method === 'list') return STORES;
+    if (method === 'entries') {
+      if (params.after === 'n:2') return { entries: [{ key: 'n:3', keyLabel: '3', value: '{"id":3}', size: 8, truncated: false }], total: 3 };
+      return pages[params.adapter] ?? { entries: [], total: 0 };
+    }
+    if (method === 'get') return pages[params.adapter]!.entries.find((entry) => entry.key === params.key) ?? null;
+    return null;
+  };
+  const click = (element: Element | null | undefined) => act(async () => (element as HTMLElement).click());
+  const button = (text: string) => [...container.querySelectorAll('button')].find((one) => one.textContent === text);
+  const pick = async (label: string) => {
+    await click([...container.querySelectorAll('.adapter')].find((one) => one.firstElementChild?.textContent === label));
+    await wait(0);
+  };
+
+  it('lists the stores of a group under its heading, which folds them away', async () => {
+    storageCommand.mockImplementation(answer);
+    await render(0);
+    await wait(0);
+    expect([...container.querySelectorAll('.adapter-group-head')].map((head) => head.textContent)).toEqual(['IndexedDB · shop', 'Cache Storage']);
+    expect([...container.querySelectorAll('.adapters > .adapter')].map((one) => one.firstElementChild?.textContent)).toEqual(['Local Storage', 'Service workers']);
+    await click(container.querySelector('.adapter-group-head'));
+    expect(container.querySelector('.adapter-group')?.textContent).toBe('IndexedDB · shop');
+    expect(container.querySelector('.adapter-group-head')?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('reads a store a page at a time, with its total, keys by how they read, and loads the next page', async () => {
+    storageCommand.mockImplementation(answer);
+    await render(0);
+    await wait(0);
+    await pick('products');
+    expect([...container.querySelectorAll('.entry-key')].map((key) => key.textContent)).toEqual(['1', '2']);
+    expect(container.querySelector('.toolbar .note')?.textContent).toBe('2 of 3 keys');
+    // Keys of IndexedDB have types: values can be edited, no key added.
+    expect(button('Add key')).toBeUndefined();
+    await click(button('Load more'));
+    await wait(0);
+    expect(storageCommand).toHaveBeenCalledWith('s1', 'entries', { adapter: 'idb:products', after: 'n:2' });
+    expect([...container.querySelectorAll('.entry-key')].map((key) => key.textContent)).toEqual(['1', '2', '3']);
+    expect(button('Load more')).toBeUndefined();
+  });
+
+  it('shows a value JSON would change by what it holds, and does not offer to edit it', async () => {
+    storageCommand.mockImplementation(answer);
+    await render(0);
+    await wait(0);
+    await pick('products');
+    expect([...container.querySelectorAll('.entry-value')].map((value) => value.textContent)).toEqual(['{"id":1,"name":"Tea"}', '{id: 2, made: 2026-01-02T00:00:00.000Z}']);
+    await click(container.querySelectorAll('.entry-row')[1]);
+    await wait(0);
+    expect(container.querySelector('.editor-note')?.textContent).toContain('shown, not edited');
+    expect(button('Edit')).toBeUndefined();
+    expect(button('Raw')).toBeUndefined();
+    expect(button('Delete')).toBeDefined();
+    await click(container.querySelectorAll('.entry-row')[0]);
+    await wait(0);
+    expect(button('Edit')).toBeDefined();
+  });
+
+  it('shows a store’s own columns in place of the value', async () => {
+    storageCommand.mockImplementation(answer);
+    await render(0);
+    await wait(0);
+    await pick('app-v1');
+    expect([...container.querySelectorAll('.entry-head > span')].map((head) => head.textContent)).toEqual(['Key', 'Status', 'Type', 'Size']);
+    expect([...container.querySelectorAll('.entry-row > span')].map((cell) => cell.textContent)).toEqual(['GET https://shop.test/logo.png', '200', 'image/png', '1.2 KB']);
+  });
+
+  it('deletes a whole database after asking, then lists the stores again', async () => {
+    storageCommand.mockImplementation(answer);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    await render(0);
+    await wait(0);
+    await pick('products');
+    await click(button('Delete database'));
+    await wait(0);
+    expect(confirm).toHaveBeenCalledWith('Delete the database shop?');
+    expect(storageCommand).toHaveBeenCalledWith('s1', 'drop', { adapter: 'idb:products' });
+    expect(storageCommand.mock.calls.filter(([, method]) => method === 'list')).toHaveLength(2);
+    // Only a store that says it can be deleted whole has the button.
+    await pick('events');
+    expect(button('Delete database')).toBeUndefined();
+  });
+
+  it('unregisters a service worker after saying what that does', async () => {
+    storageCommand.mockImplementation(answer);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    await render(0);
+    await wait(0);
+    await pick('Service workers');
+    await click(container.querySelector('.entry-row'));
+    await wait(0);
+    await click(button('Unregister'));
+    await wait(0);
+    expect(confirm).toHaveBeenCalledWith('Unregister https://shop.test/? The page keeps its worker until it reloads.');
+    expect(storageCommand).toHaveBeenCalledWith('s1', 'remove', { adapter: 'serviceWorkers', key: 'https://shop.test/' });
+  });
+});

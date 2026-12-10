@@ -171,6 +171,13 @@ On older versions, call it at the top of a client component rendered from the ro
 - **GraphQL and JSON-RPC**: a request to one such URL says which operation or method it runs, and an answer that holds errors under status 200 shows amber, with the errors above the body.
 - React's "Download the React DevTools" notice, which its development build prints on every page load, is not recorded. It still prints in the browser console.
 - Cookie writes refresh the Storage tab automatically where the Cookie Store API exists (such as Chrome); elsewhere use Refresh.
+- **IndexedDB, Cache Storage and service workers** are in the Storage tab too, in any browser, on a phone or in a WebView.
+  - IndexedDB: each object store is listed under its database, 100 records at a time with the store's total. Keys keep their type (a number, a date, a key of two fields). A value JSON keeps unchanged is edited as JSON; one holding a Date, a Map or a Blob is shown as such and not edited.
+  - Each read or write opens the database and closes it at once, so the app's own upgrades are never held back, and Capybara never creates a database. A database the app is upgrading is given up on after 2 s.
+  - A cache lists its responses by method and URL, with their status, type, headers and body. A response can be removed, a cache or a whole database deleted, and a service worker unregistered, each after asking.
+  - These stores tell nothing of their changes: use **Refresh**. Cache Storage and service workers exist only in a secure context (`https`, `localhost`), so a page opened over `http` from `10.0.2.2` or a LAN address has neither, and the tab says so.
+  - A browser that cannot list its databases (`indexedDB.databases()`) needs their names: `init({ storage: { indexedDB: { names: ['my-db'] } } })`. `storage: { indexedDB: false, cacheStorage: false, serviceWorkers: false }` leaves them out.
+  - The SDK loads its readers the first time the Storage tab lists the stores, so a page loads about 0.6 KB more (brotli) for them.
 - `react-native-mmkv` on the web keeps values as text in localStorage under `<id>\<key>`, so they appear in **Local Storage** with their exact values. Edits made there are read by MMKV, but listeners from `addOnValueChangedListener` (and hooks built on them) are not notified. Instances that fall back to memory because localStorage is blocked are not visible.
 
 #### A page on a phone, or inside an app's WebView
@@ -471,13 +478,13 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `diagnose_request` | Why a request from a web page failed, the same check as **Find out why**; or, given a `url`, what its server answers this computer |
 | `get_websocket` | The messages of one WebSocket, GraphQL subscriptions labelled, and the line that opened it |
 | `get_stream` | The events of a streamed response or an EventSource, by label or text, with the time since the request started, the answer an AI stream carried, and the line that made it |
-| `get_storage` | The app's stores, their keys, or one value |
+| `get_storage` | The app's stores by group (an IndexedDB database, Cache Storage), their keys a page at a time where a store is big, or one value; values of keys that look like secrets are hidden, inside JSON values too |
 | `get_state` | The app's state stores with their ids and latest change, or one store's current state, whole or at a `path` such as `cart.items[0]` |
 | `get_state_actions` | Changes to the stores, newest last: the action and the paths it changed, with skipped and missed changes marked; one change in full by `seq`. Works after the app disconnects |
 | `get_queries` | TanStack Query and SWR entries, filtered by status (`error`, `pending`, `success`, `fetching`, `stale`) or key; one entry's data by `key` |
 | `get_performance` | Why a web page is slow: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, React render times and marks; with a baseline, how each changed since and what is fixed. `section` picks one list and `search` filters it |
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
-| `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on |
+| `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on; remove a cached response or unregister a service worker |
 | `act_on_query` | Refetch, invalidate, reset, cancel or remove a TanStack Query query, or revalidate, clear or reset an SWR key, as the State tab's buttons do |
 | `reload_app` | Reload a web page or a React Native app that runs the SDK, and read the session it comes back as: with a baseline, an assistant can change the code, reload and compare without anyone pressing a key |
 | `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its logs, its requests, its state changes or its performance entries), or remove a disconnected app from the list |

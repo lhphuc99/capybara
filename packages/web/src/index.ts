@@ -1,4 +1,6 @@
-import { initClient, type CapybaraClient, type CommonInitOptions, type StorageAdapter } from '@capybara-devtools/core';
+import { initClient, serialize, type CapybaraClient, type CommonInitOptions, type StorageAdapter, type StorageProvider } from '@capybara-devtools/core';
+import { MAX_BODY_SIZE, STORAGE_PREVIEW_LENGTH, STORAGE_VALUE_LENGTH } from '@capybara-devtools/protocol';
+import type { ReaderTools } from './storage-providers.js';
 import { windowErrorsPlugin } from './errors.js';
 import { webPerformance } from './performance.js';
 import { cookieStorage, webStorage } from './storage.js';
@@ -22,8 +24,22 @@ export interface InitOptions extends CommonInitOptions {
    * a dev check never runs for the app's users.
    */
   allowProduction?: boolean;
-  /** `false` turns storage off; an array adds adapters next to localStorage, sessionStorage and cookies. */
-  storage?: boolean | StorageAdapter[];
+  /**
+   * `false` turns storage off. An array adds adapters next to localStorage, sessionStorage, cookies, IndexedDB, Cache
+   * Storage and service workers; an object can also leave those last three out.
+   */
+  storage?: boolean | StorageAdapter[] | StorageOptions;
+}
+
+export interface StorageOptions {
+  /** Stores of the app's own, next to the page's. */
+  adapters?: StorageAdapter[];
+  /** `false` leaves IndexedDB out; `names` reads these databases where the browser cannot list them. */
+  indexedDB?: boolean | { names: string[] };
+  /** `false` leaves Cache Storage out. */
+  cacheStorage?: boolean;
+  /** `false` leaves the list of service workers out. */
+  serviceWorkers?: boolean;
 }
 
 // Only typed here: the SDK has no Node types, and bundlers replace the expression before it runs.
@@ -54,10 +70,47 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     errors: windowErrorsPlugin(),
     consoleNoise: CONSOLE_NOISE,
     networkNoise: [...DEV_SERVER_NOISE, ...metroSockets()],
-    storage: options.storage === false ? undefined : [...defaultStorages(), ...(Array.isArray(options.storage) ? options.storage : [])],
+    storage: options.storage === false ? undefined : [...defaultStorages(), ...(Array.isArray(options.storage) ? options.storage : (storageOptions(options).adapters ?? []))],
+    storageProviders: options.storage === false ? undefined : defaultProviders(storageOptions(options)),
     performance: webPerformance(production, [...DEV_SERVER_NOISE, ...metroSockets()]),
     reload: () => window.location.reload(),
   }));
+}
+
+function storageOptions(options: InitOptions): StorageOptions {
+  return typeof options.storage === 'object' && !Array.isArray(options.storage) ? options.storage : {};
+}
+
+const readerTools: ReaderTools = {
+  limits: { preview: STORAGE_PREVIEW_LENGTH, value: STORAGE_VALUE_LENGTH, body: MAX_BODY_SIZE },
+  // A listing shows enough of a record to tell it; one read on its own shows all of it, as a logged value does.
+  serialize: (value, size) => serialize(value, size === 'preview' ? { maxDepth: 3, maxKeys: 20, maxItems: 20, maxString: 200, maxNodes: 60 } : undefined),
+};
+
+function defaultProviders(options: StorageOptions): StorageProvider[] {
+  const providers: StorageProvider[] = [];
+  if (options.indexedDB !== false) {
+    const names = typeof options.indexedDB === 'object' ? options.indexedDB : {};
+    providers.push(lazyProvider('IndexedDB', (module) => module.indexedDbProvider(names, readerTools)));
+  }
+  if (options.cacheStorage !== false) providers.push(lazyProvider('Cache Storage', (module) => module.cacheStorageProvider(readerTools)));
+  if (options.serviceWorkers !== false) providers.push(lazyProvider('Service workers', (module) => module.serviceWorkerProvider(readerTools)));
+  return providers;
+}
+
+/**
+ * Loads the readers when the Storage tab first lists the stores: a bundler puts them in a chunk of their own, so the
+ * app's pages do not download them for every visit.
+ */
+function lazyProvider(name: string, make: (module: typeof import('./storage-providers.js')) => StorageProvider): StorageProvider {
+  let provider: Promise<StorageProvider> | undefined;
+  return {
+    name,
+    adapters: async () => {
+      provider ??= import('./storage-providers.js').then(make);
+      return (await provider).adapters();
+    },
+  };
 }
 
 function defaultStorages(): StorageAdapter[] {
