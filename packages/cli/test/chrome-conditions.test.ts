@@ -24,12 +24,15 @@ describe('conditions per target', () => {
     expect(methods('other', slowed)).toEqual([]);
   });
 
-  it('sends DevTools’ numbers for a preset, one rule for every request', () => {
-    const [cpu, rule, state] = conditionCalls('page', { ...FULL_SPEED, cpu: 6, network: 'slow-4g' });
+  it('sends DevTools’ numbers for a preset, one rule for every request after one leaving Capybara alone', () => {
+    const [cpu, rule, state] = conditionCalls('page', { ...FULL_SPEED, cpu: 6, network: 'slow-4g' }, FULL_SPEED, { exempt: '*://*:7357/*' });
     expect(cpu!.params).toEqual({ rate: 6 });
     expect(rule!.params).toEqual({
       emulateOfflineServiceWorker: false,
-      matchedNetworkConditions: [{ urlPattern: '', latency: 562.5, downloadThroughput: 180_000, uploadThroughput: 84_375, connectionType: 'cellular4g' }],
+      matchedNetworkConditions: [
+        { urlPattern: '*://*:7357/*', latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+        { urlPattern: '', latency: 562.5, downloadThroughput: 180_000, uploadThroughput: 84_375, connectionType: 'cellular4g' },
+      ],
     });
     expect(state!.params).toEqual({ offline: false, latency: 562.5, downloadThroughput: 180_000, uploadThroughput: 84_375, connectionType: 'cellular4g' });
     const offline = conditionCalls('page', { ...FULL_SPEED, network: 'offline' });

@@ -61,6 +61,11 @@ const NO_REQUESTS = new Map<string, Request>();
 
 /** A page load is decided once its DOM is in: an SDK starts before that, in the page's first scripts. */
 const DECIDE_AFTER_MS = 5_000;
+/**
+ * A page whose DOM is not in yet, as one slowed down to Slow 4G for long, waits this long at most for its scripts: its
+ * module scripts, the SDK among them, run only just before DOMContentLoaded.
+ */
+const DECIDE_MAX_MS = 60_000;
 
 /**
  * How long the SDK of a page leaves its fetch and XHR requests to the bridge without hearing from it again, and how
@@ -186,6 +191,8 @@ interface Doc {
   controlFor?: string;
   /** Another DevTools client set the tab's network rule first, and viewers were told. */
   foreignRule?: boolean;
+  /** Its DOMContentLoaded came: its first scripts have run. */
+  domReady?: boolean;
 }
 
 interface Child {
@@ -226,6 +233,8 @@ export class PageWatcher {
   private conditionsSince = 0;
   /** Network rules Capybara set in the tab: a request that names one was slowed down by Capybara. */
   private readonly rules = new Set<string>();
+  /** Capybara's rules that leave its own address at full speed. */
+  private readonly exemptRules = new Set<string>();
   /** What the browser has of the controls, found once: one it lacks is left out, with why. */
   private controls: Promise<{ controls: PerfControlName[]; notes: string[] }> | undefined;
   private readonly monitor: ChromeMonitor;
@@ -242,6 +251,11 @@ export class PageWatcher {
       emit: (payload) => this.doc?.emit?.('perf.samples', payload),
     });
     this.ready = this.setUp(url, waiting);
+  }
+
+  /** Requests to Capybara itself, as the SDK's socket, which its network conditions leave alone. */
+  private get exempt(): string {
+    return `*://*:${new URL(this.host.capybaraUrl).port}/*`;
   }
 
   /** Capybara slows the tab down now. */
@@ -341,7 +355,9 @@ export class PageWatcher {
       }
       case 'Page.domContentEventFired':
       case 'Page.loadEventFired':
-        if (fromPage && this.doc?.state === 'deciding') void this.decide(this.doc);
+        if (!fromPage || !this.doc) return;
+        this.doc.domReady = true;
+        if (this.doc.state === 'deciding') void this.decide(this.doc);
         return;
     }
     // A service worker serves every tab of its site: its requests are not this page's.
@@ -391,7 +407,7 @@ export class PageWatcher {
       steps.push(call('Network.enable', { maxPostDataSize: MAX_BODY_SIZE }, on), call('Runtime.enable', {}, on), call('Log.enable', {}, on));
     }
     // Before it runs, so its first requests are slowed down as the page's are.
-    steps.push(...this.sendConditions(sessionId, conditionCalls(targetInfo.type, this.conditions)));
+    steps.push(...this.sendConditions(sessionId, conditionCalls(targetInfo.type, this.conditions, FULL_SPEED, { exempt: this.exempt })));
     // Last in the batch and not awaited: a stopped service worker answers nothing until it runs on (spike 07).
     if (waitingForDebugger) steps.push(call('Runtime.runIfWaitingForDebugger', {}, on));
     for (const step of steps) step.catch((error: unknown) => debug(`Setting up a ${targetInfo.type} of a tab failed`, error));
@@ -428,7 +444,11 @@ export class PageWatcher {
       void this.decide(doc);
       return;
     }
-    doc.timer = setTimeout(() => void this.decide(doc), DECIDE_AFTER_MS);
+    this.decideLater(doc);
+  }
+
+  private decideLater(doc: Doc): void {
+    doc.timer = setTimeout(() => void this.decide(doc, true), DECIDE_AFTER_MS);
     doc.timer.unref?.();
   }
 
@@ -456,7 +476,8 @@ export class PageWatcher {
     this.enqueue(doc, event);
   }
 
-  private async decide(doc: Doc): Promise<void> {
+  /** `waited`: the page was only given time, and its DOM may not be in. */
+  private async decide(doc: Doc, waited = false): Promise<void> {
     if (doc.state !== 'deciding' || doc !== this.doc) return;
     clearTimeout(doc.timer);
     const [probe, found] = await Promise.all([
@@ -470,6 +491,10 @@ export class PageWatcher {
       this.probeControls(),
     ]);
     if (doc.state !== 'deciding' || doc !== this.doc || this.ended) return;
+    if (waited && !probe?.sdk && !doc.domReady && Date.now() - doc.startedAt < DECIDE_MAX_MS) {
+      this.decideLater(doc);
+      return;
+    }
     if (probe?.sdk) {
       await this.joinSdk(doc, probe, probe.sdk);
       return;
@@ -820,7 +845,7 @@ export class PageWatcher {
     this.conditionsSince = Date.now();
     const since = this.conditionsSince;
     const targets = [{ sessionId: this.sessionId, type: 'page' }, ...this.children.values()];
-    const replies = targets.map(({ sessionId, type }) => Promise.all(this.sendConditions(sessionId, conditionCalls(type, next, before))));
+    const replies = targets.map(({ sessionId, type }) => Promise.all(this.sendConditions(sessionId, conditionCalls(type, next, before, { exempt: this.exempt }))));
     const failed = (await Promise.all(replies)).flat().filter((reply): reply is Error => reply instanceof Error);
     if (doc && doc === this.doc) {
       doc.periods = [...doc.periods, publicConditions(next, since)].slice(-MAX_PERIODS);
@@ -841,10 +866,13 @@ export class PageWatcher {
     return calls.map(({ method, params }) =>
       this.host.call<{ ruleIds?: string[] }>(method, params, { sessionId }).then(
         (reply) => {
-          for (const rule of reply?.ruleIds ?? []) {
-            this.rules.add(rule);
-            if (this.rules.size > MAX_RULES) this.rules.delete(this.rules.values().next().value!);
-          }
+          // The rule for every URL slows requests down; the one for Capybara's own address leaves them alone.
+          const entries = (params as { matchedNetworkConditions?: Array<{ urlPattern: string }> }).matchedNetworkConditions ?? [];
+          (reply?.ruleIds ?? []).forEach((rule, index) => {
+            const known = entries[index]?.urlPattern === '' ? this.rules : this.exemptRules;
+            known.add(rule);
+            if (known.size > MAX_RULES) known.delete(known.values().next().value!);
+          });
           return undefined;
         },
         (error: unknown) => {
@@ -858,6 +886,7 @@ export class PageWatcher {
   /** Whether Capybara's rule slowed a request; another client's, set first, keeps Capybara's from applying (spike 07). */
   private throttles(doc: Doc, rule: string): boolean {
     if (this.rules.has(rule)) return true;
+    if (this.exemptRules.has(rule)) return false;
     if (this.conditions.network !== 'off' && !doc.foreignRule) {
       doc.foreignRule = true;
       this.host.hint(

@@ -323,7 +323,7 @@ describe('perf model', () => {
     expect(metricConditions(now, wholePage(now)!.metrics.LCP!)).toBe('CPU 4× · Slow 4G');
     expect(baselineMetric(now, baseline, { id: 'load-2', url: 'http://localhost:5173/' }, 'LCP')).toEqual({
       wait: 'measure it as the baseline was, at full speed (now CPU 4× · Slow 4G)',
-      hint: 'measured under different conditions',
+      hint: 'baseline at full speed',
     });
     expect(interactionUnderOther(now, baseline.interactions[0]!, now.interactions[0]!)).toEqual({ baseline: '', now: 'CPU 4× · Slow 4G' });
     // A baseline taken under them compares with what is measured under them, and only that.
@@ -331,7 +331,7 @@ describe('perf model', () => {
     expect(slow.conditions).toEqual({ LCP: 'CPU 4× · Slow 4G' });
     expect(slow.interactions[0]!.conditions).toBe('CPU 4× · Slow 4G');
     expect(baselineMetric(apply(page(slowed)).perf, slow, { id: 'load-3', url: 'http://localhost:5173/' }, 'LCP')).toEqual({ value: 1_200 });
-    expect(baselineMetric(then, slow, { id: 'load-4', url: 'http://localhost:5173/' }, 'LCP')).toMatchObject({ hint: 'measured under different conditions' });
+    expect(baselineMetric(then, slow, { id: 'load-4', url: 'http://localhost:5173/' }, 'LCP')).toMatchObject({ hint: 'baseline at CPU 4× · Slow 4G' });
     expect(interactionUnderOther(then, slow.interactions[0]!, then.interactions[0]!)).toEqual({ baseline: 'CPU 4× · Slow 4G', now: '' });
   });
 

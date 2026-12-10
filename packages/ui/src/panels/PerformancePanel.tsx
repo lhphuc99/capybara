@@ -2,6 +2,7 @@ import { inNavigation, inpInteraction, perfAppKey, wholePage, type PerfBaseline,
 import { useEffect, useMemo, useState } from 'react';
 import { SearchInput } from '../components/SearchInput';
 import { appCommand, takeBaseline } from '../connection';
+import { ConditionsBar, ConditionsToggle } from './performance/ChromeControls';
 import { formatClock, formatTime, makeMatcher, splitUrl } from '../format';
 import { navigationLabel, navigationsNewestFirst, pathOf, perfAvailability } from '../perf';
 import { readPref, writePref } from '../prefs';
@@ -237,12 +238,14 @@ function PerformanceTab({ session }: { session: SessionState }) {
           <Order value={filters.resourceOrder} onChange={(value) => set('resourceOrder', value)} options={[['time', 'In order'], ['slowest', 'Slowest first']]} />
         )}
         {view === 'overview' && navigation && <span className="note">{navigationNote(navigation, env?.timeOrigin, session, picked ? 0 : slice.navigations.length - 1)}</span>}
+        <ConditionsToggle session={session} />
         <ReloadButton session={session} />
         <BaselineButton sessionId={sessionId} baseline={baseline} />
         <button type="button" className="btn" onClick={() => clearPerformance(sessionId)} disabled={recorded === 0} title="Clear what was recorded, to measure again after a change. Web Vitals stay until the page reloads.">
           Clear
         </button>
       </div>
+      <ConditionsBar session={session} />
       <div className="pf-subbar">
         <div className="subtabs" role="tablist" aria-label="Performance">
           {VIEWS.map(({ id, label }) => (

@@ -89,13 +89,16 @@ export function HighlightButton({ ctx, selector, label = 'Highlight in page' }: 
   );
 }
 
-/** What Capybara slowed the page down with as it measured something (`conditionsLabel`); nothing at full speed. */
-export function ConditionsTag({ label }: { label: string }) {
+/**
+ * What Capybara slowed the page down with as it measured something (`conditionsLabel`); nothing at full speed.
+ * `compact`: the icon alone, for a row with little room.
+ */
+export function ConditionsTag({ label, compact = false }: { label: string; compact?: boolean }) {
   if (!label) return null;
   return (
-    <span className="pf-tag pf-cond" title={`Measured while Capybara slowed the page down: ${label}. It compares only with what was measured the same way.`}>
+    <span className={`pf-tag pf-cond${compact ? ' compact' : ''}`} title={`Measured while Capybara slowed the page down: ${label}. It compares only with what was measured the same way.`}>
       <GaugeIcon />
-      {label}
+      <span className={compact ? 'visually-hidden' : undefined}>{label}</span>
     </span>
   );
 }

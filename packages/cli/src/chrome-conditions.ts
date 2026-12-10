@@ -41,13 +41,17 @@ export const CONTROL_PROBES: Array<{ control: PerfControlName; method: string }>
   { control: 'overlays', method: 'Overlay.setShowFPSCounter' },
 ];
 
-/** The network rule as DevTools sets it: one pattern for every request. */
-function networkRule(network: Conditions['network']): object {
+/**
+ * The network rule as DevTools sets it, one pattern for every request, after one that leaves `exempt` at full speed:
+ * the first rule that matches wins (spike 19), so the SDK's socket to Capybara is neither slowed down nor cut off.
+ */
+function networkRule(network: Conditions['network'], exempt: string | undefined): object {
   if (network === 'off') return { emulateOfflineServiceWorker: false, matchedNetworkConditions: [] };
   const preset = PERF_NETWORK_PRESETS[network];
   return {
     emulateOfflineServiceWorker: preset.offline === true,
     matchedNetworkConditions: [
+      ...(exempt ? [{ urlPattern: exempt, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }] : []),
       {
         urlPattern: '',
         latency: preset.latency,
@@ -70,8 +74,14 @@ function networkState(network: Conditions['network']): object {
 /**
  * The calls that take a target of this type from `before` to `next`, in order; from full speed for one just attached.
  * `networkOn`: the target's Network domain is on already, as Capybara turns it on in every target but service workers.
+ * `exempt`: a URL pattern the network conditions leave out, Capybara's own address.
  */
-export function conditionCalls(type: string, next: Conditions, before: Conditions = FULL_SPEED, networkOn = type !== 'service_worker'): ConditionCall[] {
+export function conditionCalls(
+  type: string,
+  next: Conditions,
+  before: Conditions = FULL_SPEED,
+  { networkOn = type !== 'service_worker', exempt }: { networkOn?: boolean; exempt?: string } = {},
+): ConditionCall[] {
   const calls: ConditionCall[] = [];
   if (CPU.has(type) && next.cpu !== before.cpu) calls.push({ method: 'Emulation.setCPUThrottlingRate', params: { rate: next.cpu }, control: 'cpu' });
   if (NETWORK.has(type)) {
@@ -79,7 +89,7 @@ export function conditionCalls(type: string, next: Conditions, before: Condition
     const needed = (conditions: Conditions) => conditions.network !== 'off' || conditions.cacheDisabled;
     if (!networkOn && needed(next) && !needed(before)) calls.push({ method: 'Network.enable', params: {}, control: 'network' });
     if (next.network !== before.network) {
-      calls.push({ method: 'Network.emulateNetworkConditionsByRule', params: networkRule(next.network), control: 'network' });
+      calls.push({ method: 'Network.emulateNetworkConditionsByRule', params: networkRule(next.network, exempt), control: 'network' });
       if (NAVIGATOR.has(type)) calls.push({ method: 'Network.overrideNetworkState', params: networkState(next.network), control: 'network' });
     }
     if (next.cacheDisabled !== before.cacheDisabled) calls.push({ method: 'Network.setCacheDisabled', params: { cacheDisabled: next.cacheDisabled }, control: 'cache' });

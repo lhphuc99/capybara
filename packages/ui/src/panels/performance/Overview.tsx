@@ -92,7 +92,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
                 <span>{targetLabel(entry.target)}</span>
                 {entry.id === ctx.inpId && <span className="pf-tag accent">INP</span>}
                 <DeltaTag delta={interactionDelta(ctx, entry)} />
-                <ConditionsTag label={measuredUnder(ctx.slice, entry.start)} />
+                <ConditionsTag label={measuredUnder(ctx.slice, entry.start)} compact />
               </span>
               <PhaseBar parts={interactionParts(entry)} max={ixMax} ticks={[200]} />
               <Duration value={entry.duration} rating={rateInteraction(entry.duration)} />

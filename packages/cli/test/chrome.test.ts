@@ -249,6 +249,23 @@ describe('Chrome bridge', () => {
     expect(sessions()).toHaveLength(0);
   });
 
+  it('waits for a page whose DOM is not in after 5 s, as a slowed-down one, before it decides the page has no SDK', { timeout: 15_000 }, async () => {
+    const { fake, joined, sessions } = await setup();
+    const { sessionId } = fake.attachPage('about:blank');
+    await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+    fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+    const probes = () => fake.callsOf('Runtime.evaluate', sessionId).filter((call) => String(call.params.expression).includes('entryTypes')).length;
+    await until(() => probes() > 0, 7_000);
+    await delay(200);
+    expect(sessions()).toHaveLength(0);
+    // Its scripts ran at last, the SDK with them.
+    fake.probes.set('T1', { sdk: 'sdk-late' });
+    fake.domContent(sessionId);
+    await until(() => joined.length > 0);
+    expect(joined[0]!.id).toBe('sdk-late');
+    expect(sessions()).toHaveLength(0);
+  });
+
   describe('a page that runs the SDK', () => {
     const NETWORK = { version: 1, ignoreUrls: ['/skip', { source: 'metrics$', flags: 'i' }], redactHeaders: ['X-Token'], maxBodySize: 5 };
 
@@ -774,6 +791,7 @@ describe('Chrome bridge: slowing a page down', () => {
     const { fake, port, sessions, hints } = await setup();
     let rules = 0;
     fake.handlers['Network.emulateNetworkConditionsByRule'] = (params) => ({ ruleIds: params.matchedNetworkConditions.map(() => `R${++rules}`) });
+    const exempt = () => fake.callsOf('Network.emulateNetworkConditionsByRule').find((call) => call.params.matchedNetworkConditions?.length)?.params.matchedNetworkConditions[0];
     const { sessionId } = await loadedTab(fake, sessions);
     const perf = await perfViewer(port);
     await perf(sessions()[0]!.info.id, { kind: 'conditions', network: 'slow-4g' });
@@ -784,11 +802,15 @@ describe('Chrome bridge: slowing a page down', () => {
       fake.emit('Network.responseReceivedExtraInfo', { requestId, headers: {}, statusCode: 204 }, sessionId);
       fake.emit('Network.loadingFinished', { requestId, timestamp: 3.7, encodedDataLength: 0 }, sessionId);
     };
-    request('mine', 'R1');
+    // R1 leaves Capybara's own port alone; R2 slows the rest.
+    expect(exempt()).toEqual({ urlPattern: `*://*:${port}/*`, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    request('mine', 'R2');
+    request('own', 'R1');
     request('theirs', 'DEVTOOLS-1');
     const extra = (id: string) => sessions()[0]!.events.find((event) => event.kind === 'network.extra' && (event.payload as { id: string }).id === id)?.payload;
-    await until(() => extra('mine') && extra('theirs'), 4_000);
+    await until(() => extra('mine') && extra('own') && extra('theirs'), 4_000);
     expect(extra('mine')).toMatchObject({ throttled: true });
+    expect(extra('own')).not.toHaveProperty('throttled');
     expect(extra('theirs')).not.toHaveProperty('throttled');
     expect(hints.at(-1)).toMatch(/^Another DevTools client slows the network of localhost:5173 in Chrome 158.*Capybara's Slow 4G does not apply/);
   });

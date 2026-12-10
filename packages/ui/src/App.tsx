@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AppearanceMenu } from './components/AppearanceMenu';
 import { AttachFlutterButton } from './components/AttachFlutter';
 import { ChromeButton } from './components/Chrome';
-import { ConditionsChip } from './panels/performance/ChromeControls';
+import { ConditionsChip, setConditionsBar } from './panels/performance/ChromeControls';
 import { EmptyState } from './components/EmptyState';
 import { HintBanner } from './components/HintBanner';
 import { RemoteAccess } from './components/RemoteAccess';
@@ -112,7 +112,15 @@ export function App() {
           </div>
         )}
         <ConnectionBadge status={status} session={session} />
-        {session && <ConditionsChip session={session} onToggle={() => setTab('performance')} />}
+        {session && (
+          <ConditionsChip
+            session={session}
+            onOpen={() => {
+              setTab('performance');
+              setConditionsBar(true);
+            }}
+          />
+        )}
         <ChromeButton />
         <AttachFlutterButton />
         <RemoteAccess />

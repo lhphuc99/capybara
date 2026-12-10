@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RequestDetail } from '../src/panels/network/RequestDetail';
 import { PerformancePanel } from '../src/panels/PerformancePanel';
-import { ChromeControls, ConditionsChip } from '../src/panels/performance/ChromeControls';
+import { ConditionsBar, ConditionsChip, ConditionsToggle, setConditionsBar } from '../src/panels/performance/ChromeControls';
 import { receive, type NetworkEntry, type SessionState } from '../src/store';
 import { event, pageEvents, perfSession } from './perf-fixture';
 
@@ -48,6 +48,7 @@ beforeEach(async () => {
   container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
   await deliver({ t: 'init', server: SERVER, sessions: [] });
+  act(() => setConditionsBar(false));
   for (const mock of [send, perfCommand, perfAction, appCommand]) mock.mockClear();
 });
 
@@ -65,9 +66,10 @@ describe('a page Capybara slows down', () => {
     const cards = all('.pf-vitals .pf-card');
     expect(cards.filter((card) => card.querySelector('.pf-cond')?.textContent === 'CPU 4× · Slow 4G')).toHaveLength(cards.length);
     // The baseline was measured at full speed: no arrow, but why there is none.
-    expect(cards[0]!.querySelector('.pf-delta-wait')?.textContent).toBe('measured under different conditions');
+    expect(cards[0]!.querySelector('.pf-delta-wait')?.textContent).toBe('baseline at full speed');
     expect(cards[0]!.title).toContain('to compare, measure it as the baseline was, at full speed (now CPU 4× · Slow 4G).');
-    expect(all('.pf-p-ix .pf-cond').map((tag) => tag.textContent)).toContain('CPU 4× · Slow 4G');
+    // The overview's row has little room: the icon, its label for screen readers.
+    expect(all('.pf-p-ix .pf-cond.compact').map((tag) => tag.textContent)).toContain('CPU 4× · Slow 4G');
   });
 
   it('leaves what was measured before the slowdown unmarked', async () => {
@@ -100,10 +102,36 @@ describe('a page Capybara slows down', () => {
     expect(all('.pf-mon-tile .pf-mon-head span').map((name) => name.textContent)).toEqual(['CPU', 'JS heap', 'DOM nodes', 'Frame rate']);
   });
 
+  it('keeps the bar out of the way until asked for, and remembers it', async () => {
+    const Controls = ({ session }: { session: SessionState }) => (
+      <>
+        <ConditionsToggle session={session} />
+        <ConditionsBar session={session} />
+      </>
+    );
+    await act(async () => root.render(<Controls session={chromePage([chromeEnv()])} />));
+    expect(container.querySelector('.pf-cbar')).toBeNull();
+    const toggle = container.querySelector<HTMLButtonElement>('.pf-ctoggle')!;
+    expect(toggle.textContent).toBe('Slow down');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    await click(toggle);
+    expect(container.querySelector('.pf-cbar')).not.toBeNull();
+    expect(localStorage.getItem('capybara:perf:conditions')).toBe('shown');
+    await click(button('✕'));
+    expect(container.querySelector('.pf-cbar')).toBeNull();
+    expect(localStorage.getItem('capybara:perf:conditions')).toBeNull();
+    // Hidden, the toolbar still says what slows the page down.
+    await act(async () => root.render(<Controls session={chromePage([chromeEnv(SLOWED)])} />));
+    expect(container.querySelector('.pf-ctoggle.on')?.textContent).toBe('CPU 4× · Slow 4G');
+    // Nothing for a page Capybara cannot slow down.
+    await act(async () => root.render(<Controls session={perfSession(pageEvents())} />));
+    expect(container.querySelector('.pf-ctoggle')).toBeNull();
+  });
+
   it('slows the page down from this computer, one change at a time', async () => {
-    await act(async () => root.render(<ChromeControls session={chromePage([chromeEnv()])} />));
-    expect(container.textContent).toContain('At full speed.');
-    expect(button('Reset all')).toBeUndefined();
+    act(() => setConditionsBar(true));
+    await act(async () => root.render(<ConditionsBar session={chromePage([chromeEnv()])} />));
+    expect(button('Reset')).toBeUndefined();
     await click(button('4×'));
     expect(perfAction).toHaveBeenLastCalledWith('web1', { kind: 'conditions', cpu: 4 });
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="Network"]')!;
@@ -113,38 +141,43 @@ describe('a page Capybara slows down', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(perfAction).toHaveBeenLastCalledWith('web1', { kind: 'conditions', network: 'slow-4g' });
-    const checkbox = (label: string) => all('label.pf-check').find((element) => element.textContent?.includes(label))!.querySelector('input')!;
-    await click(checkbox('Disable cache'));
+    await click(all('label.pf-check').find((element) => element.textContent?.includes('Disable cache'))!.querySelector('input'));
     expect(perfAction).toHaveBeenLastCalledWith('web1', { kind: 'conditions', cacheDisabled: true });
-    await click(checkbox('FPS meter'));
+    await click(button('FPS'));
     expect(perfAction).toHaveBeenLastCalledWith('web1', { kind: 'conditions', overlays: ['fps'] });
 
-    await act(async () => root.render(<ChromeControls session={chromePage([chromeEnv({ ...SLOWED, cacheDisabled: true, overlays: ['paint'] })])} />));
+    await act(async () => root.render(<ConditionsBar session={chromePage([chromeEnv({ ...SLOWED, cacheDisabled: true, overlays: ['paint'] })])} />));
     expect(button('4×')!.getAttribute('aria-pressed')).toBe('true');
+    expect(button('Paint')!.getAttribute('aria-pressed')).toBe('true');
     expect(select.value).toBe('slow-4g');
     expect(container.textContent).toContain('With the cache disabled, each request to another origin sends its CORS preflight again every time.');
-    expect(container.textContent).toMatch(/Set by Capybara at [\d:]+( [AP]M)?; Chrome keeps it through reloads until it is turned off\./);
-    await click(button('Reset all'));
+    expect(container.querySelector('.pf-cond-note')?.textContent).toMatch(/^since [\d:]+( [AP]M)?$/);
+    await click(button('Paint'));
+    expect(perfAction).toHaveBeenLastCalledWith('web1', { kind: 'conditions', overlays: [] });
+    await click(button('Reset'));
     expect(perfAction).toHaveBeenLastCalledWith('web1', { kind: 'reset' });
-    await click(button('Reload page'));
-    expect(appCommand).toHaveBeenCalledWith('web1', 'reload', undefined);
   });
 
   it('leaves out what the browser lacks and says why, and lets other devices only look', async () => {
+    act(() => setConditionsBar(true));
     const note = 'WebView 158 cannot slow its CPU down through the DevTools protocol, so Capybara cannot either.';
-    await act(async () => root.render(<ChromeControls session={chromePage([chromeEnv(undefined, { controls: ['network', 'cache', 'monitor'], notes: [note] })])} />));
+    await act(async () => root.render(<ConditionsBar session={chromePage([chromeEnv(undefined, { controls: ['network', 'cache', 'monitor'], notes: [note] })])} />));
     expect(button('4×')).toBeUndefined();
+    expect(button('FPS')).toBeUndefined();
     expect(all('label.pf-check').map((label) => label.textContent)).toEqual(['Disable cache']);
     expect(container.textContent).toContain(note);
     await deliver({ t: 'server', server: { ...SERVER, chrome: undefined } });
-    await act(async () => root.render(<ChromeControls session={chromePage([chromeEnv()])} />));
+    await act(async () => root.render(<ConditionsBar session={chromePage([chromeEnv()])} />));
     expect(container.textContent).toContain('Only the computer Capybara runs on can change these.');
     expect((button('4×') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('shows a chip while the page is slowed down, and none at full speed or once it is gone', async () => {
-    await act(async () => root.render(<ConditionsChip session={chromePage([chromeEnv(SLOWED)])} />));
+    const opened = vi.fn();
+    await act(async () => root.render(<ConditionsChip session={chromePage([chromeEnv(SLOWED)])} onOpen={opened} />));
     expect(container.querySelector('.pf-cchip')?.textContent).toBe('CPU 4× · Slow 4G');
+    await click(container.querySelector('.pf-cchip'));
+    expect(opened).toHaveBeenCalled();
     await act(async () => root.render(<ConditionsChip session={chromePage([chromeEnv({ overlays: ['fps'], since: 1 })])} />));
     expect(container.querySelector('.pf-cchip')).toBeNull();
     await act(async () => root.render(<ConditionsChip session={chromePage([chromeEnv(SLOWED)], false)} />));

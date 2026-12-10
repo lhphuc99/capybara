@@ -697,7 +697,8 @@ function redo(wait: string, wanted: PerfBaselineKey[]): PerfBaselineWait {
 
 /** The baseline and the page were measured under different conditions, so their numbers do not compare. */
 function underOther(then: string, now: string): PerfBaselineWait {
-  return { wait: `measure it as the baseline was, ${then ? `at ${then}` : 'at full speed'} (now ${now || 'full speed'})`, hint: 'measured under different conditions' };
+  const baseline = then ? `at ${then}` : 'at full speed';
+  return { wait: `measure it as the baseline was, ${baseline} (now ${now || 'full speed'})`, hint: `baseline ${baseline}` };
 }
 
 /** Asks for the page to run until a page time, in ms: what shifted it then took that long. */

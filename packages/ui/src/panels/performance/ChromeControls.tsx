@@ -11,18 +11,41 @@ import {
   type PerfNetworkPreset,
   type PerfOverlay,
 } from '@capybara-devtools/protocol';
-import { useState } from 'react';
-import { appCommand, perfAction } from '../../connection';
+import { useState, useSyncExternalStore } from 'react';
+import { perfAction } from '../../connection';
 import { formatClock } from '../../format';
+import { readPref, writePref } from '../../prefs';
 import { useStore, type SessionState } from '../../store';
 import { showToast } from '../../toast';
 import { GaugeIcon } from './shared';
 
 const OVERLAYS: Array<{ id: PerfOverlay; label: string; title: string }> = [
-  { id: 'paint', label: 'Paint flashing', title: 'Chrome flashes the areas it paints again' },
-  { id: 'layout-shifts', label: 'Layout shift regions', title: 'Chrome marks the areas that shifted' },
-  { id: 'fps', label: 'FPS meter', title: 'Chrome shows its frame rate over the page' },
+  { id: 'paint', label: 'Paint', title: 'Paint flashing: Chrome flashes the areas it paints again' },
+  { id: 'layout-shifts', label: 'Layout shifts', title: 'Chrome marks the areas that shifted' },
+  { id: 'fps', label: 'FPS', title: 'Chrome shows its frame rate over the page' },
 ];
+
+// Most people never slow a page down, so the bar stays out of the way until asked for, as they last left it.
+const BAR_KEY = 'capybara:perf:conditions';
+let barShown = readPref(BAR_KEY) === 'shown';
+const barListeners = new Set<() => void>();
+
+export function setConditionsBar(shown: boolean): void {
+  if (barShown === shown) return;
+  barShown = shown;
+  writePref(BAR_KEY, shown ? 'shown' : null);
+  for (const listener of barListeners) listener();
+}
+
+function useConditionsBar(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      barListeners.add(listener);
+      return () => barListeners.delete(listener);
+    },
+    () => barShown,
+  );
+}
 
 /** What Capybara reads of a session's page through Chrome, when it can slow it down. */
 export function chromeEnv(session: SessionState): PerfEnvPayload | undefined {
@@ -35,17 +58,16 @@ export function slowdownOf(session: SessionState): string {
   return session.meta.connected ? conditionsLabel(chromeEnv(session)?.conditions) : '';
 }
 
-/** Shown while Capybara slows the selected page down, so that nobody forgets it is slowed. */
-export function ConditionsChip({ session, open, onToggle }: { session: SessionState; open?: boolean; onToggle?: () => void }) {
+/** Shown in the top bar while Capybara slows the selected page down, so that nobody forgets it is slowed. */
+export function ConditionsChip({ session, onOpen }: { session: SessionState; onOpen?: () => void }) {
   const label = slowdownOf(session);
   if (!label) return null;
   return (
     <button
       type="button"
       className="pf-cchip"
-      aria-expanded={onToggle ? open === true : undefined}
       title={`Capybara slows this page down: ${label}. Chrome keeps it through reloads until it is turned off.`}
-      onClick={onToggle}
+      onClick={onOpen}
     >
       <GaugeIcon size={13} />
       {label}
@@ -53,18 +75,42 @@ export function ConditionsChip({ session, open, onToggle }: { session: SessionSt
   );
 }
 
-/** CPU, network and cache conditions and overlays for a page read through Chrome; only this computer may change them. */
-export function ChromeControls({ session }: { session: SessionState }) {
+/** Shows and hides the conditions bar; says what slows the page down while the bar is hidden. */
+export function ConditionsToggle({ session }: { session: SessionState }) {
+  const shown = useConditionsBar();
+  if (!chromeEnv(session)) return null;
+  const label = slowdownOf(session);
+  return (
+    <button
+      type="button"
+      className={`btn pf-ctoggle${label ? ' on' : ''}`}
+      aria-pressed={shown}
+      title={shown ? 'Hide the CPU, network and cache conditions' : 'Slow the page down as a slower phone or connection would run it'}
+      onClick={() => setConditionsBar(!shown)}
+    >
+      <GaugeIcon size={13} />
+      {label || 'Slow down'}
+    </button>
+  );
+}
+
+/**
+ * CPU, network and cache conditions and Chrome's overlays for a page read through Chrome, in one line under the
+ * toolbar; only this computer may change them.
+ */
+export function ConditionsBar({ session }: { session: SessionState }) {
+  const shown = useConditionsBar();
   const env = chromeEnv(session);
   const local = useStore((state) => state.server?.chrome !== undefined);
   const [busy, setBusy] = useState(false);
-  if (!env) return null;
+  if (!shown || !env) return null;
   const sessionId = session.meta.info.id;
   const controls = new Set<PerfControlName>(env.controls);
   const current: PerfConditions = env.conditions ?? { since: 0 };
   const disabled = busy || !local || !session.meta.connected;
   const network: PerfNetworkPreset | 'off' = isPerfNetworkPreset(current.network) ? current.network : 'off';
   const overlays = current.overlays ?? [];
+  const slowed = conditionsLabel(current) !== '' || overlays.length > 0;
 
   const act = (action: PerfAction) => {
     setBusy(true);
@@ -76,14 +122,17 @@ export function ChromeControls({ session }: { session: SessionState }) {
       },
     );
   };
-  const reload = () => void appCommand(sessionId, 'reload', undefined).catch((reason: unknown) => showToast(reason instanceof Error ? reason.message : String(reason), 'error'));
-  const slowed = conditionsLabel(current) !== '' || overlays.length > 0;
+  const notes = [
+    ...(!local ? ['Only the computer Capybara runs on can change these.'] : []),
+    ...(current.cacheDisabled ? [PERF_CACHE_NOTE] : []),
+    ...(env.notes ?? []),
+  ];
 
   return (
-    <section className="pf-chrome" aria-label="Slow the page down">
-      <div className="pf-ctl">
+    <section className="pf-cbar" aria-label="Slow the page down">
+      <div className="pf-cbar-row">
         {controls.has('cpu') && (
-          <>
+          <span className="pf-cgroup">
             <span className="pf-ctl-label">CPU</span>
             <fieldset className="pf-seg" aria-label="CPU slowdown">
               {PERF_CPU_RATES.map((rate) => (
@@ -99,84 +148,74 @@ export function ChromeControls({ session }: { session: SessionState }) {
                 </button>
               ))}
             </fieldset>
-          </>
+          </span>
         )}
-        {(controls.has('network') || controls.has('cache')) && (
-          <>
+        {controls.has('network') && (
+          <span className="pf-cgroup">
             <span className="pf-ctl-label">Network</span>
-            <span className="pf-ctl-row">
-              {controls.has('network') && (
-                <select
-                  className="pf-select"
-                  aria-label="Network"
-                  value={network}
-                  disabled={disabled}
-                  onChange={(event) => act({ kind: 'conditions', network: event.target.value as PerfNetworkPreset | 'off' })}
-                >
-                  <option value="off">No throttling</option>
-                  {(Object.keys(PERF_NETWORK_PRESETS) as PerfNetworkPreset[]).map((id) => (
-                    <option key={id} value={id}>
-                      {PERF_NETWORK_PRESETS[id].label}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {controls.has('cache') && (
-                <label className="pf-check">
-                  <input type="checkbox" checked={current.cacheDisabled === true} disabled={disabled} onChange={(event) => act({ kind: 'conditions', cacheDisabled: event.target.checked })} />
-                  Disable cache
-                </label>
-              )}
-            </span>
-          </>
+            <select
+              className="pf-select"
+              aria-label="Network"
+              value={network}
+              disabled={disabled}
+              onChange={(event) => act({ kind: 'conditions', network: event.target.value as PerfNetworkPreset | 'off' })}
+            >
+              <option value="off">No throttling</option>
+              {(Object.keys(PERF_NETWORK_PRESETS) as PerfNetworkPreset[]).map((id) => (
+                <option key={id} value={id}>
+                  {PERF_NETWORK_PRESETS[id].label}
+                </option>
+              ))}
+            </select>
+          </span>
+        )}
+        {controls.has('cache') && (
+          <label className="pf-check">
+            <input type="checkbox" checked={current.cacheDisabled === true} disabled={disabled} onChange={(event) => act({ kind: 'conditions', cacheDisabled: event.target.checked })} />
+            Disable cache
+          </label>
         )}
         {controls.has('overlays') && (
-          <>
+          <span className="pf-cgroup">
             <span className="pf-ctl-label">Overlays</span>
-            <span className="pf-checks">
-              {OVERLAYS.map((overlay) => (
-                <label key={overlay.id} className="pf-check" title={overlay.title}>
-                  <input
-                    type="checkbox"
-                    checked={overlays.includes(overlay.id)}
-                    disabled={disabled}
-                    onChange={(event) =>
-                      act({ kind: 'conditions', overlays: event.target.checked ? [...overlays, overlay.id] : overlays.filter((one) => one !== overlay.id) })
-                    }
-                  />
+            {OVERLAYS.map((overlay) => {
+              const on = overlays.includes(overlay.id);
+              return (
+                <button
+                  key={overlay.id}
+                  type="button"
+                  className="chip"
+                  aria-pressed={on}
+                  disabled={disabled}
+                  title={overlay.title}
+                  onClick={() => act({ kind: 'conditions', overlays: on ? overlays.filter((one) => one !== overlay.id) : [...overlays, overlay.id] })}
+                >
                   {overlay.label}
-                </label>
-              ))}
+                </button>
+              );
+            })}
+          </span>
+        )}
+        <span className="spacer" />
+        {slowed && (
+          <>
+            <span className="pf-cond-note" title="Chrome keeps it through reloads until it is turned off">
+              since {formatClock(current.since)}
             </span>
+            <button type="button" className="btn small" disabled={disabled} onClick={() => act({ kind: 'reset' })}>
+              Reset
+            </button>
           </>
         )}
+        <button type="button" className="btn small icon" aria-label="Hide" title="Hide; Slow down in the toolbar shows it again" onClick={() => setConditionsBar(false)}>
+          ✕
+        </button>
       </div>
-      {current.cacheDisabled && <p className="pf-ctl-note">{PERF_CACHE_NOTE}</p>}
-      {env.notes?.map((note) => (
+      {notes.map((note) => (
         <p key={note} className="pf-ctl-note">
           {note}
         </p>
       ))}
-      <div className="pf-ctl-foot">
-        <span className="pf-cond-note">
-          {!local
-            ? 'Only the computer Capybara runs on can change these.'
-            : slowed
-              ? `Set by Capybara at ${formatClock(current.since)}; Chrome keeps it through reloads until it is turned off.`
-              : 'At full speed.'}
-        </span>
-        <span className="spacer" />
-        {session.meta.info.plugins?.includes('app') && (
-          <button type="button" className="btn small" disabled={!session.meta.connected} title="Reload the page, keeping these" onClick={reload}>
-            Reload page
-          </button>
-        )}
-        {slowed && (
-          <button type="button" className="btn small" disabled={disabled} onClick={() => act({ kind: 'reset' })}>
-            Reset all
-          </button>
-        )}
-      </div>
     </section>
   );
 }

@@ -3058,6 +3058,20 @@ body.resizing {
   color: var(--warn);
 }
 
+.pf-tag.pf-cond.compact {
+  padding: 0 3px;
+}
+
+/* Read out, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .pf-card .pf-tag.pf-cond {
   max-width: 100%;
   margin-top: 5px;
@@ -4994,49 +5008,62 @@ button.pf-loc-open:hover {
   white-space: nowrap;
 }
 
-.pf-cchip[aria-expanded='true'] {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 30%, transparent);
+.pf-ctoggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.pf-chrome {
-  display: grid;
-  gap: 10px;
+/* Slowed down: says so in the toolbar even while the bar is hidden. */
+.pf-ctoggle.on {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-weight: 550;
+}
+
+.pf-cbar {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
   font-size: 12px;
 }
 
-.pf-ctl {
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
+.pf-cbar-row {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
+  gap: 6px 16px;
+}
+
+.pf-cbar-row .spacer {
+  flex: 1;
+}
+
+.pf-cgroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .pf-ctl-label {
   color: var(--text-muted);
 }
 
-.pf-ctl-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-}
-
 .pf-seg {
   display: inline-flex;
-  justify-self: start;
   gap: 2px;
   min-width: 0;
   margin: 0;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: 7px;
-  background: var(--bg-subtle);
+  background: var(--bg);
 }
 
 .pf-seg button {
-  height: 22px;
-  padding: 0 9px;
+  height: 20px;
+  padding: 0 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -5046,16 +5073,10 @@ button.pf-loc-open:hover {
 }
 
 .pf-seg button[aria-pressed='true'] {
-  background: var(--bg);
+  background: var(--bg-subtle);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.14);
   color: var(--text);
   font-weight: 600;
-}
-
-.pf-checks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
 }
 
 .pf-check {
@@ -5072,22 +5093,13 @@ button.pf-loc-open:hover {
 }
 
 .pf-ctl-note {
-  margin: 0;
+  margin: 4px 0 0;
   color: var(--text-muted);
   font-size: 11.5px;
-}
-
-.pf-ctl-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pf-ctl-foot .spacer {
-  flex: 1;
 }
 
 .pf-cond-note {
   color: var(--text-muted);
   font-size: 11.5px;
+  white-space: nowrap;
 }
