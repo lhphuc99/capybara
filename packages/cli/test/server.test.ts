@@ -547,6 +547,8 @@ describe('diagnosing failed requests', () => {
       await page.opened;
       page.send({ t: 'hello', protocol: 1, session: { ...session('web-1'), platform: 'web', url: 'http://localhost:6868/home' } });
       await page.next((m) => m.t === 'welcome');
+      // A page served from this computer has a dev server that opens its files; an app on a phone does not.
+      expect(await ui.next((m) => m.t === 'session' && m.session.info.id === 'web-1')).toMatchObject({ session: { editable: true } });
       page.send({ t: 'events', events: failed(1) });
       await ui.next((m) => m.t === 'events' && m.sessionId === 'web-1');
 
@@ -558,6 +560,7 @@ describe('diagnosing failed requests', () => {
       expect(await ui.next((m) => m.id === 'd2')).toMatchObject({ ok: false, error: 'This request is no longer in the session' });
 
       const { app } = await connectApp('rn-1');
+      expect(await ui.next((m) => m.t === 'session' && m.session.info.id === 'rn-1')).toMatchObject({ session: { editable: false } });
       app.send({ t: 'events', events: failed(1) });
       await ui.next((m) => m.t === 'events' && m.sessionId === 'rn-1');
       ui.send({ t: 'diagnose', id: 'd3', sessionId: 'rn-1', requestId: 'r1' });

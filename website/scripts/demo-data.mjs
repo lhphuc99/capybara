@@ -39,14 +39,48 @@ const json = (value) => {
   return { kind: 'text', text, size: Buffer.byteLength(text), contentType: 'application/json' };
 };
 
+/**
+ * Where the web app's logs and requests were made, as the server maps them (`code.site.mapped`). The screenshots add
+ * them through the server itself, as only the server maps: the stacks the app sends name no dev server to map with.
+ */
+export const webSites = [];
+
+/** A frame of a mapped call site; a file under node_modules is a package's. */
+function frame(name, file, line, column, extra = {}) {
+  const pkg = /^node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(file)?.[1];
+  return { ...(name && { name }), file, line, column, app: !pkg, ...(pkg && { package: pkg }), ...extra };
+}
+
+const REACT_CLICK = [
+  frame('executeDispatch', 'node_modules/react-dom/cjs/react-dom-client.development.js', 16368, 9),
+  frame('processDispatchQueue', 'node_modules/react-dom/cjs/react-dom-client.development.js', 16418, 19),
+  frame('dispatchEventForPluginEventSystem', 'node_modules/react-dom/cjs/react-dom-client.development.js', 16573, 7),
+];
+const QUERY_FETCH = [
+  frame('fetchFn', 'node_modules/@tanstack/query-core/build/modern/query.js', 399, 11),
+  frame('run', 'node_modules/@tanstack/query-core/build/modern/retryer.js', 123, 46),
+  frame('start', 'node_modules/@tanstack/query-core/build/modern/retryer.js', 159, 20),
+  frame('fetch', 'node_modules/@tanstack/query-core/build/modern/query.js', 485, 11),
+];
+
 function webEvents() {
   const { events, add } = timeline();
   const site = 'http://localhost:5173';
   const request = (id, method, url, extra = {}) =>
     add(40, 'network.request', { id, initiator: 'fetch', method, url, headers: { accept: 'application/json' }, ...extra });
+  /** Defines a call site, as the SDK does before the first event that names it, and keeps its mapping. */
+  const callSite = (frames, via) => {
+    const id = webSites.length + 1;
+    add(0, 'code.site', { id, stack: frames.map((one) => `    at ${one.name ?? 'anonymous'} (${one.file}:${one.line}:${one.column})`).join('\n') });
+    const at = via ? undefined : frames.find((one) => one.app);
+    webSites.push({ id, ...(at && { at }), ...(via && { via }), frames });
+    return id;
+  };
 
-  add(0, 'log', { level: 'info', source: 'console', args: ['Yuzu Market 2.3.0 · development build'] });
-  request('r1', 'GET', `${site}/api/products?category=tea`);
+  const boot = callSite([frame(undefined, 'src/main.tsx', 12, 9)]);
+  add(0, 'log', { level: 'info', source: 'console', args: ['Yuzu Market 2.3.0 · development build'], site: boot });
+  const products = callSite([frame('fetchProducts', 'src/api/products.ts', 18, 10), frame('queryFn', 'src/hooks/useProducts.ts', 9, 24), ...QUERY_FETCH]);
+  request('r1', 'GET', `${site}/api/products?category=tea`, { site: products });
   add(84, 'network.response', {
     id: 'r1',
     status: 200,
@@ -77,17 +111,18 @@ function webEvents() {
     });
   };
 
-  request('r2', 'GET', `${site}/api/me`);
+  request('r2', 'GET', `${site}/api/me`, { site: callSite([frame('getMe', 'src/api/session.ts', 7, 10), frame('loadSession', 'src/App.tsx', 22, 5)]) });
   ok('r2', 31, { id: 'u_1042', name: 'Ada', plan: 'pro', cart: { items: 2 } });
-  request('r2b', 'GET', `${site}/api/categories`);
+  request('r2b', 'GET', `${site}/api/categories`, { site: callSite([frame('getCategories', 'src/api/catalog.ts', 5, 10), frame('queryFn', 'src/hooks/useCategories.ts', 6, 24), ...QUERY_FETCH]) });
   ok('r2b', 22, [{ id: 'tea', name: 'Tea' }, { id: 'snacks', name: 'Snacks' }, { id: 'bath', name: 'Bath' }]);
   image('r3', 'yuzu-tea.webp', 48213, 122);
   image('r3b', 'hojicha.webp', 39876, 97);
   image('r3c', 'yuzu-mochi.webp', 52110, 131);
-  add(30, 'ws.connect', { id: 'w1', url: 'ws://localhost:5173/api/live' });
+  add(30, 'ws.connect', { id: 'w1', url: 'ws://localhost:5173/api/live', site: callSite([frame('connectLive', 'src/live/prices.ts', 9, 18), frame('PriceTicker', 'src/components/PriceTicker.tsx', 14, 5)]) });
   add(14, 'ws.open', { id: 'w1', duration: 14 });
   add(5, 'ws.message', { id: 'w1', direction: 'sent', data: { kind: 'text', text: '{"type":"subscribe","channel":"prices"}' } });
   add(210, 'ws.message', { id: 'w1', direction: 'received', data: { kind: 'text', text: '{"type":"price","sku":"tea-yuzu-01","price":11.9}' } });
+  const addToCart = [frame('addToCart', 'src/cart/useCart.ts', 31, 12), frame('onClick', 'src/components/ProductCard.tsx', 57, 22), ...REACT_CLICK];
   add(40, 'network.request', {
     id: 'r4',
     initiator: 'fetch',
@@ -95,9 +130,10 @@ function webEvents() {
     url: `${site}/api/cart`,
     headers: { 'content-type': 'application/json' },
     body: json({ sku: 'tea-yuzu-01', qty: 1 }),
+    site: callSite(addToCart),
   });
   ok('r4', 58, { cartId: 'c_88', items: 3 }, 201, 'Created');
-  request('r4b', 'GET', `${site}/api/shipping/rates?country=JP`);
+  request('r4b', 'GET', `${site}/api/shipping/rates?country=JP`, { site: callSite([frame('getRates', 'src/checkout/shipping.ts', 14, 10), frame('ShippingOptions', 'src/checkout/ShippingOptions.tsx', 21, 7)]) });
   ok('r4b', 64, { currency: 'USD', rates: [{ id: 'standard', price: 6 }, { id: 'express', price: 14 }] });
   add(10, 'network.request', {
     id: 'r4c',
@@ -106,19 +142,22 @@ function webEvents() {
     url: `${site}/api/events`,
     headers: { 'content-type': 'application/json' },
     body: json({ name: 'add_to_cart', sku: 'tea-yuzu-01' }),
+    site: callSite([frame('track', 'src/analytics.ts', 22, 5), ...addToCart]),
   });
   add(18, 'network.response', { id: 'r4c', status: 204, statusText: 'No Content', duration: 18, headers: {} });
-  request('r5', 'GET', 'http://localhost:4000/api/rewards?user=u_1042');
+  const rewards = [frame('loadRewards', 'src/api/rewards.ts', 12, 9), frame('RewardsBadge', 'src/components/RewardsBadge.tsx', 8, 5)];
+  request('r5', 'GET', 'http://localhost:4000/api/rewards?user=u_1042', { site: callSite(rewards) });
   add(6, 'network.error', { id: 'r5', message: 'Failed to fetch', duration: 6, cause: 'cross-origin' });
   add(3, 'log', {
     level: 'error',
     source: 'console',
+    site: callSite([frame('RewardsBadge', 'src/components/RewardsBadge.tsx', 15, 13)]),
     args: [
       'Could not load rewards',
       { $t: 'error', name: 'TypeError', message: 'Failed to fetch', stack: 'TypeError: Failed to fetch\n    at loadRewards (src/api/rewards.ts:12:9)\n    at RewardsBadge (src/components/RewardsBadge.tsx:8:5)' },
     ],
   });
-  request('r6', 'GET', `${site}/api/recommendations`);
+  request('r6', 'GET', `${site}/api/recommendations`, { site: callSite([frame('getRecommendations', 'src/api/recommendations.ts', 11, 10), frame('Recommendations', 'src/components/Recommendations.tsx', 19, 9)]) });
   add(1520, 'network.response', {
     id: 'r6',
     status: 500,
@@ -127,7 +166,12 @@ function webEvents() {
     headers: { 'content-type': 'application/json' },
     body: json({ error: 'Upstream timeout' }),
   });
-  add(4, 'log', { level: 'warn', source: 'console', args: ['Recommendations unavailable, showing best sellers'] });
+  add(4, 'log', {
+    level: 'warn',
+    source: 'console',
+    args: ['Recommendations unavailable, showing best sellers'],
+    site: callSite([frame('Recommendations', 'src/components/Recommendations.tsx', 31, 15)]),
+  });
   request('r7', 'GET', `${site}/api/products/tea-yuzu-01/reviews`);
   ok('r7', 47, { rating: 4.8, count: 126 });
   request('r8', 'GET', `${site}/api/search?q=yuzu`);
@@ -140,6 +184,8 @@ function webEvents() {
     url: `${site}/api/cart/items/tea-yuzu-01`,
     headers: { 'content-type': 'application/json' },
     body: json({ qty: 2 }),
+    // Sent by axios after its interceptors ran: no frame of the app's own is left on the stack.
+    site: callSite([frame('dispatchXhrRequest', 'node_modules/axios/lib/adapters/xhr.js', 82, 15), frame('xhr', 'node_modules/axios/lib/adapters/xhr.js', 19, 12)], 'axios'),
   });
   ok('r9', 52, { cartId: 'c_88', items: 4 });
   request('r10', 'GET', `${site}/api/products/snack-mochi-03`);
@@ -152,6 +198,7 @@ function webEvents() {
     initiator: 'fetch',
     method: 'POST',
     url: `${site}/api/assistant`,
+    site: callSite([frame('askAssistant', 'src/assistant/ask.ts', 21, 26), frame('onSubmit', 'src/assistant/AssistantPanel.tsx', 44, 7), ...REACT_CLICK]),
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
     body: json({ question: 'Which tea goes with yuzu mochi?' }),
   });
@@ -574,6 +621,7 @@ export const apps = {
       plugins: ['console', 'errors', 'network', 'websocket', 'storage', 'state', 'performance'],
     },
     events: [...webEvents(), ...stateEvents(), ...perfEvents()].sort((a, b) => a.ts - b.ts).map((event, index) => ({ ...event, seq: index + 1 })),
+    sites: webSites,
     answer: (method, params, plugin) => (plugin === 'state' ? answerState(method, params) : plugin === 'performance' ? answerPerformance(method) : null),
   },
   native: { session: nativeApp, events: nativeEvents() },

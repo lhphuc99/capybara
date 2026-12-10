@@ -15,11 +15,11 @@ import { showToast } from '../../toast';
 import { formatBytes } from '../../format';
 import { frameKey } from './Frames';
 import { interactionKey } from './Interactions';
-import { usePlaces } from './locate';
+import { usePlaces } from '../../source/locate';
 import { resourceKey } from './Resources';
 import { shiftKey } from './Shifts';
 import { HighlightButton, type PerfContext, type View } from './shared';
-import { PlaceLink } from './Source';
+import { PlaceLink } from '../../source/Source';
 
 const VIEW_LABELS: Record<PerfInsightEvidence['view'], string> = {
   interactions: 'Interactions',
@@ -156,7 +156,7 @@ export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
                   </ol>
                   {insight.caveat && <p className="note">{insight.caveat}</p>}
                   <div className="pf-fix-links">
-                    {insight.source && <PlaceLink ctx={ctx} place={insight.source} position={placed(insight.source)} />}
+                    {insight.source && <PlaceLink sessionId={ctx.sessionId} place={insight.source} position={placed(insight.source)} />}
                     {insight.target && <HighlightButton ctx={ctx} selector={insight.target} />}
                     {links.map((link) => (
                       <button key={`${link.view}${link.key ?? ''}`} type="button" className="link-button" onClick={() => ctx.open(link.view, link.key)}>

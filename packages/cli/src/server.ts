@@ -344,6 +344,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
 
   const meta = (s: Session): SessionMeta => ({
     info: s.info,
+    editable: localWebOrigin(s.info) !== undefined,
     connected: s.socket !== null,
     lastSeen: s.lastSeen,
     eventCount:

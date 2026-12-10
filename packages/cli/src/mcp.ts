@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import {
+  callSiteOf,
   DEFAULT_PORT,
   FLUTTER_VM_SDK,
   isFlutterSession,
@@ -7,6 +8,7 @@ import {
   isPubPackage,
   libraryTitle,
   parsePath,
+  type LogEntry,
   type NetworkEntry,
   type SessionMeta,
   type StatePath,
@@ -18,6 +20,7 @@ import { readPort } from './config.js';
 import { ViewerConnection } from './mcp-connection.js';
 import { readEvents, readPerf, readStateEvents, type StateHistory, type StoreEntry } from './mcp-history.js';
 import { filterLogs, logText } from './mcp-logs.js';
+import { calledFromLines } from './mcp-sites.js';
 import {
   assembledAnswer,
   diagnosisText,
@@ -225,7 +228,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     {
       title: 'Read logs',
       description:
-        'Reads console logs, uncaught errors and unhandled promise rejections, newest last. Pass seq to read one entry in full, with its objects and stack.',
+        "Reads console logs, uncaught errors and unhandled promise rejections, newest last. Each line ends with where in the app's code it was logged, as (src/cart/CartPage.tsx:48): the line that called console, taken from the stack at the call. It can be missing, or (via <package>), when the call came from a library's own code, as after a .then or a timer. Pass seq to read one entry in full, with its objects, its stack and the calls that led to it. search matches the message and that file and function too.",
       inputSchema: {
         session,
         level: z.array(z.enum(['error', 'warn', 'info', 'log', 'debug'])).optional().describe('Only these levels.'),
@@ -243,17 +246,18 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     },
     (args) =>
       run(async () => {
-        const { meta, logs } = await open(args.session);
+        const { meta, logs, sites } = await open(args.session);
+        const siteOf = (entry: LogEntry) => callSiteOf({ sites }, entry);
         if (args.seq !== undefined) {
           const entry = logs.find((log) => log.seq === args.seq);
           if (!entry) throw new Error(`There is no log entry #${args.seq} in this session.`);
-          return `${sessionHeader(meta)}\n${logText(entry, redact, true)}`;
+          return `${sessionHeader(meta)}\n${logText(entry, redact, true, siteOf(entry))}`;
         }
-        const matched = filterLogs(logs, args, redact);
+        const matched = filterLogs(logs, args, redact, siteOf);
         const { shown, omitted } = newest(matched, args.limit ?? 50);
         const lines = [`${sessionHeader(meta)}: ${matched.length} of ${logs.length} log entries match.`];
         if (omitted > 0) lines.push(`Showing the newest ${shown.length}; pass before: ${shown[0]!.seq} for older ones.`);
-        lines.push(...shown.map((entry) => logText(entry, redact, false)));
+        lines.push(...shown.map((entry) => logText(entry, redact, false, siteOf(entry))));
         if (shown.length > 0) lines.push(`Pass seq for one entry in full, or after: ${shown.at(-1)!.seq} for newer ones.`);
         return lines.join('\n');
       }),
@@ -318,7 +322,8 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     'get_request',
     {
       title: 'Read a request',
-      description: 'Reads one request in full: URL, status, timing, headers, bodies, and why it failed.',
+      description:
+        "Reads one request in full: URL, status, timing, where in the app's code it was made (the line that called fetch or opened the XHR, and the calls that led there), headers, bodies, and why it failed.",
       inputSchema: {
         session,
         id: z.string().describe('Request id from get_network.'),
@@ -331,8 +336,9 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     },
     (args) =>
       run(async () => {
-        const { meta, requests } = await open(args.session);
-        return `${sessionHeader(meta)}\n${requestDetail(findRequest(requests, args.id), redact, args.body ?? 'preview')}`;
+        const { meta, requests, sites } = await open(args.session);
+        const entry = findRequest(requests, args.id);
+        return `${sessionHeader(meta)}\n${requestDetail(entry, redact, args.body ?? 'preview', callSiteOf({ sites }, entry))}`;
       }),
   );
 
@@ -370,7 +376,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     'get_websocket',
     {
       title: 'Read WebSocket messages',
-      description: 'Reads the messages of one WebSocket connection, sent and received, newest last.',
+      description: "Reads the messages of one WebSocket connection, sent and received, newest last, after where in the app's code it was opened.",
       inputSchema: {
         session,
         id: z.string().describe('WebSocket id from get_network (type websocket).'),
@@ -383,7 +389,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     },
     (args) =>
       run(async () => {
-        const { meta, requests } = await open(args.session);
+        const { meta, requests, sites } = await open(args.session);
         const entry = findRequest(requests, args.id);
         if (!entry.socket) throw new Error(`${args.id} is ${entry.stream ? 'a stream; get_stream reads its events' : 'an HTTP request; get_request reads it'}.`);
         const matched = filterMessages(entry.socket.messages, args, redact);
@@ -391,6 +397,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         const lines = [
           sessionHeader(meta),
           requestLine(entry, redact),
+          ...calledFromLines(callSiteOf({ sites }, entry), redact),
           `${matched.length} of ${entry.socket.messages.length} messages match.${omitted > 0 ? ` Showing the newest ${shown.length}.` : ''}`,
           ...shown.map((message) => messageLine(message, redact, isGraphqlSocket(entry.socket?.protocol))),
         ];
@@ -416,7 +423,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     },
     (args) =>
       run(async () => {
-        const { meta, requests } = await open(args.session);
+        const { meta, requests, sites } = await open(args.session);
         const entry = findRequest(requests, args.id);
         if (entry.socket) throw new Error(`${args.id} is a WebSocket; get_websocket reads its messages.`);
         if (!entry.stream) {
@@ -433,6 +440,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         const lines = [
           sessionHeader(meta),
           requestLine(entry, redact),
+          ...calledFromLines(callSiteOf({ sites }, entry), redact),
           ...streamSummary(entry as typeof entry & { stream: typeof stream }),
           `${matched.length} of ${stream.events.length} events kept match.${shown.length < matched.length ? ` Showing the newest ${shown.length}; pass after to read on from a number.` : ''}`,
           ...shown.map((index) => streamEventLine(stream, index, entry.ts, redact)),

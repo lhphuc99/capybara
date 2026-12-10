@@ -1,4 +1,4 @@
-import { isFlutterSession, operationLabel } from '@capybara-devtools/protocol';
+import { callSiteOf, isFlutterSession, operationLabel, siteSearchText } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { EmptyMessage } from '../components/EmptyMessage';
@@ -59,7 +59,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const tableRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLSpanElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const { network } = session;
+  const { network, sites } = session;
   const sessionId = session.meta.info.id;
   const { info } = session.meta;
   const reactNative = (info.platform === 'ios' || info.platform === 'android') && !isFlutterSession(info);
@@ -77,9 +77,11 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         if (filter === 'failed' && !['error', 'warn'].includes(statusTone(entry))) return false;
         if (!matcher) return true;
         const label = entry.operation ? ` ${operationLabel(entry.operation)}` : '';
-        return matcher.test(`${entry.method} ${entry.url} ${entry.status ?? ''}${label}`) || (inContent && matcher.test(contentText(entry)));
+        if (matcher.test(`${entry.method} ${entry.url} ${entry.status ?? ''}${label}`)) return true;
+        // With headers and bodies, where in the code it was made too: `CartPage.tsx`, `loadCart`.
+        return inContent && (matcher.test(contentText(entry)) || matcher.test(siteSearchText(callSiteOf({ sites }, entry))));
       }),
-    [listed, filter, matcher, inContent],
+    [listed, sites, filter, matcher, inContent],
   );
   const selected = selectedId ? network.find((entry) => entry.id === selectedId) : undefined;
 
@@ -251,7 +253,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           )}
         </div>
         {selected?.socket ? (
-          <SocketDetail entry={selected as SocketEntry} onClose={() => setSelectedId(null)} resize={resize} />
+          <SocketDetail entry={selected as SocketEntry} session={session} onClose={() => setSelectedId(null)} resize={resize} />
         ) : (
           selected && (
             <RequestDetail key={selected.id} entry={selected} session={session} onClose={() => setSelectedId(null)} resize={resize} />

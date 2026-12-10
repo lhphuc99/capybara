@@ -1,6 +1,6 @@
 import { PERF_MAX_LOCATE, type CodePlace, type PerfScript, type ScriptPosition, type SourcePosition } from '@capybara-devtools/protocol';
 import { useEffect, useSyncExternalStore } from 'react';
-import { locate } from '../../connection';
+import { locate } from '../connection';
 
 // Source positions of scripts, asked for when a detail pane shows them and kept for the rest of the visit: the dev
 // server's source maps are read once per script. null means it could not be mapped, which is not asked again; when

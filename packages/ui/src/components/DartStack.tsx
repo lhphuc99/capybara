@@ -110,7 +110,7 @@ function Line({ line, depth, packages, dim = false }: { line: DartStackLine; dep
   }
   const number = /^#\d+/.exec(line.text)?.[0];
   const location = [line.uri, line.line, line.column].filter((part) => part !== undefined).join(':');
-  const kind = line.kind === 'app' ? ' app' : dim ? ' dim' : '';
+  const kind = line.kind === 'app' ? ' own' : dim ? ' dim' : '';
   return (
     <div
       className={`tree-row frame${kind}`}

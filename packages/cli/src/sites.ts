@@ -1,4 +1,4 @@
-import type { CodeSiteMappedPayload, CodeSitePayload, SiteFrame } from '@capybara-devtools/protocol';
+import { packageOf, type CodeSiteMappedPayload, type CodeSitePayload, type SiteFrame } from '@capybara-devtools/protocol';
 import { mapPlaces, reachable, type MappedPlace } from './source-maps.js';
 import { parseFrame, type Frame } from './stack-frames.js';
 import { isBundleUrl, symbolicateFrames, type MetroPlace } from './symbolicate.js';
@@ -173,14 +173,6 @@ export function pickFrame(frames: readonly SiteFrame[]): Pick<CodeSiteMappedPayl
   if (at) return { at };
   const top = frames.find((frame) => frame.package && !frame.package.startsWith('@capybara-devtools/'));
   return top?.package ? { via: top.package } : {};
-}
-
-/** The npm package a file belongs to, from the last `node_modules` in its path. */
-export function packageOf(file: string): string | undefined {
-  const match = /(?:^|[\\/])node_modules[\\/](@[^\\/]+[\\/][^\\/]+|[^\\/@][^\\/]*)/g;
-  let last: string | undefined;
-  for (const found of file.matchAll(match)) last = found[1];
-  return last?.replace('\\', '/');
 }
 
 /** `SessionInfo.siteIgnore` as patterns: `/source/flags` is a regular expression, anything else plain text. */

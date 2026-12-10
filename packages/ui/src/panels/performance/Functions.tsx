@@ -15,9 +15,9 @@ import {
 } from '@capybara-devtools/protocol';
 import { useMemo, useState } from 'react';
 import { formatMs } from '../../perf';
-import { useMapped } from './locate';
+import { useMapped } from '../../source/locate';
 import type { PerfContext } from './shared';
-import { PlaceLink } from './Source';
+import { PlaceLink } from '../../source/Source';
 
 export interface FunctionsPhase {
   label: string;
@@ -70,7 +70,7 @@ export function SlowestFunction({ ctx, from, to }: { ctx: PerfContext; from: num
       {place && position !== null ? (
         <>
           {' · '}
-          <PlaceLink ctx={ctx} place={place} position={position} />
+          <PlaceLink sessionId={ctx.sessionId} place={place} position={position} />
         </>
       ) : null}
     </p>
@@ -135,7 +135,7 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
                     ) : null}
                   </span>
                   <span className="pf-fn-sub">
-                    {place ? <PlaceLink ctx={ctx} place={place} position={options.located(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : 'the browser’s own'}
+                    {place ? <PlaceLink sessionId={ctx.sessionId} place={place} position={options.located(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : 'the browser’s own'}
                   </span>
                 </span>
                 <span className="pf-fn-bar">

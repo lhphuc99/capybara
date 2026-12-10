@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createSiteMapper, mappedSite, packageOf, pickFrame, siteIgnorePatterns, type SiteContext } from '../src/sites.js';
+import { createSiteMapper, mappedSite, pickFrame, siteIgnorePatterns, type SiteContext } from '../src/sites.js';
 import { parseFrame, type Frame } from '../src/stack-frames.js';
 
 /**
@@ -107,15 +107,7 @@ describe('pickFrame', () => {
   });
 });
 
-describe('packageOf and siteIgnorePatterns', () => {
-  it('reads the package of a path, scoped or not, from its last node_modules', () => {
-    expect(packageOf('node_modules/axios/lib/core/Axios.js')).toBe('axios');
-    expect(packageOf('/app/node_modules/@apollo/client/link/http/BaseHttpLink.js')).toBe('@apollo/client');
-    expect(packageOf('node_modules/a/node_modules/b/index.js')).toBe('b');
-    expect(packageOf('C:\\app\\node_modules\\@scope\\pkg\\index.js')).toBe('@scope/pkg');
-    expect(packageOf('src/App.tsx')).toBeUndefined();
-  });
-
+describe('siteIgnorePatterns', () => {
   it('reads text and regular expressions, and leaves out what it cannot', () => {
     const patterns = siteIgnorePatterns(['src/logger.ts', '/log(ger)?\\.ts$/i', '/(/', '', 3, 'x'.repeat(201)]);
     expect(patterns).toEqual(['src/logger.ts', /log(ger)?\.ts$/i]);

@@ -98,7 +98,7 @@ describe('Streams in the Network tab', () => {
     ]);
 
     await click(find('.net-row', '/v1/messages'));
-    expect(tabs()).toEqual(['Events', 'Headers', 'Request', 'Response', 'Timing']);
+    expect(tabs()).toEqual(['Events', 'Headers', 'Request', 'Response', 'Timing', 'Initiator']);
     expect(container.querySelector('.ws-summary')?.textContent).toBe('3 events · 240 B · first after 300 ms · longest wait 2.10 s');
     expect(container.querySelector('.detail .callout')?.textContent).toBe('The app aborted the request after 2.50 s: what came is below.');
     expect(all('.ws-row .ev-label').map((label) => label.textContent)).toEqual(['message_start', 'content_block_delta', 'content_block_delta']);
@@ -117,10 +117,10 @@ describe('Streams in the Network tab', () => {
   it('shows an EventSource and a beacon with the tabs they have, and the Streams chip keeps the streams', async () => {
     await act(async () => root.render(<NetworkPanel session={session(answer())} />));
     await click(find('.net-row', '/updates'));
-    expect(tabs()).toEqual(['Events', 'Headers']);
+    expect(tabs()).toEqual(['Events', 'Headers', 'Initiator']);
     expect(container.querySelector('.ws-summary')?.textContent).toBe('1 event · first after 100 ms · last id 3');
     await click(find('.net-row', '/collect'));
-    expect(tabs()).toEqual(['Headers', 'Request']);
+    expect(tabs()).toEqual(['Headers', 'Request', 'Initiator']);
     await click(find('.detail .tab', 'Headers'));
     expect(find('.kv-row', 'Status')?.textContent).toBe('StatusQueued by the browser; a beacon gets no response');
 

@@ -1107,6 +1107,11 @@ export interface SessionMeta {
   eventCount: number;
   /** Where the app connects from when that is not this computer, such as a phone; any device on the network can connect. */
   address?: string;
+  /**
+   * Its source files open in the editor, for a viewer that may open files (`ServerInfo.edit`): a web page served from
+   * this computer, whose dev server opens them. Missing from older servers.
+   */
+  editable?: boolean;
 }
 
 export interface ServerInfo {
@@ -1226,6 +1231,7 @@ export type ServerToViewer =
   | CommandResult;
 
 export * from './dart-stack.js';
+export * from './js-stack.js';
 export * from './limits.js';
 export * from './operation.js';
 export * from './perf-insights.js';

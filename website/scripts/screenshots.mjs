@@ -1,7 +1,7 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, logs, storage, state, performance,
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, logs, logs-sites, initiator, storage, state, performance,
 //   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -15,7 +15,8 @@ const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const serverModule = path('../../packages/cli/dist/server.js');
 const protocolModule = path('../../packages/protocol/dist/index.js');
 const uiDir = path('../../packages/ui/dist/');
-const outDir = path('../src/assets/screenshots/');
+// SHOTS_DIR: somewhere else, as for captures to look at before they go on the website.
+const outDir = process.env.SHOTS_DIR ? `${process.env.SHOTS_DIR.replace(/\/$/, '')}/` : path('../src/assets/screenshots/');
 
 for (const required of [serverModule, protocolModule, uiDir]) {
   if (!existsSync(required)) {
@@ -98,6 +99,23 @@ const scenes = {
     async show(page) {
       await page.click('.tabs [role=tab]', 'Logs');
       await page.click('.log-line.clickable', 'TypeError');
+    },
+  },
+  'logs-sites': {
+    app: apps.web,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Logs');
+      await page.click('.log-line.clickable', 'Could not load rewards');
+    },
+  },
+  initiator: {
+    app: apps.web,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Network');
+      await page.click('.net-row', '/api/cart');
+      await page.click('.subtabs [role=tab]', 'Initiator');
     },
   },
   storage: {
@@ -213,6 +231,19 @@ async function connectApp(port, { session, events, answer }) {
   return socket;
 }
 
+/**
+ * What the app's call sites map to, added as the server adds it: only the server maps, and the demo's stacks name no
+ * dev server it could map them with. Its own (empty) mapping comes first, so these replace it.
+ */
+async function mapSites(server, { session, sites }) {
+  if (!sites?.length) return;
+  await delay(300);
+  const sink = server.join(session.id);
+  for (const payload of sites) sink.emit('code.site.mapped', payload);
+  sink.close();
+  await delay(100);
+}
+
 function startRewardsApi() {
   const api = http.createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' }).end('{"points":120}');
@@ -238,6 +269,7 @@ try {
         const server = createServer({ port: 0, host: '127.0.0.1', uiDir, version: '0.1.0' });
         const { port } = await server.start();
         const app = await connectApp(port, scene.app);
+        await mapSites(server, scene.app);
         const page = await chrome.newPage();
         const width = scene.width ?? 1280;
         try {
@@ -248,6 +280,8 @@ try {
           await page.emulate({ width, height: scene.height, scale: 2, dark });
           await page.goto(`http://127.0.0.1:${port}/`);
           await page.waitFor('.tabs [role=tab]');
+          // EXTRA_CSS: a style to try out on the captures, never on the website's own.
+          if (process.env.EXTRA_CSS) await page.evaluate(`(document.head.append(Object.assign(document.createElement('style'), { textContent: ${JSON.stringify(process.env.EXTRA_CSS)} })), true)`);
           await scene.show(page);
           await until(() => page.evaluate('!document.querySelector(".empty")'), 'the panel to load');
           const theme = dark ? 'dark' : 'light';

@@ -18,12 +18,12 @@ import {
   type Delta,
 } from '../../perf';
 import { Axis, Duration, Legend, PhaseBar, RatingPill } from './charts';
-import { usePlaces } from './locate';
+import { usePlaces } from '../../source/locate';
 import { PerfList } from './PerfList';
 import { FunctionsSection, SlowestFunction } from './Functions';
 import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
 import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
-import { OpenSourceButton, PlaceLink } from './Source';
+import { OpenSourceButton, PlaceLink } from '../../source/Source';
 
 export type InteractionFilter = 'all' | 'click' | 'key' | 'slow';
 export type InteractionOrder = 'slowest' | 'time';
@@ -221,7 +221,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
         actions={
           target && (
             <>
-              <OpenSourceButton ctx={ctx} position={placed(target.source)} />
+              <OpenSourceButton sessionId={ctx.sessionId} position={placed(target.source)} />
               <HighlightButton ctx={ctx} selector={target.selector} />
             </>
           )
@@ -245,7 +245,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
               ) : (
                 ' at '
               )}
-              <PlaceLink ctx={ctx} place={target.source} position={position} />
+              <PlaceLink sessionId={ctx.sessionId} place={target.source} position={position} />
             </p>
           )}
           <SlowestFunction ctx={ctx} from={entry.start} to={end} />
@@ -282,7 +282,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
               component !== undefined && ['Component', component],
               handler !== undefined && ['Handler', handler],
               // Where the app's code gave it the handler, or renders it when the handler is not the app's.
-              target?.source && [handler === undefined ? 'Rendered at' : 'Source', <PlaceLink key="source" ctx={ctx} place={target.source} position={placed(target.source)} />],
+              target?.source && [handler === undefined ? 'Rendered at' : 'Source', <PlaceLink key="source" sessionId={ctx.sessionId} place={target.source} position={placed(target.source)} />],
               ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
               ['Phases', parts.map((part) => `${part.label.toLowerCase()} ${formatMs(part.value)}`).join(' · ')],
             ]}

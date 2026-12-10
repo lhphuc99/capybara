@@ -12,8 +12,8 @@ import {
 import { useMemo, type ReactNode } from 'react';
 import { axisTicks, fileOf, formatAt, formatMs, isInlineHandler, labelShift, scriptLabel, type ChartColor } from '../../perf';
 import { HBar, fill } from './charts';
-import { useLocations } from './locate';
-import { SourceLink } from './Source';
+import { useLocations } from '../../source/locate';
+import { SourceLink } from '../../source/Source';
 import type { PerfContext } from './shared';
 
 /** Why a component rendered, in a few words beside its name. */
@@ -119,7 +119,7 @@ function ScriptRow({ ctx, info, handler, bundle }: { ctx: PerfContext; info: Scr
   const where: ReactNode = !own ? (
     fileOf(located?.file ?? script.url) || script.invokerType
   ) : located ? (
-    <SourceLink ctx={ctx} position={located} />
+    <SourceLink sessionId={ctx.sessionId} position={located} />
   ) : located === undefined && script.url ? (
     <span className="pf-faint">{fileOf(script.url)} · finding the source…</span>
   ) : (

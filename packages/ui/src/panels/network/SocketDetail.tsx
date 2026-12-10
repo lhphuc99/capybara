@@ -2,22 +2,25 @@ import { graphqlSocketLabel, isGraphqlSocket } from '@capybara-devtools/protocol
 import { useMemo, useState, type ReactNode } from 'react';
 import { SearchInput } from '../../components/SearchInput';
 import { decodeSocketIo, formatBytes, formatDuration, formatTime, makeMatcher } from '../../format';
-import type { NetworkEntry, SocketInfo, SocketMessage } from '../../store';
+import type { NetworkEntry, SessionState, SocketInfo, SocketMessage } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
+import { InitiatorTab } from './InitiatorTab';
 import { MessageList, type MessageRowContent } from './MessageList';
 
 export type SocketEntry = NetworkEntry & { socket: SocketInfo };
 
-export function SocketDetail({ entry, onClose, resize }: { entry: SocketEntry; onClose: () => void; resize: ReactNode }) {
-  const [tab, setTab] = useState<'messages' | 'general'>('messages');
+const SOCKET_TABS = { messages: 'Messages', general: 'General', initiator: 'Initiator' } as const;
+
+export function SocketDetail({ entry, session, onClose, resize }: { entry: SocketEntry; session: SessionState; onClose: () => void; resize: ReactNode }) {
+  const [tab, setTab] = useState<keyof typeof SOCKET_TABS>('messages');
   return (
     <aside className="detail">
       {resize}
       <div className="detail-head">
         <div className="subtabs" role="tablist">
-          {(['messages', 'general'] as const).map((id) => (
+          {(Object.keys(SOCKET_TABS) as Array<keyof typeof SOCKET_TABS>).map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-              {id === 'messages' ? 'Messages' : 'General'}
+              {SOCKET_TABS[id]}
             </button>
           ))}
         </div>
@@ -30,9 +33,7 @@ export function SocketDetail({ entry, onClose, resize }: { entry: SocketEntry; o
       {tab === 'messages' ? (
         <SocketMessages entry={entry} />
       ) : (
-        <div className="detail-body">
-          <SocketGeneral entry={entry} />
-        </div>
+        <div className="detail-body">{tab === 'general' ? <SocketGeneral entry={entry} /> : <InitiatorTab entry={entry} session={session} />}</div>
       )}
     </aside>
   );
