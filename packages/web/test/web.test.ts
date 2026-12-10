@@ -19,6 +19,22 @@ function ignoredAsDevTools(): (url: string) => boolean {
   return (url) => networkNoise.some((pattern) => pattern.test(url));
 }
 
+describe('init storage options', () => {
+  it('reads IndexedDB, Cache Storage and service workers too, but those an options object leaves out', () => {
+    const setupOf = () => vi.mocked(initClient).mock.calls.at(-1)![2]();
+    init({ appName: 'Shop' });
+    expect(setupOf().storageProviders!.map((provider) => provider.name)).toEqual(['IndexedDB', 'Cache Storage', 'Service workers']);
+    const custom = { id: 'custom', label: 'Custom', keys: () => [], get: () => null };
+    init({ storage: { indexedDB: false, serviceWorkers: false, adapters: [custom] } });
+    expect(setupOf().storageProviders!.map((provider) => provider.name)).toEqual(['Cache Storage']);
+    expect(setupOf().storage!.map((adapter) => adapter.id)).toEqual(['localStorage', 'sessionStorage', 'cookies', 'custom']);
+    init({ storage: [custom] });
+    expect(setupOf().storageProviders!).toHaveLength(3);
+    init({ storage: false });
+    expect([setupOf().storage, setupOf().storageProviders]).toEqual([undefined, undefined]);
+  });
+});
+
 describe('webStorage', () => {
   it('reads and writes through to the Storage object', async () => {
     const adapter = webStorage(localStorage, 'localStorage', 'Local Storage');

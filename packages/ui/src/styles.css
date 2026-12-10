@@ -1387,6 +1387,41 @@ button.log-site:focus-visible {
   font-size: 12px;
 }
 
+/* Stores that come together, as the object stores of one IndexedDB database. */
+.adapter-group-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 5px 6px 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 550;
+  text-align: left;
+}
+
+/* A database's name is what tells it: it wraps rather than being cut. */
+.adapter-group-head > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.adapter.grouped {
+  padding-left: 22px;
+}
+
+.load-more {
+  display: block;
+  margin: 10px auto;
+}
+
+.editor-note {
+  margin: 0 0 8px;
+}
+
 .entries {
   display: flex;
   flex-direction: column;
@@ -1397,7 +1432,7 @@ button.log-site:focus-visible {
 .entry-head,
 .entry-row {
   display: grid;
-  grid-template-columns: var(--key-width, minmax(110px, 0.45fr)) minmax(0, 1fr) 64px;
+  grid-template-columns: var(--entry-columns, var(--key-width, minmax(110px, 0.45fr)) minmax(0, 1fr) 64px);
   align-items: center;
   gap: 10px;
   padding: 0 12px;

@@ -977,35 +977,69 @@ export type EventOf<K extends EventKind> = Extract<CapybaraEvent, { kind: K }>;
 export interface StorageAdapterInfo {
   id: string;
   label: string;
+  /** Values cannot be set. */
   readOnly: boolean;
   canClear: boolean;
   note?: string;
   /** Every value is a secret, as in a keychain, so `capybara mcp` hides them all. Missing from the JS SDKs. */
   secret?: boolean;
+  /** The heading it is listed under with the stores of the same group, as `IndexedDB · shop-db` for its object stores. */
+  group?: string;
+  /** Columns for each entry's `meta`, shown after its key. */
+  columns?: Array<{ id: string; label: string }>;
+  /** The whole store can be deleted (`drop`), as a database or a cache: the label of that action and what it does. */
+  drop?: { label: string; warning: string };
+  /** Entries come a page at a time: `entries` takes `after` and `limit`, and says where the next page starts. */
+  paged?: true;
+  /** `false` when no entry can be added from the viewer, though values may be edited (IndexedDB keys have types). */
+  canAdd?: boolean;
+  /** Entries can be removed though values cannot be set, as from a cache. */
+  removable?: true;
+  /** What removing an entry does where it is more than deleting a key, as unregistering a service worker. */
+  removeAction?: { label: string; warning: string };
 }
 
 export interface StorageEntry {
+  /** What commands name the entry by. An IndexedDB key is encoded with its type (`n:42`), and `keyLabel` reads it. */
   key: string;
   value: string | null;
   /** Size of the full value in bytes. */
   size: number;
   truncated: boolean;
+  /** How the key reads, where `key` encodes a typed one. */
+  keyLabel?: string;
+  /** Values for the adapter's `columns`. */
+  meta?: Record<string, string | number | boolean>;
+  /** This value cannot be set, though others of the store can, as one that JSON would change. */
+  readOnly?: true;
+  /** `capybara mcp` hides this value. */
+  secret?: true;
+  /**
+   * `value` is the JSON of a `SerializedValue`: what is stored holds more than JSON can (a Date, a Map, a Blob), so it
+   * is shown, not edited.
+   */
+  serialized?: true;
 }
 
 export interface StorageEntries {
   entries: StorageEntry[];
   /** Total number of keys; `entries` may be capped. */
   total: number;
+  /** Where the next page starts, to pass as `after`; missing on the last page. */
+  next?: string;
 }
 
 /** `plugin: 'storage'` commands, keyed by method. */
 export interface StorageCommands {
   list: { params: undefined; result: StorageAdapterInfo[] };
-  entries: { params: { adapter: string }; result: StorageEntries };
+  /** `after` and `limit` page through a `paged` store; others cap the listing at `MAX_STORAGE_KEYS`. */
+  entries: { params: { adapter: string; after?: string; limit?: number }; result: StorageEntries };
   get: { params: { adapter: string; key: string }; result: StorageEntry | null };
   set: { params: { adapter: string; key: string; value: string }; result: null };
   remove: { params: { adapter: string; key: string }; result: null };
   clear: { params: { adapter: string }; result: null };
+  /** Deletes the whole store, for one that says it can (`drop`). Missing from older SDKs. */
+  drop: { params: { adapter: string }; result: null };
 }
 
 // ---------------------------------------------------------------------------

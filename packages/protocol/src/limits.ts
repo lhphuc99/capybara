@@ -14,6 +14,9 @@ export const MAX_STREAM_EVENTS = 2_000;
 export const MAX_STRING_LENGTH = 10_000;
 /** A storage listing shows this many keys, sorted. */
 export const MAX_STORAGE_KEYS = 1_000;
+/** Entries of one page of a paged store (IndexedDB), and the most a viewer may ask for. */
+export const STORAGE_PAGE_SIZE = 100;
+export const MAX_STORAGE_PAGE = 1_000;
 /** Characters of each value in a storage listing, and of one value read on its own. */
 export const STORAGE_PREVIEW_LENGTH = 2_000;
 export const STORAGE_VALUE_LENGTH = 1_000_000;

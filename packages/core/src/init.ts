@@ -6,7 +6,7 @@ import { consolePlugin } from './plugins/console.js';
 import { networkPlugin, type NetworkPluginOptions } from './plugins/network.js';
 import { performancePlugin, type PerformancePlatform, type PerformancePluginOptions } from './plugins/performance/index.js';
 import { statePlugin, type StatePluginOptions } from './plugins/state/index.js';
-import { storagePlugin, type StorageAdapter } from './plugins/storage.js';
+import { storagePlugin, type StorageAdapter, type StorageProvider } from './plugins/storage.js';
 
 /** The options of `init()` on every platform; each SDK adds its own, and documents the defaults it picks. */
 export interface CommonInitOptions {
@@ -47,8 +47,10 @@ export interface PlatformSetup {
   consoleNoise?: RegExp[];
   /** Traffic of the platform's own dev tools, left out of the Network tab. */
   networkNoise: RegExp[];
-  /** Without adapters, the Storage tab is off. */
+  /** Without adapters or providers, the Storage tab is off. */
   storage?: StorageAdapter[];
+  /** Stores found while the app runs, as the page's databases and caches. */
+  storageProviders?: StorageProvider[];
   /** What the platform measures performance with; without it there is no performance plugin. */
   performance?: PerformancePlatform;
   /** Reloads the page or the app's JavaScript; without it the app cannot be reloaded from Capybara. */
@@ -90,7 +92,7 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
       plugins.push(setup.images(isIgnored, network.images === 'all'));
     }
   }
-  if (setup.storage) plugins.push(storagePlugin(setup.storage));
+  if (setup.storage || setup.storageProviders) plugins.push(storagePlugin(setup.storage ?? [], setup.storageProviders ?? []));
   if (options.state !== false) plugins.push(statePlugin(typeof options.state === 'object' ? options.state : {}));
   if (options.performance !== false && setup.performance) {
     plugins.push(performancePlugin(typeof options.performance === 'object' ? options.performance : {}, setup.performance));
