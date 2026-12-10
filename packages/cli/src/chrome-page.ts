@@ -103,9 +103,11 @@ const JOIN_EVERY_MS = 100;
 
 /** Ids of the call sites the bridge defines in a session of the SDK, far above the SDK's own. */
 const JOINED_SITES = 1_000_000;
-/** The SDK records beacons itself from this version on, and the resource types of its plugins (`SessionInfo.plugins`). */
-const SDK_BEACONS = '0.10.0';
-const SDK_PLUGIN_OF: Record<string, string> = { WebSocket: 'websocket', EventSource: 'eventsource' };
+/**
+ * What the web SDK records itself besides fetch and XHR, from which version on: WebSockets from the first, EventSources
+ * and beacons since 0.10. Its network plugin does all three, so its plugin names do not tell.
+ */
+const SDK_RECORDS_SINCE: Record<string, string> = { WebSocket: '0.1.0', EventSource: '0.10.0', Ping: '0.10.0' };
 
 const OLD_SDK_NOTE =
   "The page's fetch and XHR requests come from its SDK, without what the browser itself saw of them (the headers that went over the wire, cookies, redirects). A newer @capybara-devtools/web leaves them to Capybara's Chrome, which shows all of that.";
@@ -143,10 +145,10 @@ const PROBE = `JSON.stringify({
     var flag = globalThis.${BRIDGE_GLOBAL};
     return !!(flag && flag.network === true && typeof flag.until === 'number' && flag.until > Date.now());
   })(),
-  records: (function () {
+  version: (function () {
     var client = globalThis.${CLIENT_GLOBAL};
-    var session = client && client.session;
-    return session && typeof session === 'object' ? { plugins: Array.isArray(session.plugins) ? session.plugins : [], version: session.sdk && session.sdk.version } : null;
+    var sdk = client && client.session && client.session.sdk;
+    return sdk && typeof sdk.version === 'string' ? sdk.version : null;
   })()
 })`;
 
@@ -161,8 +163,8 @@ interface Probe {
   network?: BridgeNetworkInfo | null;
   /** The bridge's flag was on in the page from its start, so the SDK recorded none of its fetch and XHR requests. */
   flagged?: boolean;
-  /** The SDK's plugins and version, which tell what else it records. */
-  records?: { plugins: string[]; version?: string } | null;
+  /** The SDK's version, which tells what else it records. */
+  version?: string | null;
 }
 
 /** One document of the tab's main frame: a page load. */
@@ -628,11 +630,12 @@ export class PageWatcher {
       }, RENEW_MS);
       doc.renew.unref?.();
     }
-    // An older SDK records less: what it leaves out, as SDK 0.9's EventSources and beacons, the bridge records.
-    const plugins = new Set(probe.records?.plugins ?? []);
-    const version = probe.records?.version;
-    const beacons = yields || (version !== undefined && (compareVersions(version, SDK_BEACONS) ?? -1) >= 0);
-    const sdkRecords = (type: string | undefined) => (type === 'Ping' ? beacons : type !== undefined && plugins.has(SDK_PLUGIN_OF[type] ?? '\u0000'));
+    // An older SDK records less: what it leaves out, as SDK 0.9's EventSources and beacons, the bridge records. One
+    // that does not say its version is taken for a recent one, which records them all.
+    const sdkRecords = (type: string | undefined) => {
+      const since = SDK_RECORDS_SINCE[type ?? ''];
+      return since !== undefined && (yields || !probe.version || (compareVersions(probe.version, since) ?? 0) >= 0);
+    };
     const settings = yields ? probe.network! : undefined;
     const ignored = settings ? patterns(settings.ignoreUrls) : () => false;
     const redacted = new Set(settings?.redactHeaders.map((name) => name.toLowerCase()) ?? []);

@@ -325,6 +325,8 @@ describe('Chrome bridge', () => {
       fake.emit('Network.requestWillBeSent', fetchRequest('F4', 'http://localhost:5173/api/late', 3, Date.now() / 1000 + 20), sessionId);
       fake.emit('Network.requestWillBeSent', { requestId: 'I1', type: 'Image', timestamp: 3, request: { url: 'http://localhost:5173/logo.png', method: 'GET', headers: {} } }, sessionId);
       fake.emit('Network.webSocketCreated', { requestId: 'W1', url: 'ws://localhost:5173/live' }, sessionId);
+      fake.emit('Network.requestWillBeSent', { requestId: 'E1', type: 'EventSource', timestamp: 3, request: { url: 'http://localhost:5173/api/updates', method: 'GET', headers: {} } }, sessionId);
+      fake.emit('Network.requestWillBeSent', { requestId: 'P1', type: 'Ping', timestamp: 3, request: { url: 'http://localhost:5173/api/beacon', method: 'POST', headers: {} } }, sessionId);
       fake.emit('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'the SDK logs this' }], executionContextId: 1, timestamp: Date.now() }, sessionId);
       fake.domContent(sessionId);
       await until(() => joined.length > 0);
@@ -343,9 +345,9 @@ describe('Chrome bridge', () => {
       const response = recorded().find(isAnswer)!.payload as { headers: Record<string, string>; body: { text: string; truncated: boolean } };
       expect(response.headers['x-token']).toBe('[redacted]');
       expect(response.body).toMatchObject({ text: '{"ite', truncated: true });
-      // The SDK records logs and sockets itself.
+      // The SDK records logs, sockets, EventSources and beacons itself.
       expect(recorded().filter((event) => event.kind === 'log').map((event) => (event.payload as { source: string }).source)).toEqual(['browser']);
-      expect(recorded().some((event) => event.kind === 'ws.connect')).toBe(false);
+      expect(recorded().some((event) => event.kind === 'ws.connect' || event.kind === 'sse.connect')).toBe(false);
       expect(joined[0]!.options?.note).toBeUndefined();
     });
 
@@ -380,7 +382,7 @@ describe('Chrome bridge', () => {
       const { fake, server, port, joined } = await setup();
       await sdkSession(port, 'sdk-3');
       // SDK 0.9 records WebSockets, but neither EventSources nor beacons.
-      fake.probes.set('T1', { sdk: 'sdk-3', records: { plugins: ['console', 'network', 'websocket', 'storage'], version: '0.9.0' } });
+      fake.probes.set('T1', { sdk: 'sdk-3', version: '0.9.0' });
       const { sessionId } = fake.attachPage('about:blank');
       await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
       fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
