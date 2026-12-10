@@ -339,6 +339,70 @@ function answerStorage(method, params) {
   }
 }
 
+/** The web app's stores: what the page keeps itself, its IndexedDB database, a cache of its service worker. */
+const IDB = { readOnly: false, canClear: true, paged: true, canAdd: false, group: 'IndexedDB · yuzu-market' };
+const DROP_DB = { label: 'Delete database', warning: 'Delete the database yuzu-market with every store in it? The app loses what it kept there, until it creates the database again.' };
+const webStorage = {
+  adapters: [
+    { id: 'localStorage', label: 'Local Storage', readOnly: false, canClear: true },
+    { id: 'sessionStorage', label: 'Session Storage', readOnly: false, canClear: true },
+    { id: 'cookies', label: 'Cookies', readOnly: false, canClear: true },
+    { id: 'idb:["yuzu-market","cart"]', label: 'cart', ...IDB, drop: DROP_DB, note: 'version 3 · key path userId' },
+    { id: 'idb:["yuzu-market","orders"]', label: 'orders', ...IDB, drop: DROP_DB, note: 'version 3 · key path day + number' },
+    { id: 'idb:["yuzu-market","products"]', label: 'products', ...IDB, drop: DROP_DB, note: 'version 3 · key path id · indexes byCategory, byName' },
+    {
+      id: 'cache:yuzu-assets-v4',
+      label: 'yuzu-assets-v4',
+      group: 'Cache Storage',
+      readOnly: true,
+      canClear: false,
+      paged: true,
+      removable: true,
+      columns: [
+        { id: 'status', label: 'Status' },
+        { id: 'type', label: 'Type' },
+      ],
+    },
+    { id: 'serviceWorkers', label: 'Service workers', readOnly: true, canClear: false, paged: true, removable: true },
+  ],
+  entries: {
+    localStorage: [
+      ['theme', 'dark'],
+      ['recentSearches', JSON.stringify(['yuzu', 'hojicha', 'mochi'])],
+    ],
+    'idb:["yuzu-market","products"]': [
+      ['n:1', '1', { id: 1, name: 'Yuzu green tea', category: 'tea', price: 12.5, stock: 42, tags: ['citrus', 'green'] }],
+      ['n:2', '2', { id: 2, name: 'Hojicha', category: 'tea', price: 9, stock: 18, tags: ['roasted'] }],
+      ['n:3', '3', { id: 3, name: 'Yuzu mochi', category: 'snack', price: 7.25, stock: 64, tags: ['citrus', 'sweet'] }],
+      ['n:4', '4', { id: 4, name: 'Matcha tin', category: 'tea', price: 24, stock: 7, tags: ['ceremonial'] }],
+      ['n:5', '5', { id: 5, name: 'Sakura cookies', category: 'snack', price: 6.5, stock: 120, tags: ['seasonal'] }],
+    ],
+    'idb:["yuzu-market","orders"]': [['a:["s:2026-12-10","n:7"]', '["2026-12-10", 7]', { day: '2026-12-10', number: 7, items: [1, 3], total: 19.75 }]],
+    'idb:["yuzu-market","cart"]': [['s:u_1042', 'u_1042', { userId: 'u_1042', items: [{ id: 1, qty: 1 }, { id: 3, qty: 2 }] }]],
+  },
+};
+
+function answerWebStorage(method, params) {
+  const rows = webStorage.entries[params?.adapter] ?? [];
+  // A row of the page's own stores is a key and its text; one of IndexedDB a typed key, how it reads, and the record.
+  const entry = ([key, second, record]) => {
+    const value = record === undefined ? second : JSON.stringify(record);
+    return { key, ...(record !== undefined && { keyLabel: second }), value, size: Buffer.byteLength(value), truncated: false };
+  };
+  switch (method) {
+    case 'list':
+      return webStorage.adapters;
+    case 'entries':
+      return { entries: rows.map(entry), total: rows.length };
+    case 'get': {
+      const row = rows.find(([key]) => key === params.key);
+      return row ? entry(row) : null;
+    }
+    default:
+      throw new Error('The demo app is read-only');
+  }
+}
+
 const stateStores = [
   { id: 'redux:1', library: 'redux', label: 'shop', via: 'shim', actions: true },
   { id: 'zustand:1', library: 'zustand', label: 'ui', via: 'shim', actions: true },
@@ -641,7 +705,8 @@ export const apps = {
     },
     events: [...webEvents(), ...stateEvents(), ...perfEvents()].sort((a, b) => a.ts - b.ts).map((event, index) => ({ ...event, seq: index + 1 })),
     sites: webSites,
-    answer: (method, params, plugin) => (plugin === 'state' ? answerState(method, params) : plugin === 'performance' ? answerPerformance(method) : null),
+    answer: (method, params, plugin) =>
+      plugin === 'state' ? answerState(method, params) : plugin === 'performance' ? answerPerformance(method) : plugin === 'storage' ? answerWebStorage(method, params) : null,
   },
   native: { session: nativeApp, ...nativeEvents() },
   nativeWithSdk: {

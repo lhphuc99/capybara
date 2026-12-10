@@ -85,8 +85,12 @@ export function cacheStorageProvider({ limits }: ReaderTools): StorageProvider {
   return {
     name: 'Cache Storage',
     async adapters() {
-      // Only a secure context (https, localhost) has it.
-      if (typeof caches === 'undefined') return [];
+      if (typeof caches === 'undefined') {
+        // Only a secure context (https, localhost) has it: say so for a page opened from 10.0.2.2 or a LAN address.
+        if (typeof isSecureContext === 'undefined' || isSecureContext) return [];
+        const note = 'This page is not a secure context (https, or localhost), so the browser gives it no Cache Storage and no service workers.';
+        return [{ id: 'cache:insecure', label: 'Cache Storage', note, keys: () => [], get: () => null }];
+      }
       const names = (await inspectCaches('caches', { limits })) as string[];
       return names.map((name): StorageAdapter => {
         const call = (method: string, more: object = {}) => inspectCaches(method, { cache: name, limits, ...more });

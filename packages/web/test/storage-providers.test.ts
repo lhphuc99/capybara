@@ -67,11 +67,16 @@ describe('indexedDbProvider', () => {
 });
 
 describe('cacheStorageProvider and serviceWorkerProvider', () => {
-  it('list nothing where the page has no Cache Storage or service workers, as outside a secure context', async () => {
+  it('list nothing where the page has no Cache Storage or service workers, and say why outside a secure context', async () => {
     vi.stubGlobal('caches', undefined);
     vi.stubGlobal('navigator', {});
+    vi.stubGlobal('isSecureContext', true);
     expect(await cacheStorageProvider(tools).adapters()).toEqual([]);
     expect(await serviceWorkerProvider(tools).adapters()).toEqual([]);
+    vi.stubGlobal('isSecureContext', false);
+    expect((await cacheStorageProvider(tools).adapters()).map((a) => [a.label, a.note])).toEqual([
+      ['Cache Storage', 'This page is not a secure context (https, or localhost), so the browser gives it no Cache Storage and no service workers.'],
+    ]);
   });
 
   it('list each cache under Cache Storage, and the service workers as one store, with their columns and what removing does', async () => {

@@ -102,11 +102,12 @@ const scenes = {
     },
   },
   storage: {
-    app: apps.nativeWithSdk,
+    app: apps.web,
     height: 620,
     async show(page) {
       await page.click('.tabs [role=tab]', 'Storage');
-      await page.click('.entry-row', 'settings');
+      await page.click('.adapter', 'products');
+      await page.click('.entry-row', 'Yuzu green tea');
       await delay(300);
     },
   },
