@@ -30,6 +30,7 @@ export interface MappedPlace {
   line: number;
   /** 1-based. */
   column: number;
+  /** The function's name where Metro or Next.js tell it; web source maps do not. */
   name?: string;
   /** The source map lists the file as not the app's own (`ignoreList`), as Vite does for node_modules. */
   ignored: boolean;
@@ -83,11 +84,12 @@ export async function mapPlaces(
       const file = displayPath(found.source, origin);
       const sdk = ownPackage(file);
       loaded.ignored ??= new Set((loaded.map.ignoreList ?? []).map((index) => loaded.map.resolvedSources[index]).filter((source) => source !== undefined));
+      // No name: a map's name at a call is the token there (`log` of console.log, `fetch`), not the function the frame
+      // runs in, which the engine's stack already names.
       return {
         file,
         line: found.line,
         column: found.column + 1,
-        ...(found.name && { name: found.name }),
         ignored: loaded.ignored.has(found.source),
         ...(sdk && { package: sdk }),
       };
