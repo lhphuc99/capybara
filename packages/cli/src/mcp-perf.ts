@@ -1,7 +1,12 @@
 import {
   baselineInteraction,
   baselineMetric,
+  conditionsLabel,
   describeScript,
+  interactionUnderOther,
+  measuredUnder,
+  metricConditions,
+  PERF_CACHE_NOTE,
   lcpElementFacts,
   looksMinified,
   overlapping,
@@ -89,7 +94,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         options,
         slowest.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
       );
-      for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
+      for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production, slice));
       const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: meta.info.url });
       if (insights.length > 0) {
         lines.push('', 'What to fix first (section insights says why, how, and where in the code):', ...insights.slice(0, 3).map((insight, index) => `${index + 1}. ${insightHead(insight)}`));
@@ -149,7 +154,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         slice.navigations.map((navigation) => navigation.metrics.LCP?.attribution),
         options,
       );
-      for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact, located, production));
+      for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact, located, production, slice));
       break;
     }
     case 'interactions': {
@@ -237,11 +242,16 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       break;
     }
     case 'samples': {
-      const names = new Set(slice.samples.flatMap((sample) => Object.keys(sample.values)));
-      if (names.size === 0) lines.push('No samples: they are taken only while someone watches the Performance tab.');
-      for (const name of names) {
-        const values = slice.samples.map((sample) => sample.values[name]).filter((value): value is number => typeof value === 'number');
-        lines.push(`${name}: latest ${formatSample(name, values.at(-1)!)}, lowest ${formatSample(name, Math.min(...values))}, highest ${formatSample(name, Math.max(...values))}, ${count(values.length, 'sample')}`);
+      if (slice.samples.length === 0) lines.push('No samples: they are taken only while someone watches the Performance tab.');
+      // The page's own and Chrome's readings of the same numbers differ: each source on its own.
+      for (const source of new Set(slice.samples.map((sample) => sample.source))) {
+        const samples = slice.samples.filter((sample) => sample.source === source);
+        if (source === 'chrome') lines.push("Chrome's Performance monitor, once a second:");
+        else if (source === 'page') lines.push('The page, once a second:');
+        for (const name of new Set(samples.flatMap((sample) => Object.keys(sample.values)))) {
+          const values = samples.map((sample) => sample.values[name]).filter((value): value is number => typeof value === 'number');
+          lines.push(`${SAMPLE_NAMES[name] ?? name}: latest ${formatSample(name, values.at(-1)!)}, lowest ${formatSample(name, Math.min(...values))}, highest ${formatSample(name, Math.max(...values))}, ${count(values.length, 'sample')}`);
+        }
       }
       break;
     }
@@ -261,10 +271,7 @@ function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
       'Measured on a development build: load metrics often run several times higher, and interactions somewhat higher, than in a production build. Use them to compare before and after a change, or measure a production build.',
     );
   }
-  if (env?.conditions) {
-    const { cpu, network } = env.conditions;
-    lines.push(`Measured while Capybara slowed the page down:${cpu && cpu > 1 ? ` CPU ${cpu}x` : ''}${network ? ` network ${network}` : ''}.`);
-  }
+  lines.push(...conditionsLines(slice));
   const missing = ['largest-contentful-paint', 'event', 'layout-shift', 'long-animation-frame'].filter((type) => env?.entryTypes && !env.entryTypes.includes(type));
   if (missing.length > 0) lines.push(`This browser does not report ${missing.join(', ')}, so those lists stay empty.`);
   if (env?.background && !wholePage(slice)?.metrics.LCP) {
@@ -290,6 +297,25 @@ function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
   return lines;
 }
 
+/** How Capybara slows the page down, and what that means for comparing what it measured. */
+function conditionsLines(slice: PerfSlice): string[] {
+  const chrome = slice.env.chrome;
+  const current = chrome?.conditions;
+  if (!current) return [];
+  const now = conditionsLabel(current);
+  const before = (chrome.earlier ?? []).some((conditions) => conditionsLabel(conditions) !== '');
+  const lines: string[] = [];
+  if (now) {
+    lines.push(
+      `Capybara slows the page down: ${now}, since ${clock(current.since)}, through reloads until it is turned off (set_performance_conditions). Numbers measured under it are marked "at ${now}"; compare them only with numbers measured the same way.`,
+    );
+    if (current.cacheDisabled) lines.push(PERF_CACHE_NOTE);
+  } else if (before) {
+    lines.push(`Capybara slowed the page down until ${clock(current.since)}; numbers measured then are marked with how.`);
+  }
+  return lines;
+}
+
 function isEmpty(slice: PerfSlice): boolean {
   return (
     slice.navigations.length === 0 &&
@@ -311,13 +337,14 @@ function emptyText(meta: SessionMeta): string {
   return 'No performance data yet: it comes as the page loads and is used.';
 }
 
-function navigationLines(navigation: PerfNavigationView, redact: Redactor, located?: Located, production = false): string[] {
+function navigationLines(navigation: PerfNavigationView, redact: Redactor, located?: Located, production = false, slice?: PerfSlice): string[] {
   const kind = navigation.type === 'soft-navigation' ? 'Route change' : navigation.type === 'back-forward-cache' ? 'Restored from the back/forward cache' : 'Page load';
   const head = [kind, navigation.url && redact.url(navigation.url), navigation.start !== undefined && navigation.start > 0 && `at ${at(navigation.start)}`];
   const lines = [`${head.filter(Boolean).join(' ')}:`];
   for (const name of METRICS) {
     const metric = navigation.metrics[name];
-    if (metric) lines.push(`  ${metricLine(metric, redact, located, production)}`);
+    const under = metric && slice ? metricConditions(slice, metric, navigation.start) : '';
+    if (metric) lines.push(`  ${metricLine(metric, redact, located, production)}${under ? `  (at ${under})` : ''}`);
   }
   if (lines.length === 1) lines.push('  No Web Vitals yet.');
   const page = navigation.page;
@@ -369,8 +396,11 @@ function interactionLines(
   sessionId?: string,
 ): string[] {
   const before = baselineInteraction(baseline, interaction, sessionId);
+  const other = before && interactionUnderOther(slice, before, interaction);
+  const under = measuredUnder(slice, interaction.start);
+  const compared = !before ? '' : other ? `  (baseline ${duration(before.duration)}, ${otherText(other)})` : `  (baseline ${duration(before.duration)}: ${changeText(interaction.duration, before.duration)})`;
   const lines = [
-    `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target, production, located) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}${before ? `  (baseline ${duration(before.duration)}: ${changeText(interaction.duration, before.duration)})` : ''}`,
+    `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target, production, located) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}${under ? `  at ${under}` : ''}${compared}`,
   ];
   const { frames, commits } = overlapping(slice, interaction.start, interaction.start + interaction.duration);
   const components = topComponents(commits, 5);
@@ -452,16 +482,18 @@ function baselineLines(meta: SessionMeta, slice: PerfSlice, baseline: PerfBaseli
   // What a comparison would not be fair for yet, with what has to happen first.
   for (const [wait, names] of waits) lines.push(`  ${names.join(', ')}: to compare, ${wait}.`);
   // The slowest of each interaction done again since.
-  const again = new Map<string, { entry: PerfInteractionEntry; before: number }>();
+  const again = new Map<string, { entry: PerfInteractionEntry; before: number; other?: { baseline: string; now: string } }>();
   for (const entry of slice.interactions) {
     const before = baselineInteraction(baseline, entry, meta.info.id);
     if (!before) continue;
     const known = again.get(before.key);
-    if (!known || entry.duration > known.entry.duration) again.set(before.key, { entry, before: before.duration });
+    if (!known || entry.duration > known.entry.duration) again.set(before.key, { entry, before: before.duration, other: interactionUnderOther(slice, before, entry) });
   }
   const repeated = [...again.values()].sort((a, b) => Math.abs(b.entry.duration - b.before) - Math.abs(a.entry.duration - a.before)).slice(0, 10);
-  for (const { entry, before } of repeated) {
-    lines.push(`  ${entry.type} on ${targetText(entry.target, production)}: ${duration(before)} → ${duration(entry.duration)} (${changeText(entry.duration, before)})`);
+  for (const { entry, before, other } of repeated) {
+    lines.push(
+      `  ${entry.type} on ${targetText(entry.target, production)}: ${duration(before)} → ${duration(entry.duration)} (${other ? otherText(other) : changeText(entry.duration, before)})`,
+    );
   }
   if (repeated.length === 0 && baseline.interactions.length > 0) lines.push('  None of its interactions was done again since: have the same ones done to compare them.');
   return lines;
@@ -623,8 +655,30 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1_024 / 1_024).toFixed(1)} MB`;
 }
 
+/** Two measurements taken under different conditions, which do not compare. */
+function otherText({ baseline, now }: { baseline: string; now: string }): string {
+  return `measured under different conditions: ${baseline ? `at ${baseline}` : 'at full speed'} then, ${now ? `at ${now}` : 'at full speed'} now, so they do not compare`;
+}
+
+const SAMPLE_NAMES: Record<string, string> = {
+  cpu: 'CPU (main thread busy)',
+  jsHeap: 'JS heap',
+  domNodes: 'DOM nodes',
+  listeners: 'JS event listeners',
+  documents: 'Documents',
+  frames: 'Frames',
+  layouts: 'Layouts',
+  styles: 'Style recalculations',
+  fps: 'Frame rate',
+};
+
 function formatSample(name: string, value: number): string {
-  return /heap|memory|bytes/i.test(name) ? formatBytes(value) : String(Math.round(value * 10) / 10);
+  if (/heap|memory|bytes/i.test(name)) return formatBytes(value);
+  const rounded = Math.round(value * 10) / 10;
+  if (name === 'cpu') return `${rounded}%`;
+  if (name === 'layouts' || name === 'styles') return `${rounded}/s`;
+  if (name === 'fps') return `${rounded} fps`;
+  return String(rounded);
 }
 
 function positionKey(script: { url?: string; char?: number }): string {

@@ -182,6 +182,94 @@ describe('applySessionEvents', () => {
   });
 });
 
+describe('what the browser tells of a request (pages read through Chrome)', () => {
+  it('keeps the redirects in order, each with what the browser added to it, and the last answer on the request', () => {
+    const { network } = apply([
+      event('network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://localhost:5173/api/orders', headers: { accept: '*/*' }, resource: 'fetch', priority: 'High' }),
+      event('network.redirect', {
+        id: 'r1',
+        hop: { url: 'http://localhost:5173/api/orders', method: 'GET', status: 301, location: '/api/v2/orders', requestHeaders: {}, responseHeaders: { location: '/api/v2/orders' }, duration: 12 },
+      }),
+      event('network.extra', { id: 'r1', hop: 0, requestHeaders: { Cookie: 'session=1' }, cookies: [{ name: 'session', value: '1' }] }),
+      // An extra for a hop that is not there is dropped.
+      event('network.extra', { id: 'r1', hop: 4, requestHeaders: { lost: '1' } }),
+      event('network.response', { id: 'r1', status: 200, headers: { 'content-type': 'application/json' }, duration: 30 }),
+      event('network.extra', { id: 'r1', responseHeaders: { 'content-type': 'application/json', 'set-cookie': 'a=1' }, setCookies: [{ line: 'a=1', name: 'a' }] }),
+    ]);
+    const [entry] = network;
+    expect(entry).toMatchObject({ resource: 'fetch', priority: 'High', status: 200, state: 'done' });
+    expect(entry!.redirects).toEqual([
+      {
+        url: 'http://localhost:5173/api/orders',
+        method: 'GET',
+        status: 301,
+        location: '/api/v2/orders',
+        requestHeaders: { Cookie: 'session=1' },
+        responseHeaders: { location: '/api/v2/orders' },
+        duration: 12,
+        cookies: [{ name: 'session', value: '1' }],
+      },
+    ]);
+    expect(entry!.wireResponseHeaders).toEqual({ 'content-type': 'application/json', 'set-cookie': 'a=1' });
+    expect(entry!.responseHeaders).toEqual({ 'content-type': 'application/json' });
+    expect(entry!.setCookies).toEqual([{ line: 'a=1', name: 'a' }]);
+    expect(entry!.throttled).toBeUndefined();
+  });
+
+  it('marks a request Capybara’s network throttling slowed down', () => {
+    const [entry] = apply([
+      event('network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://localhost:5173/api/orders', headers: {} }),
+      event('network.extra', { id: 'r1', requestHeaders: { accept: '*/*' }, throttled: true }),
+    ]).network;
+    expect(entry!.throttled).toBe(true);
+  });
+
+  it('moves what the browser told of a hop to that hop once it turns out to be a redirect', () => {
+    const [entry] = apply([
+      event('network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://localhost/old', headers: {} }),
+      event('network.extra', { id: 'r1', requestHeaders: { Cookie: 'a=1' }, status: 302, cookies: [{ name: 'a', value: '1' }] }),
+      event('network.redirect', {
+        id: 'r1',
+        hop: { url: 'http://localhost/old', method: 'GET', status: 302, requestHeaders: { Cookie: 'a=1' }, responseHeaders: {}, duration: 3, cookies: [{ name: 'a', value: '1' }] },
+      }),
+    ]).network;
+    expect(entry!.redirects?.[0]?.requestHeaders).toEqual({ Cookie: 'a=1' });
+    expect(entry).not.toHaveProperty('wireRequestHeaders');
+    expect(entry).not.toHaveProperty('wireStatus');
+    expect(entry).not.toHaveProperty('cookies');
+  });
+
+  it('takes the headers on the wire whether they come before or after the response, and keeps the page’s own', () => {
+    const request = () => event('network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://localhost/x', headers: { accept: '*/*' } });
+    const extra = () => event('network.extra', { id: 'r1', requestHeaders: { accept: '*/*', Cookie: 'a=1', 'User-Agent': 'Chrome' } });
+    const response = () => event('network.response', { id: 'r1', status: 200, headers: { 'x-page': '1' }, duration: 5 });
+    // Events come numbered in the order the server stored them.
+    for (const order of [[request, extra, response], [request, response, extra]]) {
+      const [entry] = apply(order.map((make) => make())).network;
+      expect(entry!.requestHeaders).toEqual({ accept: '*/*' });
+      expect(entry!.wireRequestHeaders).toEqual({ accept: '*/*', Cookie: 'a=1', 'User-Agent': 'Chrome' });
+      expect(entry!.responseHeaders).toEqual({ 'x-page': '1' });
+    }
+  });
+
+  it('tells what the server answered to a request CORS refused, and why it was refused', () => {
+    const [entry] = apply([
+      event('network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: 'http://api.localhost/cart', headers: {} }),
+      event('network.extra', { id: 'r1', status: 200, responseHeaders: { 'content-type': 'application/json' } }),
+      event('network.error', { id: 'r1', message: 'net::ERR_FAILED', duration: 9, corsError: 'MissingAllowOriginHeader', netError: 'net::ERR_FAILED' }),
+      event('network.preflight', { id: 'r1', status: 204, requestHeaders: { 'Access-Control-Request-Method': 'PUT' }, responseHeaders: { 'access-control-allow-methods': 'PUT' }, duration: 4 }),
+    ]).network;
+    expect(entry).toMatchObject({ state: 'failed', wireStatus: 200, wireResponseHeaders: { 'content-type': 'application/json' } });
+    expect(entry!.failure).toMatchObject({ corsError: 'MissingAllowOriginHeader', netError: 'net::ERR_FAILED' });
+    expect(entry!.preflight).toEqual({ status: 204, requestHeaders: { 'Access-Control-Request-Method': 'PUT' }, responseHeaders: { 'access-control-allow-methods': 'PUT' }, duration: 4 });
+  });
+
+  it('keeps what the browser logged, with the request it is about', () => {
+    const { logs } = apply([event('log', { level: 'error', source: 'browser', args: ['Access to fetch … blocked by CORS policy'], request: 'r1', issue: 'CorsIssue' })]);
+    expect(logs[0]).toMatchObject({ source: 'browser', request: 'r1', issue: 'CorsIssue' });
+  });
+});
+
 describe('call sites', () => {
   const frame = (file: string, line: number, app: boolean): SiteFrame => ({ file, line, column: 3, app });
 

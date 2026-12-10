@@ -937,6 +937,11 @@ button.log-site {
   cursor: pointer;
 }
 
+button.log-site.log-request {
+  color: var(--accent);
+  font-family: var(--font-sans);
+}
+
 button.log-site:hover,
 button.log-site:focus-visible {
   color: var(--accent);
@@ -1138,6 +1143,205 @@ button.log-site:focus-visible {
 .net-op-errors {
   margin-left: 8px;
   color: var(--warn);
+}
+
+/* What the browser added to a request: a redirect, a preflight. */
+.net-tag {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font: 11px/16px var(--font-sans);
+}
+
+.net-tag.warn {
+  border-color: transparent;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.net-tag.slowed {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+/* The kinds of request of a page read through Chrome, under the toolbar. */
+.toolbar.net-types {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+fieldset.chips {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.state-toggle.net-dev-toggle {
+  margin: 0;
+}
+
+.h3-note {
+  margin-left: 6px;
+  color: var(--text-faint);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.section h3 .n {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-error {
+  color: var(--error);
+}
+
+/* Redirects and the preflight, in the Headers tab. */
+.hops {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 12px/19px var(--font-mono);
+}
+
+.hop {
+  display: grid;
+  grid-template-columns: 16px 40px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.hop:last-child {
+  border-bottom: none;
+}
+
+.hop-n {
+  color: var(--text-faint);
+}
+
+.hop-status {
+  font-weight: 600;
+}
+
+.hop-status.ok {
+  color: var(--ok);
+}
+
+.hop-status.error {
+  color: var(--error);
+}
+
+.hop-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hop-time {
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.hop-sub {
+  grid-column: 3 / 5;
+  color: var(--text-muted);
+  font: 12px/18px var(--font-sans);
+}
+
+.hop-headers {
+  grid-column: 3 / 5;
+  margin: 6px 0 4px;
+}
+
+.hop-lead {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+}
+
+/* A store entry's attributes, under its value: a cookie's. */
+.entry-fields {
+  margin-top: 14px;
+}
+
+.entry-fields .kv-row {
+  align-items: center;
+}
+
+.entry-fields .kv dt label {
+  cursor: default;
+}
+
+.field-input {
+  width: 100%;
+  max-width: 280px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  color: inherit;
+  font: 12px var(--font-mono);
+}
+
+.field-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-sans);
+}
+
+.field-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* The Cookies tab. */
+.cookie-table {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.cookie-table th {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.cookie-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.cookie-table td:first-child,
+.cookie-value {
+  font-family: var(--font-mono);
+}
+
+.cookie-value {
+  word-break: break-all;
+}
+
+.cookie-note {
+  color: var(--text-muted);
+}
+
+.cookie-note.text-error {
+  color: var(--error);
 }
 
 .gql-query {
@@ -1532,6 +1736,16 @@ button.log-site:focus-visible {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* With more under the value, as a cookie's attributes: the value takes the room it needs and the pane scrolls. */
+.editor.with-extra {
+  overflow: auto;
+}
+
+.editor.with-extra .editor-view {
+  flex: none;
+  overflow: visible;
 }
 
 .editor-text {
@@ -2189,6 +2403,81 @@ button.log-site:focus-visible {
   font-size: 12px;
 }
 
+.chrome-head {
+  display: grid;
+  grid-template-columns: 14px auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 2px;
+  font-weight: 600;
+}
+
+.chrome-head svg {
+  color: var(--text-muted);
+}
+
+.chrome-head .chrome-state {
+  justify-self: end;
+  overflow: hidden;
+  max-width: 100%;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chrome-head.other {
+  padding-top: 0;
+}
+
+.chrome-tabs {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  margin: 0 8px 6px 30px;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.chrome-tab {
+  display: grid;
+  width: 100%;
+  gap: 1px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chrome-tab:hover {
+  background: var(--bg-hover);
+}
+
+.chrome-tab-title,
+.chrome-tab-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chrome-tab-url {
+  color: var(--text-muted);
+  font: 11.5px var(--font-mono);
+}
+
+.android-targets {
+  display: grid;
+  gap: 6px;
+}
+
+.android-targets .chrome-tabs {
+  margin: 0;
+}
+
 .platform-tabs {
   display: inline-flex;
   gap: 2px;
@@ -2759,6 +3048,34 @@ body.resizing {
 .pf-tag.accent {
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--accent);
+}
+
+/* Measured while Capybara slowed the page down. */
+.pf-tag.pf-cond {
+  gap: 3px;
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.pf-tag.pf-cond.compact {
+  padding: 0 3px;
+}
+
+/* Read out, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.pf-card .pf-tag.pf-cond {
+  max-width: 100%;
+  margin-top: 5px;
+  overflow: hidden;
 }
 
 /* A change since the baseline: the arrow says which way, the colour whether that is better. */
@@ -3449,7 +3766,7 @@ button.pf-prow:hover {
 
 .pf-monitor {
   display: grid;
-  grid-template-columns: 200px repeat(3, minmax(0, 1fr));
+  grid-template-columns: 200px repeat(var(--tiles, 3), minmax(0, 1fr));
   align-items: center;
   gap: 10px;
   margin: 0 12px 12px;
@@ -4642,7 +4959,7 @@ button.pf-loc-open:hover {
   }
 
   .pf-monitor {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--tiles, 3), minmax(0, 1fr));
   }
 
   .pf-monitor-title {
@@ -4671,4 +4988,118 @@ button.pf-loc-open:hover {
   .pf-card-value {
     font-size: 19px;
   }
+}
+
+/* ---- Slowing a page read through Chrome down ---- */
+
+.pf-cchip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--warn-border);
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.pf-ctoggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Slowed down: says so in the toolbar even while the bar is hidden. */
+.pf-ctoggle.on {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-weight: 550;
+}
+
+.pf-cbar {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 12px;
+}
+
+.pf-cbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+
+.pf-cbar-row .spacer {
+  flex: 1;
+}
+
+.pf-cgroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pf-ctl-label {
+  color: var(--text-muted);
+}
+
+.pf-seg {
+  display: inline-flex;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+}
+
+.pf-seg button {
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pf-seg button[aria-pressed='true'] {
+  background: var(--bg-subtle);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.pf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.pf-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.pf-ctl-note {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.pf-cond-note {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
 }

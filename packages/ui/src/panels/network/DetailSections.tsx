@@ -4,10 +4,14 @@ import { CopyButton } from '../../components/CopyButton';
 import { JsonTree } from '../../components/JsonTree';
 import { formatBytes, parseJson } from '../../format';
 
-export function KeyValues({ title, rows, empty }: { title: string; rows: Array<[string, string]>; empty?: string }) {
+/** `note` qualifies the title, as headers seen on the wire. */
+export function KeyValues({ title, note, rows, empty }: { title: string; note?: string | false; rows: Array<[string, string]>; empty?: string }) {
   return (
     <div className="section">
-      <h3>{title}</h3>
+      <h3>
+        {title}
+        {note && <span className="h3-note">{note}</span>}
+      </h3>
       {rows.length === 0 ? (
         <p className="note">{empty ?? 'None'}</p>
       ) : (

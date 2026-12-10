@@ -1,5 +1,7 @@
 import {
   assembleText,
+  cookieReason,
+  corsReason,
   formatBytes,
   graphqlSocketLabel,
   operationErrors,
@@ -11,12 +13,14 @@ import {
   type NetworkCut,
   type NetworkDiagnosis,
   type NetworkEntry,
+  type NetworkHop,
+  type NetworkResource,
   type SocketMessage,
   type StreamEvent,
   type StreamInfo,
   type SiteInfo,
 } from '@capybara-devtools/protocol';
-import type { Redactor } from './mcp-redact.js';
+import { HIDDEN, type Redactor } from './mcp-redact.js';
 import { calledFromLines } from './mcp-sites.js';
 import { clock, duration, indent, parseJson, searchMatcher, truncate } from './mcp-text.js';
 
@@ -27,8 +31,8 @@ export interface NetworkQuery {
   method?: string;
   status?: string;
   errors?: boolean;
-  /** `stream`: responses whose body streamed, and EventSources. */
-  type?: NetworkEntry['initiator'] | 'stream';
+  /** `stream`: responses whose body streamed, and EventSources. What the browser loaded it as, for pages read through Chrome. */
+  type?: NetworkEntry['initiator'] | NetworkResource | 'stream';
   minDuration?: number;
   after?: number;
   before?: number;
@@ -39,7 +43,7 @@ export function filterRequests(requests: NetworkEntry[], query: NetworkQuery, re
   const status = statusFilter(query.status);
   return requests.filter((entry) => {
     if (query.method && entry.method.toUpperCase() !== query.method.toUpperCase()) return false;
-    if (query.type === 'stream' ? !isStream(entry) : query.type && entry.initiator !== query.type) return false;
+    if (query.type && !isOfType(entry, query.type)) return false;
     if (query.errors && !isError(entry)) return false;
     if (status && !status(entry)) return false;
     if (query.minDuration !== undefined && (entry.duration ?? 0) < query.minDuration) return false;
@@ -58,6 +62,16 @@ function contentText(entry: NetworkEntry, redact: Redactor): string {
   const messages = entry.socket?.messages.flatMap((message) => (message.data.text === undefined ? [] : [redact.text(message.data.text)])) ?? [];
   const events = entry.stream?.events.map((event) => eventText(event, redact)) ?? [];
   return [...headers(entry.requestHeaders), ...headers(entry.responseHeaders), ...bodies, entry.error ?? '', ...messages, ...events].join('\n');
+}
+
+function isOfType(entry: NetworkEntry, type: NonNullable<NetworkQuery['type']>): boolean {
+  if (type === 'stream') return isStream(entry);
+  return entry.initiator === type || entry.resource === type;
+}
+
+/** What a request is, as the list names it: what the browser loaded it as, when that says more than what made it. */
+function typeOf(entry: NetworkEntry): string {
+  return entry.resource && entry.resource !== 'other' ? entry.resource : entry.initiator;
 }
 
 function isStream(entry: NetworkEntry): boolean {
@@ -100,11 +114,11 @@ export function requestLine(entry: NetworkEntry, redact: Redactor): string {
     entry.method.padEnd(6),
     statusLabel(entry).padEnd(8),
     duration(entry.duration).padStart(8),
-    entry.initiator.padEnd(9),
+    typeOf(entry).padEnd(9),
     redact.url(entry.url),
   ];
   const operation = entry.operation ? `  [${operationLabel(entry.operation)}]` : '';
-  return columns.join('  ') + operation + requestNote(entry, redact);
+  return columns.join('  ') + operation + requestTags(entry) + requestNote(entry, redact);
 }
 
 const SOCKET_STATES: Record<NetworkEntry['state'], string> = { pending: 'connecting', open: 'open', done: 'closed', failed: 'failed' };
@@ -122,6 +136,19 @@ function statusLabel(entry: NetworkEntry): string {
   if (entry.state === 'failed') return entry.failure?.aborted ? 'aborted' : entry.failure?.timeout ? 'timeout' : 'failed';
   if (entry.streaming) return `${entry.status} streaming`;
   return entry.status === undefined ? 'pending' : String(entry.status);
+}
+
+/** What the browser added to a request: the redirects it followed, the preflight it sent. */
+function requestTags(entry: NetworkEntry): string {
+  const tags: string[] = [];
+  const hops = entry.redirects?.length ?? 0;
+  if (hops > 0) tags.push(`${hops} redirect${hops === 1 ? '' : 's'}`);
+  if (entry.preflight) tags.push(preflightFailed(entry) ? 'preflight failed' : 'preflight');
+  return tags.length > 0 ? `  {${tags.join(', ')}}` : '';
+}
+
+function preflightFailed(entry: NetworkEntry): boolean {
+  return Boolean(entry.preflight?.error || entry.failure?.corsError?.startsWith('Preflight') || (entry.preflight?.status !== undefined && entry.preflight.status >= 300));
 }
 
 function requestNote(entry: NetworkEntry, redact: Redactor): string {
@@ -225,6 +252,7 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
         ? 'pending'
         : `${entry.status}${entry.statusText ? ` ${entry.statusText}` : ''}${entry.streaming ? ', body still arriving' : ''}`;
   lines.push(`Status: ${status} · ${duration(entry.duration)} · ${entry.initiator} · started ${clock(entry.ts)} · request id ${entry.id}`);
+  if (entry.throttled) lines.push('Slowed down by Capybara: the network throttling set with set_performance_conditions (or in the UI) added to its time.');
   lines.push(...calledFromLines(site, redact));
   if (entry.operation) {
     const { kind, batch, persisted } = entry.operation;
@@ -233,10 +261,20 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
     if (errors.length > 0) lines.push(`${ERRORS_OF[kind]} errors under status ${entry.status}:`, ...errors.slice(0, 10).map((message) => `  - ${redact.text(message)}`));
   }
   if (!entry.socket && entry.state === 'failed') {
-    const cause = entry.failure?.cause ? ` (${entry.failure.cause})` : '';
+    const known = entry.failure?.corsError || entry.failure?.blockedReason;
+    const cause = entry.failure?.cause && !known ? ` (${entry.failure.cause})` : '';
     lines.push(`Failed: ${entry.error}${cause}${entry.failure?.credentials ? '; the request sent cookies' : ''}.`);
-    if (entry.failure?.cause === 'cross-origin') lines.push('Call diagnose_request with this id to find out why.');
+    if (entry.failure?.netError && !entry.error?.includes(entry.failure.netError)) lines.push(`Browser error: ${entry.failure.netError}`);
+    if (entry.failure?.corsError && entry.wireStatus !== undefined) {
+      lines.push(`The server answered ${entry.wireStatus}; the browser kept the answer from the page because ${corsReason(entry.failure.corsError)}.`);
+    }
+    if (entry.failure?.cause === 'cross-origin' && !known) lines.push('Call diagnose_request with this id to find out why.');
   }
+  if (entry.wireStatus !== undefined && entry.status !== undefined && entry.wireStatus !== entry.status) {
+    lines.push(`The server answered ${entry.wireStatus}${entry.wireStatus === 304 ? ' (not modified): the browser used its cached copy' : ''}.`);
+  }
+  if (entry.redirects?.length) lines.push('', ...redirectLines(entry, redact));
+  if (entry.preflight) lines.push('', ...preflightLines(entry, redact));
   if (entry.socket) {
     const socket = entry.socket;
     if (socket.protocol) lines.push(`Subprotocol: ${socket.protocol}`);
@@ -257,10 +295,14 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
     return lines.join('\n');
   }
   if (entry.initiator !== 'eventsource') {
-    lines.push('', 'Request headers:', ...headerLines(redact.headers(entry.requestHeaders)));
+    if (entry.wireRequestHeaders) lines.push('', 'Request headers, as the browser sent them:', ...headerLines(redact.headers(entry.wireRequestHeaders)));
+    else lines.push('', 'Request headers:', ...headerLines(redact.headers(entry.requestHeaders)));
     if (body !== 'none') lines.push('', `Request body${bodyMeta(entry.requestBody)}:`, indent(bodyText(entry.requestBody, redact, body), '  '));
   }
-  if (entry.responseHeaders) lines.push('', 'Response headers:', ...headerLines(redact.headers(entry.responseHeaders)));
+  if (entry.cookies?.length) lines.push('', 'Cookies:', ...cookieLines(entry.cookies, redact));
+  if (entry.wireResponseHeaders) lines.push('', 'Response headers, as the browser received them:', ...headerLines(redact.headers(entry.wireResponseHeaders)));
+  else if (entry.responseHeaders) lines.push('', 'Response headers:', ...headerLines(redact.headers(entry.responseHeaders)));
+  if (entry.setCookies?.length) lines.push('', 'Set-Cookie:', ...setCookieLines(entry.setCookies, redact));
   if (entry.stream) {
     const { stream } = entry;
     const last = stream.events.length - Math.min(STREAM_EVENTS_SHOWN, stream.events.length);
@@ -284,6 +326,49 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
 
 const STREAM_EVENTS_SHOWN = 20;
 
+function redirectLines(entry: NetworkEntry, redact: Redactor): string[] {
+  const hops = entry.redirects ?? [];
+  const lines = [`Redirects (${hops.length}), then the last answer below:`];
+  hops.forEach((hop: NetworkHop, index) => {
+    lines.push(`  ${index + 1}. ${hop.status}${hop.statusText ? ` ${hop.statusText}` : ''} ${hop.method} ${redact.url(hop.url)} → ${hop.location ? redact.url(hop.location) : '?'} (${duration(hop.duration)})`);
+    const sent = hop.cookies?.filter((cookie) => !cookie.blocked?.length).length ?? 0;
+    const refused = hop.setCookies?.filter((cookie) => cookie.blocked?.length).length ?? 0;
+    if (sent || hop.setCookies?.length) {
+      lines.push(`     cookies sent: ${sent}; Set-Cookie: ${hop.setCookies?.length ?? 0}${refused ? ` (${refused} refused)` : ''}`);
+    }
+  });
+  return lines;
+}
+
+function preflightLines(entry: NetworkEntry, redact: Redactor): string[] {
+  const preflight = entry.preflight!;
+  const status = preflight.error ? `failed: ${preflight.error}` : `${preflight.status ?? '?'}${preflight.statusText ? ` ${preflight.statusText}` : ''}`;
+  const lines = [`Preflight (OPTIONS the browser sent first): ${status} · ${duration(preflight.duration)}${preflightFailed(entry) ? ' · it refused the request' : ''}`];
+  const sent = Object.entries(redact.headers(preflight.requestHeaders)).filter(([name]) => /^access-control-request-/i.test(name));
+  const answered = Object.entries(redact.headers(preflight.responseHeaders)).filter(([name]) => /^access-control-/i.test(name));
+  for (const [name, value] of sent) lines.push(`  → ${name}: ${value}`);
+  for (const [name, value] of answered) lines.push(`  ← ${name}: ${value}`);
+  if (answered.length === 0 && !preflight.error) lines.push('  ← no Access-Control-* headers in the answer');
+  return lines;
+}
+
+function cookieLines(cookies: NonNullable<NetworkEntry['cookies']>, redact: Redactor): string[] {
+  return cookies.map((cookie) => {
+    const value = redact.enabled ? HIDDEN : cookie.value;
+    const why = cookie.blocked?.length ? `not sent: ${cookie.blocked.map((reason) => cookieReason(reason, 'sent')).join('; ')}` : 'sent';
+    return `  ${cookie.name}=${value}  ${why}`;
+  });
+}
+
+function setCookieLines(cookies: NonNullable<NetworkEntry['setCookies']>, redact: Redactor): string[] {
+  return cookies.map((cookie) => {
+    // The value is the part before the first ";", after the name.
+    const line = redact.enabled ? cookie.line.replace(/^([^=;]*=)[^;]*/, `$1${HIDDEN}`) : cookie.line;
+    const why = cookie.blocked?.length ? `refused: ${cookie.blocked.map((reason) => cookieReason(reason, 'set')).join('; ')}` : 'stored';
+    return `  ${line}  ${why}`;
+  });
+}
+
 function headerLines(headers: Record<string, string>): string[] {
   const entries = Object.entries(headers);
   return entries.length === 0 ? ['  (none set by the app)'] : entries.map(([name, value]) => `  ${name}: ${value}`);
@@ -297,6 +382,7 @@ function bodyMeta(body: BodyPreview | undefined): string {
 
 function bodyText(body: BodyPreview | undefined, redact: Redactor, mode: BodyMode): string {
   if (!body) return '(none)';
+  if (body.lazy) return '(not read: the browser no longer has it, or the page is gone)';
   if (body.text === undefined) return body.summary ?? `(${body.kind})`;
   const parsed = parseJson(body.text);
   const text = parsed.ok ? JSON.stringify(redact.json(parsed.value), null, 2) : redact.text(body.text);

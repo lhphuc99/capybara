@@ -29,6 +29,7 @@ export const LOG_SOURCE_LABELS: Record<LogSource, string | null> = {
   api: 'api',
   uncaught: 'uncaught',
   unhandledrejection: 'unhandled rejection',
+  browser: 'browser',
 };
 
 /** A log entry as copied text: the line as the list shows it, then each object or error in full. `where` it was logged. */
@@ -65,6 +66,18 @@ export function splitUrl(url: string): { path: string; host: string } {
   } catch {
     return { path: url, host: '' };
   }
+}
+
+/** What a request is: what the browser loaded it as, when it told and that says more than what made it. */
+export function requestType(entry: Pick<NetworkEntry, 'resource' | 'initiator'>): string {
+  return entry.resource && entry.resource !== 'other' ? entry.resource : entry.initiator;
+}
+
+/** The preflight before a request refused it, or never got an answer. */
+export function preflightFailed(entry: NetworkEntry): boolean {
+  const preflight = entry.preflight;
+  if (!preflight) return false;
+  return Boolean(preflight.error || entry.failure?.corsError?.startsWith('Preflight') || (preflight.status !== undefined && preflight.status >= 300));
 }
 
 /** `warn`: a GraphQL or JSON-RPC answer that holds errors under a 2xx status. */

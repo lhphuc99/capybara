@@ -11,6 +11,8 @@ export const VIEWER_PATH = '/viewer';
 export const METRO_SDK = 'metro';
 /** `sdk.name` of sessions the server reads through the Dart VM service, for Flutter apps without the Capybara package. */
 export const FLUTTER_VM_SDK = 'dart-vm-service';
+/** `sdk.name` of sessions the server reads through Chrome's DevTools protocol, for pages that run without the SDK. */
+export const CHROME_SDK = 'chrome';
 /** Service extensions of the Flutter package. The server leaves apps that register them to the package. */
 export const DART_EXTENSION_PREFIX = 'ext.capybara.';
 
@@ -71,10 +73,10 @@ export function isFlutterSession(info: Pick<SessionInfo, 'sdk'>): boolean {
   return name === FLUTTER_VM_SDK || (name !== undefined && isPubPackage(name));
 }
 
-/** Capybara reads the app itself, through Metro or the Dart VM service, instead of the app sending through an SDK. */
+/** Capybara reads the app itself, through Metro, the Dart VM service or Chrome, instead of the app sending through an SDK. */
 export function readsWithoutSdk(info: Pick<SessionInfo, 'sdk'>): boolean {
   const name = info.sdk?.name;
-  return name === METRO_SDK || name === FLUTTER_VM_SDK;
+  return name === METRO_SDK || name === FLUTTER_VM_SDK || name === CHROME_SDK;
 }
 
 /** Sessions of one app on one device, as each reload or restart of an app starts a new session. */
@@ -135,7 +137,8 @@ export type SpecialValue =
 // ---------------------------------------------------------------------------
 
 export type LogLevel = 'debug' | 'log' | 'info' | 'warn' | 'error';
-export type LogSource = 'console' | 'uncaught' | 'unhandledrejection' | 'api';
+/** `browser`: what the browser itself reported, e.g. a request CORS blocked, from pages read through Chrome. */
+export type LogSource = 'console' | 'uncaught' | 'unhandledrejection' | 'api' | 'browser';
 
 export interface LogPayload {
   level: LogLevel;
@@ -152,6 +155,10 @@ export interface LogPayload {
   site?: number;
   /** Not looked for: the app logged faster than call sites are taken, as a busy loop does. */
   siteSkipped?: true;
+  /** For `browser` entries: the request it is about, by its `network.request` id. */
+  request?: string;
+  /** For `browser` entries: the browser's code of the issue, e.g. `CorsIssue`. */
+  issue?: string;
 }
 
 /** Through Metro, `other` is a request reported without the JS stack that tells fetch from XHR, as Expo Go reports them. */
@@ -167,7 +174,24 @@ export interface BodyPreview {
   truncated?: boolean;
   contentType?: string;
   summary?: string;
+  /** Not read yet, as a page's own script or style sheet: the `network` plugin's `body` command reads it while the browser keeps it. */
+  lazy?: true;
 }
+
+/** What the browser loads a request as, when it tells: pages read through Chrome. */
+export type NetworkResource =
+  | 'document'
+  | 'stylesheet'
+  | 'script'
+  | 'image'
+  | 'font'
+  | 'media'
+  | 'fetch'
+  | 'xhr'
+  | 'eventsource'
+  | 'websocket'
+  | 'manifest'
+  | 'other';
 
 export interface NetworkRequestPayload {
   id: string;
@@ -189,6 +213,87 @@ export interface NetworkRequestPayload {
   observed?: 'events';
   /** Where in the app's code the request was made: a `code.site` of the session. */
   site?: number;
+  /** What the browser loads it as; from pages read through Chrome. */
+  resource?: NetworkResource;
+  /** The browser's priority for it, as Chrome names it, e.g. `High`. */
+  priority?: string;
+}
+
+/** One redirect a request went through before its last answer. */
+export interface NetworkHop {
+  url: string;
+  method: string;
+  status: number;
+  statusText?: string;
+  /** Where it sent the request next. */
+  location?: string;
+  requestHeaders: Record<string, string>;
+  responseHeaders: Record<string, string>;
+  /** Milliseconds from this hop's start to the next one's. */
+  duration: number;
+  cookies?: NetworkCookie[];
+  setCookies?: NetworkSetCookie[];
+}
+
+/** A redirect the browser followed, in order; the last answer is the request's `network.response`. */
+export interface NetworkRedirectPayload {
+  id: string;
+  hop: NetworkHop;
+}
+
+/**
+ * The preflight the browser sent before a request to another origin. A preflight the browser answered from its own
+ * cache leaves no trace, so a request may have had one without this.
+ */
+export interface NetworkPreflightPayload {
+  /** The request it was for. */
+  id: string;
+  status?: number;
+  statusText?: string;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  duration: number;
+  /** It got no answer, e.g. `net::ERR_CONNECTION_REFUSED`. */
+  error?: string;
+}
+
+/** A cookie the browser sent with a request, or held back. */
+export interface NetworkCookie {
+  name: string;
+  value: string;
+  domain?: string;
+  path?: string;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: string;
+  /** Why it was not sent, as the browser names its reasons, e.g. `SameSiteStrict`; missing when it was sent. */
+  blocked?: string[];
+}
+
+/** A `Set-Cookie` of a response, stored or refused. */
+export interface NetworkSetCookie {
+  line: string;
+  name?: string;
+  /** Why the browser refused it, e.g. `InvalidDomain`; missing when it was stored. */
+  blocked?: string[];
+}
+
+/**
+ * What the browser itself knows of a request and the page cannot: the headers that went over the wire and came back,
+ * the cookies it sent or held back, the `Set-Cookie` it stored or refused. From pages read through Chrome; it comes
+ * on its own, before or after the response. `hop` is the redirect it belongs to; without it, the last request.
+ */
+export interface NetworkExtraPayload {
+  id: string;
+  hop?: number;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  /** The status the server sent: of an answer CORS kept from the page, or a 304 the browser answered from its cache. */
+  status?: number;
+  cookies?: NetworkCookie[];
+  setCookies?: NetworkSetCookie[];
+  /** The browser slowed it down as Capybara asked (`PerfConditions.network`). */
+  throttled?: true;
 }
 
 /**
@@ -254,6 +359,12 @@ export interface NetworkErrorPayload {
   status?: number;
   /** That answer's headers, when the app was given them. */
   headers?: Record<string, string>;
+  /** Why CORS refused the answer, as Chrome names it, e.g. `MissingAllowOriginHeader`; from pages read through Chrome. */
+  corsError?: string;
+  /** What stopped it before it left, as Chrome names it, e.g. `csp`, `mixed-content`, `inspector`. */
+  blockedReason?: string;
+  /** Chrome's error, e.g. `net::ERR_CONNECTION_REFUSED`. */
+  netError?: string;
 }
 
 /**
@@ -471,6 +582,29 @@ export interface PerfTarget {
   source?: CodePlace;
 }
 
+/** Network presets as DevTools has them, by their numbers whatever a browser calls them (`PERF_NETWORK_PRESETS`). */
+export type PerfNetworkPreset = 'fast-4g' | 'slow-4g' | '3g' | 'offline';
+
+/** What Chrome draws over the page: repainted areas, areas that shifted, and a frame rate meter. */
+export type PerfOverlay = 'paint' | 'layout-shifts' | 'fps';
+
+export type PerfControlName = 'cpu' | 'network' | 'cache' | 'overlays' | 'monitor';
+
+/**
+ * How Capybara slowed a page down through the DevTools protocol, from `since` (epoch ms) on. Nothing set is the page
+ * at full speed again.
+ */
+export interface PerfConditions {
+  /** How many times slower the page's CPU runs. */
+  cpu?: number;
+  /** A `PerfNetworkPreset`; older servers wrote a name. */
+  network?: string;
+  cacheDisabled?: boolean;
+  /** Change no number. */
+  overlays?: PerfOverlay[];
+  since: number;
+}
+
 /** What a session can measure, and under which conditions. The latest of each source is kept through `clear`. */
 export interface PerfEnvPayload {
   source: PerfSource;
@@ -487,7 +621,14 @@ export interface PerfEnvPayload {
   /** The page was not in view when it began loading: browsers time no paint for it, so it has no LCP and no FCP. */
   background?: true;
   /** CPU and network conditions Capybara applied through the DevTools protocol, and since when (epoch ms). */
-  conditions?: { cpu?: number; network?: string; cacheDisabled?: boolean; since: number };
+  conditions?: PerfConditions;
+  /** The conditions before `conditions` in this session, oldest first, each until the next one's `since`. */
+  earlier?: PerfConditions[];
+  /**
+   * What Capybara can change and watch in this page through `t: 'perf'`. A browser that lacks one leaves it out, and
+   * `notes` says so.
+   */
+  controls?: PerfControlName[];
   /**
    * Sampling the page's call stacks: `blocked` when the browser has it but the page was served without the
    * `Document-Policy: js-profiling` header, `unsupported` when the browser has none. `interval` is in ms.
@@ -923,6 +1064,10 @@ export interface EventPayloads {
   'network.chunk': NetworkChunkPayload;
   /** Often after the request's last `network.response`: the browser reports timing once the body is in. */
   'network.timing': NetworkTimingPayload;
+  /** From pages read through Chrome, as are the two that follow. */
+  'network.redirect': NetworkRedirectPayload;
+  'network.preflight': NetworkPreflightPayload;
+  'network.extra': NetworkExtraPayload;
   'ws.connect': WebSocketConnectPayload;
   'ws.open': WebSocketOpenPayload;
   'ws.message': WebSocketMessagePayload;
@@ -997,6 +1142,29 @@ export interface StorageAdapterInfo {
   removable?: true;
   /** What removing an entry does where it is more than deleting a key, as unregistering a service worker. */
   removeAction?: { label: string; warning: string };
+  /** The value's preview is a column of its own, before `columns`, as a cookie's. */
+  valueColumn?: true;
+  /** Attributes of each entry, from its `meta`, that a viewer sets beside its value (`set` with `meta`), as a cookie's SameSite. */
+  fields?: StorageField[];
+  /** Read again this often (ms) while a viewer shows it: what changes it cannot be told of, as cookies a page's scripts write. */
+  refresh?: number;
+  /**
+   * The plugin that answers this store's commands when not `storage`: `browser` for what Capybara's Chrome reads beside a
+   * page's SDK, as cookies HttpOnly ones included. Set by `mergeAdapters` on the viewer's side.
+   */
+  plugin?: string;
+}
+
+/** An attribute of a store's entries that a viewer sets: text, a switch, or one of `choices` (`''` for none). */
+export interface StorageField {
+  id: string;
+  label: string;
+  type: 'text' | 'boolean' | 'choice';
+  choices?: string[];
+  /** Shown, not set, as a cookie's partition. */
+  readOnly?: true;
+  /** What it means, as `The page's scripts cannot read it` for HttpOnly. */
+  hint?: string;
 }
 
 export interface StorageEntry {
@@ -1035,7 +1203,8 @@ export interface StorageCommands {
   /** `after` and `limit` page through a `paged` store; others cap the listing at `MAX_STORAGE_KEYS`. */
   entries: { params: { adapter: string; after?: string; limit?: number }; result: StorageEntries };
   get: { params: { adapter: string; key: string }; result: StorageEntry | null };
-  set: { params: { adapter: string; key: string; value: string }; result: null };
+  /** `meta`: values for the store's `fields`. A change that gives the entry another key, as a cookie's new path, answers it. */
+  set: { params: { adapter: string; key: string; value: string; meta?: Record<string, string | boolean> }; result: null | { key: string } };
   remove: { params: { adapter: string; key: string }; result: null };
   clear: { params: { adapter: string }; result: null };
   /** Deletes the whole store, for one that says it can (`drop`). Missing from older SDKs. */
@@ -1100,6 +1269,18 @@ export interface AppCommands {
   reload: { params: undefined; result: { reloading: true } };
 }
 
+/**
+ * `plugin: 'browser'` commands: what Capybara's Chrome reads of a page beside its SDK, as the page's cookies, HttpOnly
+ * ones included. The same commands as `storage`; `mergeAdapters` puts its stores among the app's.
+ */
+export type BrowserCommands = StorageCommands;
+
+/** `plugin: 'network'` commands, keyed by method: pages read through Chrome. */
+export interface NetworkCommands {
+  /** The body of a response left unread (`BodyPreview.lazy`), while the browser still keeps it. */
+  body: { params: { id: string }; result: BodyPreview };
+}
+
 /** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */
 export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number };
 
@@ -1131,7 +1312,8 @@ export type ClientToServer =
 export type ServerToClient =
   /** `lastSeq` is the newest event the server already has for this session. */
   | { t: 'welcome'; lastSeq: number }
-  | { t: 'command'; id: string; plugin: string; method: string; params?: unknown }
+  /** `local`: the viewer that asked runs on the server's computer, which Capybara's Chrome bridge requires to change cookies. */
+  | { t: 'command'; id: string; plugin: string; method: string; params?: unknown; local?: true }
   | { t: 'reject'; reason: string };
 
 export interface SessionMeta {
@@ -1146,6 +1328,8 @@ export interface SessionMeta {
    * this computer, whose dev server opens them. Missing from older servers.
    */
   editable?: boolean;
+  /** What sources that joined the session say of it, as what Capybara's Chrome bridge does not record of a page. */
+  notes?: string[];
 }
 
 export interface ServerInfo {
@@ -1185,7 +1369,81 @@ export interface ServerInfo {
    * and everything for any other scope.
    */
   clear?: ClearScope[];
+  /**
+   * The server reads pages through a Chrome it opens with a profile of its own (`chrome` messages). Only viewers on
+   * this computer are told, as only they may use it. Missing from older servers and with `--no-chrome`.
+   */
+  chrome?: ChromeStatus;
 }
+
+/** The Chrome Capybara reads pages through, as `ServerInfo.chrome` tells a viewer on this computer. */
+export interface ChromeStatus {
+  /** Capybara's own Chrome: `idle` until a page is opened in it, `starting` while it starts, `open` while it runs. */
+  state: 'idle' | 'starting' | 'open';
+  /** The browsers read now: Capybara's own, one given with `--chrome-endpoint`, or one on an Android device. */
+  browsers: ChromeBrowserStatus[];
+  /** adb was found, so Android devices can be listed (`devices`). */
+  android?: boolean;
+}
+
+export interface ChromeBrowserStatus {
+  id: string;
+  kind: 'own' | 'endpoint' | 'android';
+  /** E.g. `Chrome 158`, or `WebView 158 · com.example.app` on Android. */
+  name: string;
+  /** The Android device, by its model. */
+  device?: string;
+  /** Tabs it reads now. */
+  tabs: number;
+}
+
+/** A tab of a browser Capybara reads, as `chrome` `tabs` lists them. */
+export interface ChromeTab {
+  /** `ChromeBrowserStatus.id` of its browser. */
+  browser: string;
+  targetId: string;
+  url: string;
+  title: string;
+  /** Capybara reads it already. */
+  watched: boolean;
+}
+
+/** A browser or an app's WebView that can be debugged on an Android device, as `chrome` `devices` lists them. */
+export interface AndroidTarget {
+  serial: string;
+  /** The device's model. */
+  device: string;
+  /** Its DevTools socket on the device, to give back to `android`. */
+  socket: string;
+  /** `Chrome`, or `WebView` and the app's package. */
+  name: string;
+}
+
+/**
+ * What a viewer on this computer asks of the Chrome Capybara reads pages through. `open` opens a page in a new tab of
+ * Capybara's Chrome, starting it first; `tabs` lists the tabs of the browsers it reads (`ChromeTab[]`) and `watch`
+ * starts reading one; `close` closes Capybara's Chrome; `devices` lists what can be read on Android devices
+ * (`AndroidTarget[]`) and `android` starts reading one. A page read through Chrome reloads through `app.reload`.
+ */
+export type ChromeAction =
+  | { kind: 'open'; url: string }
+  | { kind: 'tabs' }
+  | { kind: 'watch'; browser: string; targetId: string }
+  | { kind: 'close' }
+  | { kind: 'devices' }
+  | { kind: 'android'; serial: string; socket: string };
+
+/**
+ * What a viewer on this computer asks of a session's page through Capybara's DevTools connection to it (`t: 'perf'`),
+ * answered with a `CommandResult`. Any viewer may watch (`monitor`); only one on this computer may slow a page down.
+ */
+export type PerfAction =
+  /** Changes the conditions given and keeps the rest; `cpu: 1` and `network: 'off'` turn those off. Answered with the new `PerfConditions`. */
+  | { kind: 'conditions'; cpu?: number; network?: PerfNetworkPreset | 'off'; cacheDisabled?: boolean; overlays?: PerfOverlay[] }
+  /** Back to full speed, without overlays. */
+  | { kind: 'reset' }
+  /** Samples `perf.samples` (source `chrome`) once a second until `ttl` ms from now, at most 60 s; answered with `{ until }`. */
+  | { kind: 'monitor'; ttl: number };
 
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
 export interface DiagnosisCheck {
@@ -1247,7 +1505,14 @@ export type ViewerToServer =
    */
   | { t: 'attach'; id: string; uri: string }
   /** Stop the server, as Ctrl+C in its terminal would. Answered with a CommandResult before the server closes. */
-  | { t: 'stop'; id: string };
+  | { t: 'stop'; id: string }
+  /**
+   * Control the Chrome Capybara reads pages through (`ServerInfo.chrome`). The server takes it only from a viewer on
+   * this computer and answers with a CommandResult.
+   */
+  | { t: 'chrome'; id: string; action: ChromeAction }
+  /** Answered with a `CommandResult`; for sessions whose page Capybara reads through the DevTools protocol. */
+  | { t: 'perf'; id: string; sessionId: string; action: PerfAction };
 
 export type ServerToViewer =
   /** `baselines` are the performance baselines kept, by `perfAppKey`; missing from older servers. */
@@ -1264,10 +1529,13 @@ export type ServerToViewer =
   | { t: 'cleared'; sessionId: string; scope?: ClearScope }
   | CommandResult;
 
+export * from './browser-issues.js';
 export * from './dart-stack.js';
 export * from './js-stack.js';
 export * from './limits.js';
+export * from './network-groups.js';
 export * from './operation.js';
+export * from './perf-conditions.js';
 export * from './perf-insights.js';
 export * from './perf-model.js';
 export * from './perf-timeline.js';
@@ -1276,5 +1544,6 @@ export * from './render-why.js';
 export * from './session-model.js';
 export * from './sse.js';
 export * from './state-model.js';
+export * from './storage-model.js';
 export * from './values.js';
 export * from './versions.js';

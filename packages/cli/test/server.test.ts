@@ -783,6 +783,34 @@ describe('access control', () => {
     expect(attached).toEqual(['http://127.0.0.1:50300/abc=/']);
   });
 
+  it.skipIf(!lan)('lets other devices watch a page but only this machine slow it down, even with remote UI', async () => {
+    await start({ remoteUi: true });
+    const asked: unknown[] = [];
+    server!.setPerfControl('page-1', {
+      act: async (action) => {
+        asked.push(action);
+        return action.kind === 'monitor' ? { until: 1 } : { cpu: 4, since: 1 };
+      },
+    });
+    const mine = viewer();
+    await mine.opened;
+    const device = connect('/viewer', { origin: `http://127.0.0.1:${port}` }, { localAddress: lan });
+    await device.opened;
+    device.send({ t: 'perf', id: 'd1', sessionId: 'page-1', action: { kind: 'conditions', cpu: 4 } });
+    expect(await device.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'd1', ok: false, error: 'Only the computer Capybara runs on can slow a page down' });
+    device.send({ t: 'perf', id: 'd2', sessionId: 'page-1', action: { kind: 'monitor', ttl: 15_000 } });
+    expect(await device.next((m) => m.t === 'result' && m.id === 'd2')).toEqual({ t: 'result', id: 'd2', ok: true, result: { until: 1 } });
+    mine.send({ t: 'perf', id: 'm1', sessionId: 'page-1', action: { kind: 'conditions', cpu: 4 } });
+    expect(await mine.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'm1', ok: true, result: { cpu: 4, since: 1 } });
+    expect(asked).toEqual([{ kind: 'monitor', ttl: 15_000 }, { kind: 'conditions', cpu: 4 }]);
+    // A session Capybara reads no page of, and one whose page went.
+    mine.send({ t: 'perf', id: 'm2', sessionId: 'app-1', action: { kind: 'reset' } });
+    expect(await mine.next((m) => m.t === 'result' && m.id === 'm2')).toMatchObject({ ok: false, error: 'The app is not connected' });
+    server!.setPerfControl('page-1', undefined);
+    mine.send({ t: 'perf', id: 'm3', sessionId: 'page-1', action: { kind: 'reset' } });
+    expect(await mine.next((m) => m.t === 'result' && m.id === 'm3')).toMatchObject({ ok: false });
+  });
+
   it.skipIf(!lan)('lets other devices in and out as remote UI is turned on and off while running', async () => {
     await start();
     const elsewhere = { localAddress: lan };
@@ -1081,5 +1109,146 @@ describe('a performance baseline', () => {
     ui.send({ t: 'baseline', id: 'b2', sessionId: 'nope' });
     expect(await ui.next((m) => m.t === 'result' && m.id === 'b2')).toMatchObject({ ok: false, error: 'This session is gone' });
     expect(ui.messages.some((m) => m.t === 'baseline')).toBe(false);
+  });
+});
+
+describe('sources that join a session', () => {
+  it('answer the commands of the plugins they name, while the app answers the rest', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const app = connect('/client');
+    await app.opened;
+    app.send({ t: 'hello', protocol: 1, session: { ...session(), plugins: ['console', 'storage'] } });
+    await app.next((m) => m.t === 'welcome');
+    const asked: unknown[] = [];
+    const sink = server!.join('app-1', {
+      plugins: ['browser'],
+      onCommand: async (plugin, method, params) => {
+        asked.push([plugin, method, params]);
+        if (method === 'fail') throw new Error('Not here');
+        return { cookies: 2 };
+      },
+    })!;
+    const joined = await ui.next((m) => m.t === 'session' && m.session.info.plugins?.includes('browser'));
+    expect(joined.session.info.plugins).toEqual(['console', 'storage', 'browser']);
+
+    ui.send({ t: 'command', id: 'c1', sessionId: 'app-1', plugin: 'browser', method: 'cookies', params: { url: 'x' } });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'c1')).toEqual({ t: 'result', id: 'c1', ok: true, result: { cookies: 2 } });
+    ui.send({ t: 'command', id: 'c2', sessionId: 'app-1', plugin: 'browser', method: 'fail' });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'c2')).toEqual({ t: 'result', id: 'c2', ok: false, error: 'Not here' });
+    expect(asked).toEqual([
+      ['browser', 'cookies', { url: 'x' }],
+      ['browser', 'fail', undefined],
+    ]);
+
+    // The app's own plugins still go to the app.
+    ui.send({ t: 'command', id: 'c3', sessionId: 'app-1', plugin: 'storage', method: 'list' });
+    const command = await app.next((m) => m.t === 'command');
+    expect(command).toMatchObject({ plugin: 'storage', method: 'list' });
+    app.send({ t: 'result', id: command.id, ok: true, result: [] });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'c3')).toMatchObject({ ok: true, result: [] });
+
+    sink.close();
+    await ui.next((m) => m.t === 'session' && !m.session.info.plugins?.includes('browser'));
+    ui.send({ t: 'command', id: 'c4', sessionId: 'app-1', plugin: 'browser', method: 'cookies' });
+    const after = await app.next((m) => m.t === 'command' && m.plugin === 'browser');
+    expect(after.method).toBe('cookies');
+  });
+
+  it('say what they record with the session, and learn that the viewer asking is on this computer', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    const from: unknown[] = [];
+    const noted = server!.join('app-1', { note: 'Fetch requests come from the SDK.' })!;
+    expect((await ui.next((m) => m.t === 'session' && m.session.notes)).session.notes).toEqual(['Fetch requests come from the SDK.']);
+    server!.join('app-1', {
+      plugins: ['browser'],
+      onCommand: async (_plugin, _method, _params, asker) => {
+        from.push(asker);
+        return null;
+      },
+    });
+    ui.send({ t: 'command', id: 'c1', sessionId: 'app-1', plugin: 'browser', method: 'list' });
+    await ui.next((m) => m.t === 'result' && m.id === 'c1');
+    expect(from).toEqual([{ local: true }]);
+    ui.send({ t: 'command', id: 'c2', sessionId: 'app-1', plugin: 'storage', method: 'list' });
+    expect(await app.next((m) => m.t === 'command')).toMatchObject({ plugin: 'storage', local: true });
+    noted.close();
+    expect((await ui.next((m) => m.t === 'session' && !m.session.notes)).session.notes).toBeUndefined();
+  });
+
+  it('leave the plugins of an app that lists none as they were', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectApp();
+    server!.join('app-1', { plugins: ['browser'], onCommand: async () => null });
+    const meta = await ui.next((m) => m.t === 'session' && m.session.info.id === 'app-1');
+    expect(meta.session.info.plugins).toBeUndefined();
+  });
+});
+
+describe('the Chrome pages are read through', () => {
+  const control = () => {
+    const actions: unknown[] = [];
+    let listener: (() => void) | undefined;
+    let state: 'idle' | 'open' = 'idle';
+    return {
+      actions,
+      set(next: 'idle' | 'open') {
+        state = next;
+        listener?.();
+      },
+      control: {
+        status: () => ({ state, browsers: state === 'open' ? [{ id: 'b1', kind: 'own' as const, name: 'Chrome 158', tabs: 1 }] : [] }),
+        act: async (action: unknown) => {
+          actions.push(action);
+          if ((action as { kind: string }).kind === 'close') throw new Error('Nothing to close');
+          return { targetId: 'T1' };
+        },
+        subscribe(next: () => void) {
+          listener = next;
+          return () => (listener = undefined);
+        },
+      },
+    };
+  };
+
+  it('is told to viewers on this computer, kept up to date, and used through chrome messages', async () => {
+    await start();
+    const chrome = control();
+    server!.setChrome(chrome.control);
+    const ui = viewer();
+    await ui.opened;
+    expect((await ui.next((m) => m.t === 'init')).server.chrome).toEqual({ state: 'idle', browsers: [] });
+    chrome.set('open');
+    const update = await ui.next((m) => m.t === 'server' && m.server.chrome?.state === 'open');
+    expect(update.server.chrome.browsers).toEqual([{ id: 'b1', kind: 'own', name: 'Chrome 158', tabs: 1 }]);
+
+    ui.send({ t: 'chrome', id: 'o1', action: { kind: 'open', url: 'http://localhost:5173/' } });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'o1')).toEqual({ t: 'result', id: 'o1', ok: true, result: { targetId: 'T1' } });
+    ui.send({ t: 'chrome', id: 'o2', action: { kind: 'close' } });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'o2')).toEqual({ t: 'result', id: 'o2', ok: false, error: 'Nothing to close' });
+    expect(chrome.actions).toEqual([{ kind: 'open', url: 'http://localhost:5173/' }, { kind: 'close' }]);
+
+    server!.setChrome(undefined);
+    await ui.next((m) => m.t === 'server' && m.server.chrome === undefined);
+    ui.send({ t: 'chrome', id: 'o3', action: { kind: 'tabs' } });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'o3')).toMatchObject({ ok: false, error: 'Reading pages through Chrome is turned off' });
+  });
+
+  it.skipIf(!lan)('is neither told to nor used by other devices, even with remote UI', async () => {
+    await start({ remoteUi: true });
+    const chrome = control();
+    server!.setChrome(chrome.control);
+    const device = connect('/viewer', { origin: `http://127.0.0.1:${port}` }, { localAddress: lan });
+    await device.opened;
+    expect((await device.next((m) => m.t === 'init')).server.chrome).toBeUndefined();
+    device.send({ t: 'chrome', id: 'd1', action: { kind: 'open', url: 'http://localhost:5173/' } });
+    expect(await device.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'd1', ok: false, error: 'Only the computer Capybara runs on can use its Chrome' });
+    expect(chrome.actions).toEqual([]);
   });
 });

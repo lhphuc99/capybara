@@ -15,6 +15,8 @@ import {
   perfAppKey,
   perfInsights,
   wholePage,
+  type ChromeAction,
+  type ChromeStatus,
   type ClientToServer,
   type ClearScope,
   type CodeSitePayload,
@@ -24,6 +26,7 @@ import {
   type EventOf,
   type EventPayloads,
   type LatestVersions,
+  type PerfAction,
   type PerfBaseline,
   type ServerInfo,
   type ServerToClient,
@@ -44,6 +47,8 @@ import { localWebOrigin, needsSymbolication, symbolicateEvents } from './symboli
 export { reverseAndroidPorts } from './adb.js';
 export { DEFAULT_METRO_PORTS, startMetroBridge, type MetroBridge, type MetroBridgeOptions } from './metro.js';
 export { startFlutterBridge, type FlutterBridge, type FlutterBridgeOptions } from './flutter.js';
+export { startChromeBridge, type ChromeBridge, type ChromeBridgeOptions } from './chrome.js';
+export { capybaraDataDir } from './data-dir.js';
 export { fetchLatestVersions } from './updates.js';
 
 export interface ServerOptions {
@@ -121,6 +126,29 @@ export interface RecordedSession {
   address?: string;
 }
 
+/** What a source that joins a session answers itself: commands of these plugins go to it instead of the app. */
+export interface JoinOptions {
+  plugins?: string[];
+  /** `from.local`: the viewer that asked runs on this computer. */
+  onCommand?(plugin: string, method: string, params: unknown, from: { local: boolean }): Promise<unknown>;
+  /** What viewers should know of what the source records, shown with the session (`SessionMeta.notes`). */
+  note?: string;
+}
+
+/** What reads pages through Chrome, as the server lets viewers on this computer use it (`ServerInfo.chrome`). */
+export interface ChromeControl {
+  status(): ChromeStatus;
+  act(action: ChromeAction): Promise<unknown>;
+  /** Calls `listener` whenever `status()` changes; returns how to stop. */
+  subscribe(listener: () => void): () => void;
+}
+
+/** What changes how a session's page runs, through Capybara's DevTools connection to it (`t: 'perf'`). */
+export interface PerfControl {
+  /** Asked by any viewer for `monitor`; by one on this computer for the rest. */
+  act(action: PerfAction): Promise<unknown>;
+}
+
 /** Adds events to a session from inside this process, e.g. what a bridge measures on a page that runs the SDK. */
 export interface SessionSink {
   emit<K extends EventKind>(kind: K, payload: EventPayloads[K], ts?: number): void;
@@ -145,8 +173,20 @@ export interface CapybaraServer {
   /**
    * A second source for a session an app opened, numbered after the app's events; undefined when there is no such
    * session. Only code in this process can join: apps on the network reach `/client`, where one socket owns a session.
+   * A source that answers commands names their plugins in `options`; viewers then see the session with them.
    */
-  join(sessionId: string): SessionSink | undefined;
+  join(sessionId: string, options?: JoinOptions): SessionSink | undefined;
+  /** What reads pages through Chrome, so viewers on this computer can open pages and choose tabs. Undefined when it is off. */
+  setChrome(control: ChromeControl | undefined): void;
+  /** What slows a session's page down and watches it; undefined once it no longer can, as when the page went. */
+  setPerfControl(sessionId: string, control: PerfControl | undefined): void;
+}
+
+/** A source that joined a session, answering the commands of its plugins. */
+interface Joined {
+  plugins: string[];
+  onCommand?(plugin: string, method: string, params: unknown, from: { local: boolean }): Promise<unknown>;
+  note?: string;
 }
 
 interface Session {
@@ -191,6 +231,8 @@ interface Session {
   sites: Map<number, SiteEvents>;
   /** What the session's sites are mapped with, made when its first site comes. */
   siteContext?: SiteContext;
+  /** Sources that joined it and answer commands themselves. */
+  joined?: Joined[];
 }
 
 interface SiteEvents {
@@ -262,6 +304,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
 
   let remoteUi = options.remoteUi === true;
   let flutterAttach: ((uri: string) => Promise<{ appName: string }>) | undefined;
+  let chrome: { control: ChromeControl; unsubscribe: () => void } | undefined;
+  const perfControls = new Map<string, PerfControl>();
   const mayView = (req: http.IncomingMessage) => remoteUi || isLocalConnection(req.socket);
   /** Whether each viewer is on this machine, so others can be let go when remote UI is turned off. */
   const localViewers = new WeakMap<WebSocket, boolean>();
@@ -343,7 +387,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   };
 
   const meta = (s: Session): SessionMeta => ({
-    info: s.info,
+    info: withJoinedPlugins(s),
     editable: localWebOrigin(s.info) !== undefined,
     connected: s.socket !== null,
     lastSeen: s.lastSeen,
@@ -358,6 +402,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       s.perf.pins.size +
       s.sites.size,
     ...(s.address && { address: s.address }),
+    ...(s.joined?.some((source) => source.note) && { notes: s.joined.flatMap((source) => (source.note ? [source.note] : [])) }),
   });
 
   // The UI skips events at or below the last seq it applied, so the lists must merge in seq order.
@@ -387,6 +432,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
     edit: viewer !== undefined && localViewers.get(viewer) === true,
     ...(options.log && viewer !== undefined && localViewers.get(viewer) === true && { log: options.log }),
     clear: [...CLEAR_SCOPES],
+    // The browser is the person's own: other devices are not told it is there.
+    ...(chrome && viewer !== undefined && localViewers.get(viewer) === true && { chrome: chrome.control.status() }),
   });
 
   const broadcastServer = () => {
@@ -677,6 +724,22 @@ export function createServer(options: ServerOptions): CapybaraServer {
 
   const forward = (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'command' }>) => {
     const session = sessions.get(message.sessionId);
+    const joined = session?.joined?.find((source) => source.plugins.includes(message.plugin) && source.onCommand);
+    if (joined?.onCommand) {
+      let answered = false;
+      const reply = (result: CommandResult) => {
+        if (answered) return;
+        answered = true;
+        clearTimeout(timer);
+        send(viewer, result);
+      };
+      const timer = setTimeout(() => reply({ t: 'result', id: message.id, ok: false, error: 'No answer in time' }), commandTimeout);
+      joined.onCommand(message.plugin, message.method, message.params, { local: localViewers.get(viewer) === true }).then(
+        (result) => reply({ t: 'result', id: message.id, ok: true, result }),
+        (error: unknown) => reply({ t: 'result', id: message.id, ok: false, error: error instanceof Error ? error.message : String(error) }),
+      );
+      return;
+    }
     if (!session?.socket || session.socket.readyState !== WebSocket.OPEN) {
       send(viewer, { t: 'result', id: message.id, ok: false, error: 'The app is not connected' });
       return;
@@ -688,7 +751,14 @@ export function createServer(options: ServerOptions): CapybaraServer {
       commandTimeout,
     );
     pending.set(id, { viewer, viewerId: message.id, sessionId: session.info.id, timer });
-    send(session.socket, { t: 'command', id, plugin: message.plugin, method: message.method, params: message.params });
+    send(session.socket, {
+      t: 'command',
+      id,
+      plugin: message.plugin,
+      method: message.method,
+      params: message.params,
+      ...(localViewers.get(viewer) === true && { local: true as const }),
+    });
   };
 
   // The address grants running code in the app: it is taken only from this computer and never stored or sent on.
@@ -699,6 +769,33 @@ export function createServer(options: ServerOptions): CapybaraServer {
     if (typeof message.uri !== 'string') return fail('No address given');
     try {
       const result = await flutterAttach(message.uri.trim());
+      send(viewer, { t: 'result', id: message.id, ok: true, result });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  // The browser holds the person's sites, and its socket runs code in any of them: only this computer may use it.
+  const chromeAction = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'chrome' }>) => {
+    const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    if (!localViewers.get(viewer)) return fail('Only the computer Capybara runs on can use its Chrome');
+    if (!chrome) return fail('Reading pages through Chrome is turned off');
+    try {
+      const result = await chrome.control.act(message.action);
+      send(viewer, { t: 'result', id: message.id, ok: true, result });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  // Slowing a page down changes the person's browser; watching it only reads numbers.
+  const perfAction = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'perf' }>) => {
+    const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    if (message.action?.kind !== 'monitor' && !localViewers.get(viewer)) return fail('Only the computer Capybara runs on can slow a page down');
+    const control = perfControls.get(message.sessionId);
+    if (!control) return fail(sessions.get(message.sessionId)?.socket ? 'Capybara cannot slow this app down' : 'The app is not connected');
+    try {
+      const result = await control.act(message.action);
       send(viewer, { t: 'result', id: message.id, ok: true, result });
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error));
@@ -871,6 +968,12 @@ export function createServer(options: ServerOptions): CapybaraServer {
         case 'stop':
           stop(ws, message);
           break;
+        case 'chrome':
+          void chromeAction(ws, message);
+          break;
+        case 'perf':
+          void perfAction(ws, message);
+          break;
         case 'locate':
           void locate(ws, message);
           break;
@@ -956,6 +1059,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       new Promise((resolve) => {
         closed = true;
         closing.abort();
+        chrome?.unsubscribe();
         clearInterval(heartbeat);
         clearInterval(latestTimer);
         for (const command of pending.values()) clearTimeout(command.timer);
@@ -983,6 +1087,18 @@ export function createServer(options: ServerOptions): CapybaraServer {
       broadcastServer();
     },
 
+    setPerfControl(sessionId, control) {
+      if (control) perfControls.set(sessionId, control);
+      else perfControls.delete(sessionId);
+    },
+
+    setChrome(control) {
+      if (chrome?.control === control) return;
+      chrome?.unsubscribe();
+      chrome = control ? { control, unsubscribe: control.subscribe(broadcastServer) } : undefined;
+      broadcastServer();
+    },
+
     recorded: () =>
       [...sessions.values()].map((s) => ({
         info: s.info,
@@ -993,9 +1109,18 @@ export function createServer(options: ServerOptions): CapybaraServer {
         ...(s.address && { address: s.address }),
       })),
 
-    join(sessionId) {
+    join(sessionId, joinOptions) {
       const session = sessions.get(sessionId);
       if (!session) return undefined;
+      const answers = joinOptions?.onCommand !== undefined && (joinOptions.plugins?.length ?? 0) > 0;
+      const source: Joined | undefined =
+        answers || joinOptions?.note
+          ? { plugins: answers ? joinOptions!.plugins! : [], ...(answers && { onCommand: joinOptions!.onCommand }), ...(joinOptions?.note && { note: joinOptions.note }) }
+          : undefined;
+      if (source) {
+        session.joined = [...(session.joined ?? []), source];
+        broadcast({ t: 'session', session: meta(session) });
+      }
       let batch: CapybaraEvent[] = [];
       let timer: ReturnType<typeof setTimeout> | undefined;
       let open = true;
@@ -1020,10 +1145,22 @@ export function createServer(options: ServerOptions): CapybaraServer {
           open = false;
           clearTimeout(timer);
           flush();
+          if (source && session.joined?.includes(source)) {
+            session.joined = session.joined.filter((one) => one !== source);
+            if (sessions.get(sessionId) === session) broadcast({ t: 'session', session: meta(session) });
+          }
         },
       };
     },
   };
+}
+
+/** The session as viewers see it: with the plugins of the sources that joined it, when the app lists its own. */
+function withJoinedPlugins(session: Session): SessionInfo {
+  const own = session.info.plugins;
+  if (!own || !session.joined?.length) return session.info;
+  const plugins = [...new Set([...own, ...session.joined.flatMap((source) => source.plugins)])];
+  return plugins.length === own.length ? session.info : { ...session.info, plugins };
 }
 
 /** In the order viewers list them. */

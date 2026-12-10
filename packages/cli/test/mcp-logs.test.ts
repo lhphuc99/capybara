@@ -13,6 +13,11 @@ describe('logText', () => {
     expect(logText(entry(3, { args: [[{ a: 1 }]], depth: 1, method: 'table' }), redact, true)).toMatch(/^#3 \S+ LOG {5}\[\{…\}\]\n {4}\[\n/);
   });
 
+  it('marks what the browser itself reported, with the request it is about', () => {
+    const line = logText(entry(4, { level: 'error', source: 'browser', args: ["Access to fetch at 'http://api.localhost/cart' has been blocked by CORS policy"], request: '42.1' }), redact, false);
+    expect(line).toMatch(/^#4 \S+ ERROR \(browser\) Access to fetch at 'http:\/\/api.localhost\/cart' has been blocked by CORS policy \[request 42.1\]$/);
+  });
+
   it('lists the top of the stack of console.trace(), whose error has no message', () => {
     const trace = { $t: 'error' as const, name: 'Trace', message: '', stack: 'Trace\n    at where (/app/App.tsx:2:3)\n    at onPress (/app/App.tsx:9:1)' };
     expect(logText(entry(1, { args: ['here', trace], method: 'trace' }), redact, false).split('\n')).toEqual([

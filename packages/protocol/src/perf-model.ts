@@ -21,6 +21,7 @@ import type {
   SourcePosition,
 } from './index.js';
 import { PERF_MAX_NOT_RESTORED, PERF_MAX_PAGE_FONTS, PERF_MAX_PAGE_IMAGES } from './limits.js';
+import { conditionsAt, conditionsLabel } from './perf-conditions.js';
 import { sumWhy, type PerfRenderWhy } from './render-why.js';
 
 // What a session's `perf.*` events add up to, as the UI shows it and `capybara mcp` reports it.
@@ -509,6 +510,8 @@ export interface PerfBaselineInteraction {
   inputDelay: number;
   processing: number;
   presentation: number;
+  /** What Capybara slowed the page down with then (`conditionsLabel`); missing at full speed. */
+  conditions?: string;
 }
 
 export interface PerfBaseline {
@@ -534,6 +537,8 @@ export interface PerfBaseline {
   shift?: { at: number; after?: Array<PerfBaselineKey & { start: number; duration?: number }> };
   /** What there was to fix then, by `PerfInsight.id`: one gone since is fixed, once its metric was measured again. */
   insights?: string[];
+  /** What Capybara slowed the page down with as each Web Vital was measured (`conditionsLabel`); missing at full speed. */
+  conditions?: Partial<Record<PerfMetricName, string>>;
 }
 
 /** What tells an interaction of the baseline: `interactionKey`, and `interactionLabelKey` when it has one. */
@@ -579,11 +584,41 @@ const keysOf = (entry: Pick<PerfInteractionPayload, 'type' | 'target'>): PerfBas
   return key ? { key, ...(label && { label }), name: nameOf(entry.target!.selector, entry.target!.text) } : undefined;
 };
 
+/**
+ * What Capybara slowed the page down with as it measured what it did at a page time (`conditionsLabel`): '' at full
+ * speed. Without the page's clock, the conditions set last.
+ */
+export function measuredUnder(slice: Pick<PerfSlice, 'env'>, pageTime: number): string {
+  const env = slice.env.chrome;
+  if (!env?.conditions) return '';
+  const origin = (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  return conditionsLabel(conditionsAt(env, origin === undefined ? Number.POSITIVE_INFINITY : origin + pageTime));
+}
+
+/**
+ * When a Web Vital was measured, in page time: as its navigation started (`start`) for those of a load, at the
+ * moment for INP and CLS.
+ */
+function metricTime(metric: PerfMetricEntry | undefined, start = 0): number {
+  if (metric?.name === 'INP' || metric?.name === 'CLS') return metric.attribution?.time ?? start;
+  return start;
+}
+
+/** What Capybara slowed the page down with as it measured a Web Vital (`conditionsLabel`): '' at full speed. */
+export function metricConditions(slice: Pick<PerfSlice, 'env'>, metric: PerfMetricEntry, start = 0): string {
+  return measuredUnder(slice, metricTime(metric, start));
+}
+
 /** What a session measures now, to compare with after a change. `seq` is the last event the slice was made of. */
 export function baselineOf(slice: PerfSlice, taken: Pick<PerfBaseline, 'at' | 'session' | 'seq' | 'url'>): PerfBaseline {
   const page = wholePage(slice);
   const metrics: PerfBaseline['metrics'] = {};
-  for (const metric of Object.values(page?.metrics ?? {})) metrics[metric.name] = metric.value;
+  const conditions: NonNullable<PerfBaseline['conditions']> = {};
+  for (const metric of Object.values(page?.metrics ?? {})) {
+    metrics[metric.name] = metric.value;
+    const under = measuredUnder(slice, metricTime(metric));
+    if (under) conditions[metric.name] = under;
+  }
   const pressed = inpInteraction(slice.interactions, page?.metrics.INP);
   // Past what the list keeps, or cleared: INP itself still names the element, as the list would have.
   const named = page?.metrics.INP?.attribution;
@@ -608,11 +643,28 @@ export function baselineOf(slice: PerfSlice, taken: Pick<PerfBaseline, 'at' | 's
     const key = interactionKey(entry);
     if (!key || (slowest.get(key)?.duration ?? -1) >= entry.duration) continue;
     const label = interactionLabelKey(entry);
-    slowest.set(key, { key, ...(label && { label }), duration: entry.duration, inputDelay: entry.inputDelay, processing: entry.processing, presentation: entry.presentation });
+    const under = measuredUnder(slice, entry.start);
+    slowest.set(key, {
+      key,
+      ...(label && { label }),
+      duration: entry.duration,
+      inputDelay: entry.inputDelay,
+      processing: entry.processing,
+      presentation: entry.presentation,
+      ...(under && { conditions: under }),
+    });
   }
   const interactions = [...slowest.values()].sort((a, b) => b.duration - a.duration).slice(0, PERF_MAX_BASELINE_INTERACTIONS);
   const build = (slice.env.sdk ?? slice.env.chrome)?.build;
-  return { ...taken, ...(build && { build }), metrics, interactions, ...(inp && { inp }), ...(shift && { shift }) };
+  return {
+    ...taken,
+    ...(build && { build }),
+    metrics,
+    interactions,
+    ...(inp && { inp }),
+    ...(shift && { shift }),
+    ...(Object.keys(conditions).length > 0 && { conditions }),
+  };
 }
 
 /** The latest page time a session is known to have reached, from what it recorded. */
@@ -643,6 +695,12 @@ function redo(wait: string, wanted: PerfBaselineKey[]): PerfBaselineWait {
   return { wait: `${wait} (${names.join(', ')})`, hint: `${verb} ${names[0]} again${names.length > 1 ? ` (+${names.length - 1})` : ''} to compare` };
 }
 
+/** The baseline and the page were measured under different conditions, so their numbers do not compare. */
+function underOther(then: string, now: string): PerfBaselineWait {
+  const baseline = then ? `at ${then}` : 'at full speed';
+  return { wait: `measure it as the baseline was, ${baseline} (now ${now || 'full speed'})`, hint: `baseline ${baseline}` };
+}
+
 /** Asks for the page to run until a page time, in ms: what shifted it then took that long. */
 function runUntil(time: number): PerfBaselineWait {
   const seconds = Math.ceil(time / 1_000);
@@ -659,6 +717,19 @@ function runUntil(time: number): PerfBaselineWait {
  * got faster.
  */
 export function baselineMetric(
+  slice: PerfSlice,
+  baseline: PerfBaseline,
+  session: { id: string; url?: string },
+  name: PerfMetricName,
+): { value: number } | PerfBaselineWait | undefined {
+  const found = comparedMetric(slice, baseline, session, name);
+  if (!found || !('value' in found)) return found;
+  const then = baseline.conditions?.[name] ?? '';
+  const now = measuredUnder(slice, metricTime(wholePage(slice)?.metrics[name]));
+  return then === now ? found : underOther(then, now);
+}
+
+function comparedMetric(
   slice: PerfSlice,
   baseline: PerfBaseline,
   session: { id: string; url?: string },
@@ -729,6 +800,20 @@ export function baselineInteraction(
   // Only when it can be one element: two buttons may say the same.
   const alike = baseline.interactions.filter((known) => known.label === label);
   return alike.length === 1 ? alike[0] : undefined;
+}
+
+/**
+ * The baseline's measurement of an interaction was taken under other conditions than this one (`baseline` and `now`
+ * as `conditionsLabel`), so the two do not compare; undefined when they do.
+ */
+export function interactionUnderOther(
+  slice: Pick<PerfSlice, 'env'>,
+  before: PerfBaselineInteraction,
+  entry: Pick<PerfInteractionPayload, 'start'>,
+): { baseline: string; now: string } | undefined {
+  const baseline = before.conditions ?? '';
+  const now = measuredUnder(slice, entry.start);
+  return baseline === now ? undefined : { baseline, now };
 }
 
 /**

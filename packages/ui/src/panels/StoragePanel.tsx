@@ -1,18 +1,20 @@
 import {
   FLUTTER_VM_SDK,
   isPubPackage,
+  mergeAdapters,
   METRO_SDK,
   preview,
   type StorageAdapterInfo,
   type StorageEntries,
   type StorageEntry,
+  type StorageField,
 } from '@capybara-devtools/protocol';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { EmptyPanel } from '../components/EmptyMessage';
 import { ColumnHandle, ResizeHandle, useColumnWidth, usePaneWidth } from '../components/ResizeHandle';
 import { SearchInput } from '../components/SearchInput';
 import { ValueEditor } from '../components/ValueEditor';
-import { storageCommand } from '../connection';
+import { adapterCommand, command, storageCommand } from '../connection';
 import { formatBytes, makeMatcher, parseJson } from '../format';
 import { focusOnMount, useListKeys } from '../listKeys';
 import type { SessionState } from '../store';
@@ -25,6 +27,8 @@ function StorageBrowser({ session }: { session: SessionState }) {
   const sessionId = session.meta.info.id;
   const viaMetro = session.meta.info.sdk.name === METRO_SDK;
   const connected = session.meta.connected;
+  // Capybara's Chrome reads beside the page's SDK what it cannot, as HttpOnly cookies.
+  const beside = session.meta.info.plugins?.includes('browser') === true;
   const [adapters, setAdapters] = useState<StorageAdapterInfo[] | null>(null);
   const [adapterId, setAdapterId] = useState<string | null>(null);
   const [listing, setListing] = useState<StorageEntries | null>(null);
@@ -36,6 +40,7 @@ function StorageBrowser({ session }: { session: SessionState }) {
   const [reloadToken, setReloadToken] = useState(0);
   const [scanToken, setScanToken] = useState(0);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [poll, setPoll] = useState(0);
   const layoutRef = useRef<HTMLDivElement>(null);
   const pane = usePaneWidth('capybara:pane:storage', 40);
   const nav = useColumnWidth('capybara:column:storage-stores');
@@ -48,7 +53,10 @@ function StorageBrowser({ session }: { session: SessionState }) {
   const timerRef = useRef<number | undefined>(undefined);
   const seenRef = useRef<{ adapterId: string | null; reloadToken: number }>({ adapterId: null, reloadToken: 0 });
   const adapter = adapters?.find((a) => a.id === adapterId);
+  const adaptersRef = useRef(adapters);
+  adaptersRef.current = adapters;
   const columns = adapter?.columns?.length ? adapter.columns : undefined;
+  const valueColumn = adapter?.valueColumn === true;
   const version = adapterId ? (session.storageVersions[adapterId] ?? 0) : 0;
 
   useEffect(() => {
@@ -58,8 +66,9 @@ function StorageBrowser({ session }: { session: SessionState }) {
     setAdapterId(null);
     if (!connected) return;
     let cancelled = false;
-    storageCommand(sessionId, 'list', undefined).then(
-      (list) => {
+    Promise.all([storageCommand(sessionId, 'list', undefined), beside ? command<StorageAdapterInfo[]>(sessionId, 'browser', 'list').catch(() => []) : []]).then(
+      ([app, chrome]) => {
+        const list = mergeAdapters(app, chrome);
         if (cancelled) return;
         setAdapters(list);
         setAdapterId((current) => (current && list.some((a) => a.id === current) ? current : (list[0]?.id ?? null)));
@@ -71,7 +80,7 @@ function StorageBrowser({ session }: { session: SessionState }) {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, connected, scanToken]);
+  }, [sessionId, connected, scanToken, beside]);
 
   useEffect(() => {
     const seen = seenRef.current;
@@ -88,7 +97,7 @@ function StorageBrowser({ session }: { session: SessionState }) {
         }
         if (request === requestRef.current) setLoading(false);
       };
-      storageCommand(sessionId, 'entries', { adapter }).then(
+      adapterCommand(sessionId, adaptersRef.current?.find((a) => a.id === adapter), 'entries', { adapter }).then(
         (result) =>
           settle(() => {
             setListing(result);
@@ -116,7 +125,15 @@ function StorageBrowser({ session }: { session: SessionState }) {
         load(active, true);
       }, 250);
     }
-  }, [sessionId, connected, adapterId, version, reloadToken]);
+  }, [sessionId, connected, adapterId, version, reloadToken, poll]);
+
+  // What changes unseen, as cookies a page's scripts write, is read again while shown.
+  const refresh = connected ? adapter?.refresh : undefined;
+  useEffect(() => {
+    if (!refresh) return;
+    const timer = window.setInterval(() => setPoll((n) => n + 1), refresh);
+    return () => window.clearInterval(timer);
+  }, [refresh, adapterId]);
 
   useEffect(
     () => () => {
@@ -150,7 +167,7 @@ function StorageBrowser({ session }: { session: SessionState }) {
   const loadMore = () => {
     if (!adapterId || !listing?.next) return;
     const shown = listing;
-    storageCommand(sessionId, 'entries', { adapter: adapterId, after: listing.next }).then(
+    adapterCommand(sessionId, adapter, 'entries', { adapter: adapterId, after: listing.next }).then(
       // Only onto the page it follows: a refresh may have come back since.
       (page) => setListing((current) => (current === shown ? { ...page, entries: [...shown.entries, ...page.entries] } : current)),
       (reason: Error) => setError(reason.message),
@@ -266,7 +283,7 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
             disabled={!listing || listing.total === 0}
             onClick={() => {
               if (window.confirm(`Remove every key in ${adapter.label}?`)) {
-                void run(() => storageCommand(sessionId, 'clear', { adapter: adapter.id }));
+                void run(() => adapterCommand(sessionId, adapter, 'clear', { adapter: adapter.id }));
               }
             }}
           >
@@ -279,7 +296,7 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
             className="btn danger"
             onClick={() => {
               if (window.confirm(adapter.drop!.warning)) {
-                void run(() => storageCommand(sessionId, 'drop', { adapter: adapter.id })).then((done) => {
+                void run(() => adapterCommand(sessionId, adapter, 'drop', { adapter: adapter.id })).then((done) => {
                   if (done) setScanToken((n) => n + 1);
                 });
               }
@@ -368,8 +385,12 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
             keyColumn.width || columns
               ? ({
                   ...(keyColumn.width && { '--key-width': `${keyColumn.width}px` }),
-                  // A store's own columns take the place of the value's preview.
-                  ...(columns && { '--entry-columns': `var(--key-width, minmax(140px, 1.6fr)) repeat(${columns.length}, minmax(0, 0.6fr)) 64px` }),
+                  // A store's own columns take the place of the value's preview, unless it shows both, as cookies do.
+                  ...(columns && {
+                    '--entry-columns': valueColumn
+                      ? `var(--key-width, minmax(90px, 1fr)) minmax(0, 1fr) repeat(${columns.length}, minmax(0, 0.9fr)) 56px`
+                      : `var(--key-width, minmax(140px, 1.6fr)) repeat(${columns.length}, minmax(0, 0.6fr)) 64px`,
+                  }),
                 } as CSSProperties)
               : undefined
           }
@@ -391,7 +412,8 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
                 label="Resize the key and value columns"
               />
             </span>
-            {columns ? columns.map((column) => <span key={column.id}>{column.label}</span>) : <span>Value</span>}
+            {(!columns || valueColumn) && <span>Value</span>}
+            {columns?.map((column) => <span key={column.id}>{column.label}</span>)}
             <span className="num">Size</span>
           </div>
           <div className="entry-body" ref={entryBodyRef} role="listbox" aria-label="Keys">
@@ -412,15 +434,12 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
                 <span className="entry-key" title={entry.keyLabel ?? entry.key}>
                   {entry.keyLabel ?? entry.key}
                 </span>
-                {columns ? (
-                  columns.map((column) => (
-                    <span key={column.id} className="entry-value">
-                      {String(entry.meta?.[column.id] ?? '')}
-                    </span>
-                  ))
-                ) : (
-                  <span className="entry-value">{shownValue(entry)}</span>
-                )}
+                {(!columns || valueColumn) && <span className="entry-value">{shownValue(entry)}</span>}
+                {columns?.map((column) => (
+                  <span key={column.id} className="entry-value">
+                    {String(entry.meta?.[column.id] ?? '')}
+                  </span>
+                ))}
                 <span className="num muted">{formatBytes(entry.size)}</span>
               </div>
             ))}
@@ -450,7 +469,7 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
             <NewEntry
               onCancel={() => setAdding(false)}
               onSave={async (key, value) => {
-                if (await run(() => storageCommand(sessionId, 'set', { adapter: adapter.id, key, value }))) {
+                if (await run(() => adapterCommand(sessionId, adapter, 'set', { adapter: adapter.id, key, value }))) {
                   setAdding(false);
                   setSelectedKey(key);
                 }
@@ -462,7 +481,10 @@ init({ storage: [asyncStorage(AsyncStorage), mmkvStorage(storage)] });`}</pre>
               sessionId={sessionId}
               adapter={adapter}
               entry={selectedEntry}
-              onChanged={reload}
+              onChanged={(key) => {
+                if (key) setSelectedKey(key);
+                reload();
+              }}
               onRemoved={() => {
                 setSelectedKey(null);
                 reload();
@@ -488,7 +510,8 @@ function StorageValue({
   sessionId: string;
   adapter: StorageAdapterInfo;
   entry: StorageEntry;
-  onChanged: () => void;
+  /** `key`: the entry's new key, when the change gave it another. */
+  onChanged: (key?: string) => void;
   onRemoved: () => void;
 }) {
   const [full, setFull] = useState<StorageEntry>(entry);
@@ -498,7 +521,7 @@ function StorageValue({
     setFull(entry);
     if (!entry.truncated && !adapter.paged) return;
     let cancelled = false;
-    storageCommand(sessionId, 'get', { adapter: adapter.id, key: entry.key }).then(
+    adapterCommand(sessionId, adapter, 'get', { adapter: adapter.id, key: entry.key }).then(
       (value) => {
         if (!cancelled && value) setFull(value);
       },
@@ -507,7 +530,7 @@ function StorageValue({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, adapter.id, adapter.paged, entry]);
+  }, [sessionId, adapter, entry]);
 
   const label = entry.keyLabel ?? entry.key;
   const editable = !adapter.readOnly && !full.readOnly;
@@ -523,22 +546,119 @@ function StorageValue({
       onSave={
         editable
           ? async (value) => {
-              await storageCommand(sessionId, 'set', { adapter: adapter.id, key: entry.key, value });
-              onChanged();
+              const result = await adapterCommand(sessionId, adapter, 'set', { adapter: adapter.id, key: entry.key, value });
+              onChanged(result?.key);
             }
           : undefined
       }
       onRemove={
         removable
           ? async () => {
-              await storageCommand(sessionId, 'remove', { adapter: adapter.id, key: entry.key });
+              await adapterCommand(sessionId, adapter, 'remove', { adapter: adapter.id, key: entry.key });
               onRemoved();
             }
           : undefined
       }
       removeLabel={adapter.removeAction?.label}
       removeConfirm={adapter.removeAction ? `${adapter.removeAction.label} ${label}? ${adapter.removeAction.warning}` : `Remove "${label}" from ${adapter.label}?`}
-    />
+    >
+      {adapter.fields?.length ? (
+        <EntryFields
+          key={full.key}
+          fields={adapter.fields}
+          meta={full.meta ?? {}}
+          editable={editable && !full.truncated}
+          onApply={async (meta) => {
+            if (!window.confirm(`Change the attributes of ${label}? A cookie the app relies on, set wrong, can sign it out.`)) return;
+            const result = await adapterCommand(sessionId, adapter, 'set', { adapter: adapter.id, key: entry.key, value: full.value ?? '', meta });
+            onChanged(result?.key);
+          }}
+        />
+      ) : null}
+    </ValueEditor>
+  );
+}
+
+/** The attributes of an entry a store lets a viewer set beside its value, as a cookie's Domain, HttpOnly or SameSite. */
+function EntryFields({
+  fields,
+  meta,
+  editable,
+  onApply,
+}: {
+  fields: StorageField[];
+  meta: Record<string, string | number | boolean>;
+  editable: boolean;
+  onApply: (meta: Record<string, string | boolean>) => Promise<void>;
+}) {
+  const initial = useMemo(
+    () => Object.fromEntries(fields.map((field) => [field.id, field.type === 'boolean' ? meta[field.id] === true : String(meta[field.id] ?? '')])) as Record<string, string | boolean>,
+    [fields, meta],
+  );
+  const [draft, setDraft] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const changed = fields.some((field) => draft[field.id] !== initial[field.id]);
+  const set = (id: string, value: string | boolean) => setDraft((current) => ({ ...current, [id]: value }));
+  const apply = async () => {
+    setBusy(true);
+    try {
+      await onApply(Object.fromEntries(fields.filter((field) => !field.readOnly && draft[field.id] !== initial[field.id]).map((field) => [field.id, draft[field.id]!])));
+      setError(null);
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="section entry-fields">
+      <h3>Attributes</h3>
+      <dl className="kv">
+        {fields.map((field) => {
+          const value = draft[field.id];
+          const id = `field-${field.id}`;
+          const control =
+            !editable || field.readOnly ? (
+              <span className={value === '' ? 'muted' : undefined}>{field.type === 'boolean' ? (value ? 'Yes' : 'No') : value || 'None'}</span>
+            ) : field.type === 'boolean' ? (
+              <label className="field-check" htmlFor={id}>
+                <input id={id} type="checkbox" checked={value === true} onChange={(event) => set(field.id, event.target.checked)} />
+                {field.hint}
+              </label>
+            ) : field.type === 'choice' ? (
+              <select id={id} className="field-input" value={String(value)} onChange={(event) => set(field.id, event.target.value)}>
+                {(field.choices ?? []).map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice || '(not set)'}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input id={id} className="field-input" value={String(value)} placeholder={field.hint} title={field.hint} spellCheck={false} onChange={(event) => set(field.id, event.target.value)} />
+            );
+          return (
+            <div key={field.id} className="kv-row">
+              <dt>
+                <label htmlFor={id}>{field.label}</label>
+              </dt>
+              <dd>{control}</dd>
+            </div>
+          );
+        })}
+      </dl>
+      {error && <p className="callout error">{error}</p>}
+      {editable && changed && (
+        <div className="editor-actions">
+          <button type="button" className="btn" onClick={() => setDraft(initial)} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn primary" onClick={apply} disabled={busy}>
+            Apply
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

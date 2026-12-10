@@ -1,6 +1,6 @@
-import { topComponents, type PerfEnvPayload, type PerfMetricName } from '@capybara-devtools/protocol';
-import { useEffect, useMemo, type ReactNode } from 'react';
-import { perfCommand } from '../../connection';
+import { measuredUnder, topComponents, type PerfEnvPayload, type PerfMetricName } from '@capybara-devtools/protocol';
+import { useEffect, useMemo, type CSSProperties, type ReactNode } from 'react';
+import { perfAction, perfCommand } from '../../connection';
 import { formatBytes } from '../../format';
 import {
   commitSearchText,
@@ -25,7 +25,7 @@ import { resourceKey, resourceName } from './Resources';
 import { shiftKey, shiftTarget } from './Shifts';
 import { timingKey } from './Timings';
 import { MetricExplain, Vitals } from './Vitals';
-import { filtered, supports, type PerfContext, type View } from './shared';
+import { ConditionsTag, filtered, supports, type PerfContext, type View } from './shared';
 
 const ROWS = 5;
 
@@ -92,6 +92,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
                 <span>{targetLabel(entry.target)}</span>
                 {entry.id === ctx.inpId && <span className="pf-tag accent">INP</span>}
                 <DeltaTag delta={interactionDelta(ctx, entry)} />
+                <ConditionsTag label={measuredUnder(ctx.slice, entry.start)} compact />
               </span>
               <PhaseBar parts={interactionParts(entry)} max={ixMax} ticks={[200]} />
               <Duration value={entry.duration} rating={rateInteraction(entry.duration)} />
@@ -234,33 +235,45 @@ function Panel({ title, note, rows, onAll, empty, children }: { title: string; n
 const LEASE_MS = 15_000;
 const RENEW_MS = 10_000;
 
-/** Numbers the page samples once a second, only while someone is looking at them. */
+/** Numbers the page, or Chrome of the page, samples once a second, only while someone is looking at them. */
 function Monitor({ ctx }: { ctx: PerfContext }) {
   const { sessionId, connected } = ctx;
   const sampling = ctx.env?.source === 'sdk';
+  // Chrome's own reading of a page Capybara reads through it: with the CPU, and for a page without the SDK.
+  const chrome = ctx.slice.env.chrome?.controls?.includes('monitor') === true;
 
   useEffect(() => {
-    if (!connected || !sampling) return;
-    const ask = () => void perfCommand(sessionId, 'monitor', { ttl: LEASE_MS }).catch(() => undefined);
+    if (!connected || (!sampling && !chrome)) return;
+    const ask = () => {
+      if (sampling) void perfCommand(sessionId, 'monitor', { ttl: LEASE_MS }).catch(() => undefined);
+      if (chrome) void perfAction(sessionId, { kind: 'monitor', ttl: LEASE_MS }).catch(() => undefined);
+    };
     ask();
     const timer = window.setInterval(ask, RENEW_MS);
     return () => window.clearInterval(timer);
-  }, [sessionId, connected, sampling]);
+  }, [sessionId, connected, sampling, chrome]);
 
-  const samples = useMemo(() => ctx.slice.samples.filter((sample) => sample.source === 'page').slice(-60), [ctx.slice.samples]);
-  if (!sampling) return null;
-  const series = (name: string) => samples.map((sample) => sample.values[name]).filter((value): value is number => typeof value === 'number');
-  const heap = series('jsHeap');
-  const nodes = series('domNodes');
-  const fps = series('fps');
+  const page = useMemo(() => ctx.slice.samples.filter((sample) => sample.source === 'page').slice(-60), [ctx.slice.samples]);
+  const browser = useMemo(() => ctx.slice.samples.filter((sample) => sample.source === 'chrome').slice(-60), [ctx.slice.samples]);
+  if (!sampling && !chrome) return null;
+  const series = (samples: typeof page, name: string) => samples.map((sample) => sample.values[name]).filter((value): value is number => typeof value === 'number');
+  const samples = chrome ? browser : page;
+  const heap = series(samples, 'jsHeap');
+  const nodes = series(samples, 'domNodes');
+  const fps = series(page, 'fps');
+  const cpu = series(browser, 'cpu');
+  const layouts = series(browser, 'layouts');
   const tiles: Array<{ name: string; values: number[]; value: string; min?: number; max?: number; none: string }> = [
+    ...(chrome ? [{ name: 'CPU', values: cpu, value: cpu.length ? `${Math.round(cpu.at(-1)!)}%` : '—', min: 0, max: 100, none: '' }] : []),
     { name: 'JS heap', values: heap, value: heap.length ? formatBytes(heap.at(-1)) : '—', none: 'Chromium only' },
     { name: 'DOM nodes', values: nodes, value: nodes.length ? nodes.at(-1)!.toLocaleString('en-US') : '—', min: 0, none: '' },
-    { name: 'Frame rate', values: fps, value: fps.length ? `${Math.round(fps.at(-1)!)} fps` : '—', min: 0, max: 64, none: 'while the page is visible' },
+    ...(sampling ? [{ name: 'Frame rate', values: fps, value: fps.length ? `${Math.round(fps.at(-1)!)} fps` : '—', min: 0, max: 64, none: 'while the page is visible' }] : []),
+    ...(chrome && !sampling ? [{ name: 'Layouts', values: layouts, value: layouts.length ? `${layouts.at(-1)} /s` : '—', min: 0, none: '' }] : []),
   ];
+  const any = chrome ? browser.length > 0 : page.length > 0;
 
   return (
-    <div className="pf-monitor">
+    <div className="pf-monitor" style={{ '--tiles': tiles.length } as CSSProperties}>
       <span className="pf-monitor-title">
         Monitor <span className="note">{connected ? 'while this tab is open · 1 sample/s' : 'the page is not connected'}</span>
       </span>
@@ -270,7 +283,7 @@ function Monitor({ ctx }: { ctx: PerfContext }) {
             <span>{tile.name}</span>
             <b>{tile.value}</b>
           </div>
-          {tile.values.length === 0 && samples.length > 0 ? (
+          {tile.values.length === 0 && any ? (
             <div className="pf-spark-none">{tile.none || 'not reported'}</div>
           ) : (
             <Sparkline values={tile.values} min={tile.min} max={tile.max ?? (tile.min === 0 ? Math.max(...tile.values, 1) * 1.1 : undefined)} />

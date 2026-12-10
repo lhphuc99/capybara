@@ -1,6 +1,11 @@
 import {
+  conditionsLabel,
   FLUTTER_VM_SDK,
   formatBytes,
+  PERF_CACHE_NOTE,
+  PERF_MAX_CPU_RATE,
+  type PerfAction,
+  type PerfConditions,
   isFlutterSession,
   readsWithoutSdk,
   sameApp,
@@ -32,7 +37,7 @@ export interface WriteToolContext {
   ) => Promise<{ store: StoreEntry; result: { summary: StateEntrySummary } }>;
 }
 
-export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, reload_app reloads a page or an app that runs the SDK, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on. set_performance_baseline changes nothing in the app: it keeps what a page measures now, so that get_performance says how each number changed after a fix; take it before changing code that is slow, and after the change reload_app reloads the page to measure it again.`;
+export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, reload_app reloads a page or an app that runs the SDK, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on. set_performance_baseline changes nothing in the app: it keeps what a page measures now, so that get_performance says how each number changed after a fix; take it before changing code that is slow, and after the change reload_app reloads the page to measure it again. set_performance_conditions slows a page read through Chrome down (CPU, network, cache) as a slower phone or connection would, through reloads until it is turned off; get_performance marks what was measured under it.`;
 
 const session = z.string().optional().describe('Session id from list_sessions. Defaults to the newest connected app, one on this computer first.');
 const adapter = z.string().describe('Store id from get_storage, e.g. localStorage or async-storage.');
@@ -86,7 +91,7 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
     return meta;
   };
   const findAdapter = async (meta: SessionMeta, id: string): Promise<StorageAdapterInfo> => {
-    const adapters = await connection.storage(meta.info.id, 'list', undefined);
+    const adapters = await connection.stores(meta);
     const found = adapters.find((candidate) => candidate.id === id);
     if (found) return found;
     if (adapters.length === 0) throw new Error(`${sessionHeader(meta)} has no storage Capybara can read.`);
@@ -113,10 +118,10 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
         const store = writable(await findAdapter(meta, args.adapter));
         if (store.paged) {
-          const existing = await connection.storage(meta.info.id, 'get', { adapter: store.id, key: args.key });
+          const existing = await connection.store(meta.info.id, store, 'get', { adapter: store.id, key: args.key });
           if (existing?.readOnly) throw new Error(`${args.key} holds what JSON would change (a Date, a Map, binary data); setting it from here would lose that, so it is not set.`);
         }
-        await connection.storage(meta.info.id, 'set', { adapter: store.id, key: args.key, value: args.value });
+        await connection.store(meta.info.id, store, 'set', { adapter: store.id, key: args.key, value: args.value });
         return `${sessionHeader(meta)} · ${store.id}: set ${args.key} (${formatBytes(Buffer.byteLength(args.value))}).`;
       }),
   );
@@ -134,9 +139,9 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
       run(async () => {
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
         const store = removable(await findAdapter(meta, args.adapter));
-        const existing = await connection.storage(meta.info.id, 'get', { adapter: store.id, key: args.key });
+        const existing = await connection.store(meta.info.id, store, 'get', { adapter: store.id, key: args.key });
         if (!existing) return `${sessionHeader(meta)} · ${store.id} has no key ${args.key}; nothing was removed.`;
-        await connection.storage(meta.info.id, 'remove', { adapter: store.id, key: args.key });
+        await connection.store(meta.info.id, store, 'remove', { adapter: store.id, key: args.key });
         return `${sessionHeader(meta)} · ${store.id}: removed ${args.key}.`;
       }),
   );
@@ -154,11 +159,11 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         const meta = await connectedApp(args.session, 'its storage cannot be changed');
         const store = writable(await findAdapter(meta, args.adapter));
         if (!store.canClear) throw new Error(`${store.label} cannot be cleared; remove_storage removes its keys one at a time.`);
-        const keys = await connection.storage(meta.info.id, 'entries', { adapter: store.id }).then(
+        const keys = await connection.store(meta.info.id, store, 'entries', { adapter: store.id }).then(
           (listing) => listing.total,
           () => undefined,
         );
-        await connection.storage(meta.info.id, 'clear', { adapter: store.id });
+        await connection.store(meta.info.id, store, 'clear', { adapter: store.id });
         return `${sessionHeader(meta)} · ${store.id}: cleared${keys === undefined ? '' : ` ${count(keys, 'key')}`}.`;
       }),
   );
@@ -267,6 +272,50 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         const fresh = await next;
         if (!fresh) return `Asked ${sessionHeader(meta)} to reload, but it has not connected again within ${RELOAD_WAIT_MS / 1000} s.`;
         return `Reloaded ${sessionHeader(meta)}: it connected again after ${duration(Date.now() - started)} as ${sessionHeader(fresh)}, which tools without a session now read.`;
+      }),
+  );
+
+  server.registerTool(
+    'set_performance_conditions',
+    {
+      title: 'Slow a page down',
+      description:
+        "Slows down a web page that Capybara reads through Chrome: its CPU, its network (as DevTools' presets), or its cache, in the page and every frame and worker of it, as a slower phone or connection would. It stays through reloads until it is turned off, so reload_app then measures the page load under it; get_performance marks what was measured under it, and compares with a baseline only what was measured the same way. Give only what to change. Only pages opened in Capybara's Chrome (or a Chrome it reads) can be slowed down, and only from this computer.",
+      inputSchema: {
+        session,
+        cpu: z.number().min(1).max(PERF_MAX_CPU_RATE).optional().describe('How many times slower the CPU runs: 1 is full speed, 4 a mid-range phone, 6 a low-end one, 20 the slowest.'),
+        network: z.enum(['off', 'fast-4g', 'slow-4g', '3g', 'offline']).optional().describe("A network preset as DevTools has it, or off."),
+        disable_cache: z.boolean().optional().describe('Load every resource again, as on a first visit.'),
+        reset: z.boolean().optional().describe('Back to full speed: no CPU or network slowdown, the cache on.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) =>
+      run(async () => {
+        const meta = await connectedApp(args.session, 'it cannot be slowed down');
+        const action: PerfAction = args.reset
+          ? { kind: 'reset' }
+          : {
+              kind: 'conditions',
+              ...(args.cpu !== undefined && { cpu: args.cpu }),
+              ...(args.network !== undefined && { network: args.network }),
+              ...(args.disable_cache !== undefined && { cacheDisabled: args.disable_cache }),
+            };
+        if (action.kind === 'conditions' && Object.keys(action).length === 1) throw new Error('Give cpu, network or disable_cache to change, or reset.');
+        const conditions = await connection.perf<PerfConditions>(meta.info.id, action).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          if (/cannot slow this app down/.test(message)) {
+            throw new Error(`${sessionHeader(meta)} is not read through Chrome, so Capybara cannot slow it down. Only pages opened in Capybara's Chrome (capybara --chrome <url>, or Open in Chrome in the UI) can be.`);
+          }
+          throw error;
+        });
+        const label = conditionsLabel(conditions);
+        if (!label) return `${sessionHeader(meta)} runs at full speed now.`;
+        return [
+          `Capybara slows ${sessionHeader(meta)} down now: ${label}. It stays through reloads until it is turned off (reset).`,
+          'Reload the page (reload_app) to measure its load under it; interactions done from now on are measured under it.',
+          ...(conditions.cacheDisabled ? [PERF_CACHE_NOTE] : []),
+        ].join('\n');
       }),
   );
 

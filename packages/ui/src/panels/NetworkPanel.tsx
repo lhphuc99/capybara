@@ -1,13 +1,36 @@
-import { callSiteOf, isFlutterSession, operationLabel, siteSearchText } from '@capybara-devtools/protocol';
+import {
+  callSiteOf,
+  CHROME_SDK,
+  devModules,
+  isFlutterSession,
+  NETWORK_GROUPS,
+  networkGroupOf,
+  operationLabel,
+  siteSearchText,
+  type NetworkGroup,
+} from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { EmptyMessage } from '../components/EmptyMessage';
 import { ColumnHandle, ResizeHandle, useColumnWidth, usePaneWidth } from '../components/ResizeHandle';
 import { SearchInput } from '../components/SearchInput';
 import { useFollow } from '../follow';
-import { formatBytes, formatClock, formatDuration, isFetchOrXhr, makeMatcher, responseErrors, responseSize, splitUrl, statusTone } from '../format';
+import {
+  formatBytes,
+  formatClock,
+  formatDuration,
+  isFetchOrXhr,
+  makeMatcher,
+  preflightFailed,
+  requestType,
+  responseErrors,
+  responseSize,
+  splitUrl,
+  statusTone,
+} from '../format';
 import { useListKeys } from '../listKeys';
-import { clearSession, type NetworkEntry, type SessionState } from '../store';
+import { readPref, writePref } from '../prefs';
+import { clearSession, revealed, useStore, type NetworkEntry, type SessionState } from '../store';
 import { RequestDetail } from './network/RequestDetail';
 import { SocketDetail, type SocketEntry } from './network/SocketDetail';
 
@@ -20,6 +43,17 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: 'streams', label: 'Streams' },
   { id: 'failed', label: 'Failed' },
 ];
+
+/** Where the browser says what each request is, the kinds are a row of their own and these two stay here. */
+const TYPED_FILTERS = FILTERS.filter(({ id }) => id === 'streams' || id === 'failed');
+const GROUP_KEY = 'capybara:network-group';
+const DEV_KEY = 'capybara:network-dev-modules';
+const NO_MODULES: ReadonlySet<string> = new Set();
+
+function savedGroup(): NetworkGroup | 'all' {
+  const saved = readPref(GROUP_KEY);
+  return NETWORK_GROUPS.some(({ group }) => group === saved) ? (saved as NetworkGroup) : 'all';
+}
 
 const ROW_HEIGHT = 26;
 
@@ -50,6 +84,10 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const [query, setQuery] = useState('');
   const [inContent, setInContent] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
+  const [group, setGroup] = useState<NetworkGroup | 'all'>(savedGroup);
+  const [showDev, setShowDev] = useState(() => readPref(DEV_KEY) === 'shown');
+  // A row asked for from another tab, scrolled to once the list shows it.
+  const [scrollTo, setScrollTo] = useState<string | null>(null);
   // While paused, requests after this one wait out of the list, so it holds still.
   const [paused, setPaused] = useState<{ sessionId: string; seq: number } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -65,11 +103,19 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const reactNative = (info.platform === 'ios' || info.platform === 'android') && !isFlutterSession(info);
   const pausedAt = paused?.sessionId === sessionId ? paused.seq : undefined;
   const listed = useMemo(() => (pausedAt === undefined ? network : network.filter((entry) => entry.seq <= pausedAt)), [network, pausedAt]);
+  // Pages read through Chrome: every kind of request the browser makes, which it names.
+  const typed = useMemo(() => network.some((entry) => entry.resource !== undefined), [network]);
+  const modules = useMemo(() => (typed ? devModules(network, info.url) : NO_MODULES), [typed, network, info.url]);
+  const shownFilter = typed && (filter === 'fetch-xhr' || filter === 'ws') ? 'all' : filter;
+  const shownGroup = typed ? group : 'all';
 
   const matcher = useMemo(() => makeMatcher(query), [query]);
   const visible = useMemo(
     () =>
       listed.filter((entry) => {
+        if (shownGroup !== 'all' && networkGroupOf(entry) !== shownGroup) return false;
+        if (!showDev && modules.has(entry.id)) return false;
+        const filter = shownFilter;
         if (filter === 'fetch-xhr' && !isFetchOrXhr(entry.initiator)) return false;
         if (filter === 'ws' && entry.initiator !== 'websocket') return false;
         if (filter === 'streams' && !entry.stream && entry.responseBody?.kind !== 'stream') return false;
@@ -81,7 +127,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         // With headers and bodies, where in the code it was made too: `CartPage.tsx`, `loadCart`.
         return inContent && (matcher.test(contentText(entry)) || matcher.test(siteSearchText(callSiteOf({ sites }, entry))));
       }),
-    [listed, sites, filter, matcher, inContent],
+    [listed, sites, shownFilter, shownGroup, showDev, modules, matcher, inContent],
   );
   const selected = selectedId ? network.find((entry) => entry.id === selectedId) : undefined;
 
@@ -106,6 +152,33 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   });
   // The one row in the tab order: the selected one, else the first.
   const tabbable = selectedId !== null && keys.includes(selectedId) ? selectedId : keys[0];
+
+  const reveal = useStore((s) => s.reveal);
+  useEffect(() => {
+    if (!reveal || reveal.sessionId !== sessionId) return;
+    revealed();
+    const target = network.find((entry) => entry.id === reveal.requestId);
+    if (!target) return;
+    // Whatever hides it gives way.
+    setPaused(null);
+    setQuery('');
+    setFilter('all');
+    setGroup('all');
+    if (modules.has(target.id)) setShowDev(true);
+    setSelectedId(target.id);
+    setScrollTo(target.id);
+  }, [reveal, sessionId, network, modules]);
+
+  useEffect(() => {
+    if (scrollTo === null) return;
+    const index = visible.findIndex((entry) => entry.id === scrollTo);
+    if (index < 0) return;
+    setScrollTo(null);
+    virtualizer.scrollToIndex(index, { align: 'center' });
+  }, [scrollTo, visible, virtualizer]);
+
+  useEffect(() => writePref(GROUP_KEY, group === 'all' ? null : group), [group]);
+  useEffect(() => writePref(DEV_KEY, showDev ? 'shown' : null), [showDev]);
 
   useEffect(() => {
     if (!selected) return;
@@ -148,11 +221,17 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           Headers &amp; bodies
         </button>
         <div className="chips">
-          {FILTERS.map(({ id, label }) => (
-            <button key={id} type="button" className="chip" aria-pressed={filter === id} onClick={() => setFilter(id)}>
-              {label}
-            </button>
-          ))}
+          {typed
+            ? TYPED_FILTERS.map(({ id, label }) => (
+                <button key={id} type="button" className="chip" aria-pressed={shownFilter === id} onClick={() => setFilter(shownFilter === id ? 'all' : id)}>
+                  {label}
+                </button>
+              ))
+            : FILTERS.map(({ id, label }) => (
+                <button key={id} type="button" className="chip" aria-pressed={filter === id} onClick={() => setFilter(id)}>
+                  {label}
+                </button>
+              ))}
         </div>
         <span className="spacer" />
         <span className="note">
@@ -178,6 +257,32 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           Clear
         </button>
       </div>
+      {typed && (
+        <div className="toolbar net-types">
+          <fieldset className="chips" aria-label="Kinds of request">
+            <button type="button" className="chip" aria-pressed={group === 'all'} onClick={() => setGroup('all')}>
+              All
+            </button>
+            {NETWORK_GROUPS.map(({ group: id, label }) => (
+              <button key={id} type="button" className="chip" aria-pressed={group === id} onClick={() => setGroup(id)}>
+                {label}
+              </button>
+            ))}
+          </fieldset>
+          <span className="spacer" />
+          {modules.size > 0 && (
+            <label className="state-toggle net-dev-toggle" title="Modules the dev server serves one by one, which a production build bundles, and its hot-reload connection">
+              <input type="checkbox" checked={!showDev} onChange={(event) => setShowDev(!event.target.checked)} />
+              Hide the dev server’s modules <span className="n">({modules.size})</span>
+            </label>
+          )}
+        </div>
+      )}
+      {session.meta.notes?.map((note) => (
+        <p key={note} className="callout inline">
+          {note}
+        </p>
+      ))}
       {session.meta.info.attachedLate && (
         <p className="callout inline">
           Capybara started reading this app at {formatClock(session.meta.info.startedAt)}, after it had started, so earlier requests
@@ -222,7 +327,11 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           </div>
           {network.length === 0 ? (
             <EmptyMessage title="No requests yet">
-              <p>Requests made with fetch, XMLHttpRequest or axios, and WebSocket connections, show up here.</p>
+              {info.sdk.name === CHROME_SDK ? (
+                <p>What the page loads shows up here: its documents, scripts, style sheets, images and fonts, its fetch and XHR requests, and its WebSockets.</p>
+              ) : (
+                <p>Requests made with fetch, XMLHttpRequest or axios, and WebSocket connections, show up here.</p>
+              )}
               {reactNative &&
                 (info.plugins?.includes('images') ? (
                   <p>Images that React Native's &lt;Image&gt; fails to load show up too; those that load do not.</p>
@@ -286,6 +395,8 @@ function NetworkRow({
   const errors = responseErrors(entry).length;
   // The operation says more than a query string, which a GraphQL GET fills with the whole query.
   const shownPath = entry.operation ? path.split('?')[0] : path;
+  const hops = entry.redirects?.length ?? 0;
+  const preflightRefused = preflightFailed(entry);
   return (
     <div
       role="option"
@@ -306,9 +417,16 @@ function NetworkRow({
         {shownPath || '/'}
         {entry.operation && <span className="net-op">{operationLabel(entry.operation)}</span>}
         {errors > 0 && <span className="net-op-errors">{errors === 1 ? '1 error' : `${errors} errors`}</span>}
+        {hops > 0 && <span className="net-tag">{hops === 1 ? '1 redirect' : `${hops} redirects`}</span>}
+        {entry.preflight && <span className={`net-tag${preflightRefused ? ' warn' : ''}`}>{preflightRefused ? 'preflight failed' : 'preflight'}</span>}
+        {entry.throttled && (
+          <span className="net-tag slowed" title="Capybara’s network throttling added to its time">
+            slowed
+          </span>
+        )}
       </span>
       <span className="muted">{host}</span>
-      <span className="muted">{entry.initiator}</span>
+      <span className="muted">{requestType(entry)}</span>
       <span className="num muted">{formatBytes(responseSize(entry))}</span>
       <span className="num">{entry.streaming ? 'streaming' : entry.state === 'open' ? 'open' : formatDuration(entry.duration)}</span>
     </div>

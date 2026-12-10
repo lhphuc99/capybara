@@ -1,4 +1,5 @@
 import { MAX_BODY_SIZE } from '@capybara-devtools/protocol';
+import { bridgeRecordsNetwork } from '../../bridge.js';
 import type { CallSites } from '../../call-sites.js';
 import { failureExplainer, type FailureExplainer } from './failure.js';
 import type { RequestTiming } from './timing.js';
@@ -46,6 +47,8 @@ export interface Settings {
   failures: FailureExplainer;
   timing?: RequestTiming;
   sites?: CallSites;
+  /** Capybara's Chrome bridge records fetch and XHR now: requests that reach the network are left to it. */
+  yielded(): boolean;
 }
 
 export function resolveSettings(options: NetworkPluginOptions): Settings {
@@ -69,5 +72,6 @@ export function resolveSettings(options: NetworkPluginOptions): Settings {
       return out;
     },
     failures: failureExplainer(),
+    yielded: bridgeRecordsNetwork,
   };
 }

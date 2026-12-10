@@ -305,7 +305,7 @@ describe('capybara mcp', () => {
     ];
     const writes = ['act_on_query', 'clear_session', 'clear_storage', 'reload_app', 'remove_session', 'remove_storage', 'set_storage'];
     // Keeps something in Capybara, and takes nothing away from the app or its records.
-    const keeps = ['set_performance_baseline'];
+    const keeps = ['set_performance_baseline', 'set_performance_conditions'];
     expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBe(reads.includes(tool.name));
@@ -447,6 +447,30 @@ describe('capybara mcp', () => {
     expect(listing).toContain('- authToken (3 B): [hidden]');
     expect((await call('get_storage', { adapter: 'localStorage', search: 'dark' })).text).toContain('1 of 3');
     expect((await call('get_storage', { adapter: 'localStorage', key: 'user' })).text).toContain('  "name": "Ada",');
+  });
+
+  it('reads the cookies Chrome reads beside the SDK, in place of the SDK’s, an HttpOnly one’s value hidden', async () => {
+    const { call } = await ready();
+    const cookies = {
+      entries: [{ key: '["sid","localhost","/",""]', keyLabel: 'sid', value: 'abc123', size: 9, truncated: false, secret: true, meta: { domain: 'localhost', flags: 'HttpOnly' } }],
+      total: 1,
+    };
+    const sink = server.join('web-1', {
+      plugins: ['browser'],
+      onCommand: async (_plugin, method) => (method === 'list' ? [{ id: 'cookies', label: 'Cookies', readOnly: false, canClear: true, valueColumn: true }] : method === 'entries' ? cookies : null),
+    })!;
+    try {
+      const list = await until(
+        () => call('get_storage'),
+        (result) => result.text.includes('- cookies'),
+      );
+      expect(list.text).toContain('- cookies: Cookies (1 key)');
+      const listing = (await call('get_storage', { adapter: 'cookies' })).text;
+      expect(listing).toContain('- sid · key ["sid","localhost","/",""] (9 B) [domain localhost, flags HttpOnly]: [hidden]');
+      expect(listing).not.toContain('abc123');
+    } finally {
+      sink.close();
+    }
   });
 
   it('lists state stores, and reads one by id or label with credentials hidden', async () => {
@@ -794,10 +818,67 @@ describe('capybara mcp', () => {
     );
   });
 
+  it('slows a page read through Chrome down, and marks what was measured under it', async () => {
+    const { call } = await connect();
+    const asked: unknown[] = [];
+    server.setPerfControl('slow-1', {
+      act: async (action) => {
+        asked.push(action);
+        return action.kind === 'reset' ? { since: 2 } : { cpu: 4, network: 'slow-4g', cacheDisabled: true, since: 2 };
+      },
+    });
+    const since = Date.UTC(2026, 11, 10, 9, 0, 0);
+    const event = (seq: number, kind: string, payload: object) => ({ seq, ts: since + seq, kind, payload });
+    const socket = await otherApp(
+      { id: 'slow-1', appName: 'Slow page', platform: 'web', sdk: { name: 'chrome', version: 'test' }, startedAt: since, url: 'http://localhost:1/', plugins: ['network', 'performance'] },
+      [
+        event(1, 'perf.env', { source: 'chrome', timeOrigin: since + 1_000, controls: ['cpu', 'network', 'cache', 'overlays', 'monitor'], conditions: { cpu: 4, network: 'slow-4g', cacheDisabled: true, since } }),
+        event(2, 'perf.navigation', { id: 1, type: 'navigate', url: 'http://localhost:1/', start: 0 }),
+        event(3, 'perf.metric', { name: 'LCP', value: 4_200, rating: 'poor', id: 'l1', navigation: 1 }),
+        event(4, 'perf.interaction', { id: 5, type: 'click', target: { selector: 'button#save' }, start: 5_000, duration: 640, inputDelay: 10, processing: 600, presentation: 30 }),
+        event(5, 'perf.samples', { source: 'chrome', samples: [{ t: since + 9_000, values: { cpu: 38.5, layouts: 3, jsHeap: 2_000_000 } }] }),
+        event(6, 'network.request', { id: 'r1', url: 'http://localhost:1/api/cart', method: 'GET', headers: {}, initiator: 'fetch' }),
+        event(7, 'network.extra', { id: 'r1', requestHeaders: { accept: '*/*' }, throttled: true }),
+        event(8, 'network.response', { id: 'r1', status: 200, headers: {}, duration: 700 }),
+      ],
+    );
+    closers.push(() => socket.terminate());
+    const read = await until(
+      () => call('get_performance', { session: 'slow-1' }),
+      (result) => result.text.includes('LCP'),
+    );
+    expect(read.text).toContain('Capybara slows the page down: CPU 4× · Slow 4G · cache disabled, since');
+    expect(read.text).toContain('With the cache disabled, each request to another origin sends its CORS preflight again every time.');
+    expect(read.text).toMatch(/LCP 4\.20 s {2}poor.*\(at CPU 4× · Slow 4G · cache disabled\)/);
+    expect(read.text).toContain('presentation 30 ms  at CPU 4× · Slow 4G · cache disabled');
+    const samples = await call('get_performance', { session: 'slow-1', section: 'samples' });
+    expect(samples.text).toContain("Chrome's Performance monitor, once a second:\nCPU (main thread busy): latest 38.5%");
+    expect(samples.text).toContain('Layouts: latest 3/s');
+    expect((await call('get_request', { session: 'slow-1', id: 'r1' })).text).toContain('Slowed down by Capybara');
+
+    const set = await call('set_performance_conditions', { session: 'slow-1', cpu: 4, network: 'slow-4g', disable_cache: true });
+    expect(set.text).toBe(
+      'Capybara slows Slow page (session slow-1) down now: CPU 4× · Slow 4G · cache disabled. It stays through reloads until it is turned off (reset).\n' +
+        'Reload the page (reload_app) to measure its load under it; interactions done from now on are measured under it.\n' +
+        'With the cache disabled, each request to another origin sends its CORS preflight again every time.',
+    );
+    expect((await call('set_performance_conditions', { session: 'slow-1', reset: true })).text).toBe('Slow page (session slow-1) runs at full speed now.');
+    expect(asked).toEqual([{ kind: 'conditions', cpu: 4, network: 'slow-4g', cacheDisabled: true }, { kind: 'reset' }]);
+    expect(await call('set_performance_conditions', { session: 'slow-1' })).toEqual({ isError: true, text: 'Give cpu, network or disable_cache to change, or reset.' });
+    server.setPerfControl('slow-1', undefined);
+    expect((await call('set_performance_conditions', { session: 'slow-1', cpu: 2 })).text).toMatch(/is not read through Chrome, so Capybara cannot slow it down/);
+    socket.terminate();
+    await until(
+      () => call('list_sessions'),
+      (result) => !/slow-1: .*· connected/.test(result.text),
+    );
+  });
+
   it('leaves out the tools that change things when read-only', async () => {
     const { client } = await connect({ readOnly: true });
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).not.toContain('set_storage');
+    expect(tools.map((tool) => tool.name)).not.toContain('set_performance_conditions');
     expect(tools.every((tool) => tool.annotations?.readOnlyHint)).toBe(true);
     expect(client.getInstructions()).not.toContain('set_storage');
   });

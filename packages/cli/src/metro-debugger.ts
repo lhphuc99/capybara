@@ -1,11 +1,22 @@
 import { WebSocket, type RawData } from 'ws';
 import type { RemoteObject } from './cdp.js';
 
-export type CdpCall = <T>(method: string, params?: object) => Promise<T>;
+export interface CallOptions {
+  /** Milliseconds; `CALL_TIMEOUT_MS` when left out. */
+  timeout?: number;
+  /** A target's session on a browser socket (`Target.attachToTarget` with `flatten`). */
+  sessionId?: string;
+  /** Runs as a successful answer comes, before any event that came after it on the socket is passed on. */
+  onReply?(): void;
+}
+
+export type CdpCall = <T>(method: string, params?: object, options?: CallOptions) => Promise<T>;
 
 export interface CdpEvent {
   method: string;
   params: unknown;
+  /** The target's session it came from, on a browser socket. */
+  sessionId?: string;
 }
 
 interface CdpReply {
@@ -28,6 +39,8 @@ export const CALL_TIMEOUT_MS = 3_000;
 export const METHOD_NOT_FOUND = -32601;
 /** Expo's dev server accepts a debugger socket and drops it right away when the Origin isn't its own address. */
 const ORIGIN_CHECK_MS = 300;
+/** A browser socket that answers no ping within this long is taken for gone. */
+const PING_MS = 15_000;
 
 /** Calls methods over a debugger socket and passes its events on; calls fail until a socket is attached. */
 export class CdpClient {
@@ -37,12 +50,28 @@ export class CdpClient {
 
   constructor(private readonly onEvent: (event: CdpEvent) => void) {}
 
-  attach(socket: WebSocket): void {
+  /** `keepAlive` pings the socket, as a browser's can stay open after the browser is gone, e.g. a phone unplugged. */
+  attach(socket: WebSocket, { keepAlive = false }: { keepAlive?: boolean } = {}): void {
     this.socket = socket;
     socket.on('message', (data) => this.receive(data));
+    // Calls in flight have no answer coming.
+    socket.on('close', () => this.failAll('The connection closed'));
+    if (!keepAlive) return;
+    let answered = true;
+    socket.on('pong', () => (answered = true));
+    const timer = setInterval(() => {
+      if (!answered) {
+        socket.terminate();
+        return;
+      }
+      answered = false;
+      socket.ping();
+    }, PING_MS);
+    timer.unref();
+    socket.on('close', () => clearInterval(timer));
   }
 
-  readonly call: CdpCall = <T>(method: string, params: object = {}): Promise<T> =>
+  readonly call: CdpCall = <T>(method: string, params: object = {}, options: CallOptions = {}): Promise<T> =>
     new Promise((resolve, reject) => {
       const socket = this.socket;
       if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -53,13 +82,18 @@ export class CdpClient {
       const timer = setTimeout(() => {
         this.calls.delete(id);
         reject(new Error(`${method} timed out`));
-      }, CALL_TIMEOUT_MS);
+      }, options.timeout ?? CALL_TIMEOUT_MS);
       this.calls.set(id, (reply) => {
         clearTimeout(timer);
-        if (reply.error) reject(new CdpError(reply.error.message, reply.error.code));
-        else resolve(reply.result as T);
+        if (reply.error) {
+          reject(new CdpError(reply.error.message, reply.error.code));
+          return;
+        }
+        options.onReply?.();
+        resolve(reply.result as T);
       });
-      socket.send(JSON.stringify({ id, method, params }));
+      // Browsers refuse any key but these four, without saying which call it was.
+      socket.send(JSON.stringify(options.sessionId ? { id, method, sessionId: options.sessionId, params } : { id, method, params }));
     });
 
   /** Object handles stay alive in the app until released. */
@@ -71,12 +105,16 @@ export class CdpClient {
 
   close(): void {
     this.socket?.close();
-    for (const reply of this.calls.values()) reply({ error: { message: 'Closed' } });
+    this.failAll('Closed');
+  }
+
+  private failAll(message: string): void {
+    for (const reply of this.calls.values()) reply({ error: { message } });
     this.calls.clear();
   }
 
   private receive(data: RawData): void {
-    let message: CdpReply & { id?: number; method?: string; params?: unknown };
+    let message: CdpReply & { id?: number; method?: string; params?: unknown; sessionId?: string };
     try {
       message = JSON.parse(data.toString()) as typeof message;
     } catch {
@@ -87,9 +125,36 @@ export class CdpClient {
       this.calls.get(message.id)?.(message);
       this.calls.delete(message.id);
     } else if (typeof message.method === 'string') {
-      this.onEvent({ method: message.method, params: message.params ?? {} });
+      this.onEvent({
+        method: message.method,
+        params: message.params ?? {},
+        ...(typeof message.sessionId === 'string' && { sessionId: message.sessionId }),
+      });
     }
   }
+}
+
+/**
+ * A browser's DevTools socket. Chrome refuses any socket that sends an Origin, unless started with
+ * `--remote-allow-origins`, so none is sent.
+ */
+export function openCdpSocket(url: string, timeout = CALL_TIMEOUT_MS): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, { perMessageDeflate: false, handshakeTimeout: timeout });
+    const fail = (error: Error) => {
+      socket.removeAllListeners();
+      socket.on('error', () => {});
+      socket.terminate();
+      reject(error);
+    };
+    socket.once('error', fail);
+    socket.once('unexpected-response', (_request, response) => fail(new Error(`The browser refused the connection (HTTP ${response.statusCode})`)));
+    socket.once('open', () => {
+      socket.off('error', fail);
+      socket.on('error', () => {});
+      resolve(socket);
+    });
+  });
 }
 
 /** Expo checks the Origin against its own address (127.0.0.1); plain Metro accepts any localhost origin. */

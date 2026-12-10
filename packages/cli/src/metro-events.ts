@@ -3,7 +3,6 @@ import { isUnhandledRejection, MAX_CALL_SITES, type BodyPreview, type LogPayload
 import {
   headerValue,
   initiatorOf,
-  isDevServerRequest,
   isTextual,
   logLevel,
   type CallFrame,
@@ -103,7 +102,8 @@ export interface EventContext {
   groups: { depth: number };
   /** The call sites of this run, by stack: an app without the SDK has them from the stacks CDP sends. */
   sites: SiteTable;
-  metroPort: number;
+  /** Requests left out, e.g. the dev server's own. */
+  ignore(url: string): boolean;
   /** Names the app in debug lines. */
   label(): string;
 }
@@ -118,7 +118,7 @@ export interface SiteTable {
 const SITE_FRAMES = 50;
 
 /** The call site of a stack CDP sent, as the SDK would send it: defined the first time, then named by id. */
-function siteOf(frames: CallFrame[] | undefined, context: EventContext): number | undefined {
+export function siteOf(frames: CallFrame[] | undefined, context: Pick<EventContext, 'sites' | 'session'>): number | undefined {
   if (!Array.isArray(frames) || frames.length === 0) return undefined;
   const stack = frames
     .slice(0, SITE_FRAMES)
@@ -197,7 +197,7 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
       const { requestId, request, type, initiator, timestamp, wallTime } = event.params as RequestSent;
       // Redirects reuse the id; the first request stands for the chain.
       if (context.requests.has(requestId)) return;
-      const ignored = isDevServerRequest(request.url, context.metroPort);
+      const ignored = context.ignore(request.url);
       const kind = initiatorOf(type, initiator);
       context.requests.set(requestId, { start: timestamp, ignored, initiator: kind });
       if (ignored) return;

@@ -4,7 +4,7 @@ import type { PerfCollector, PerfEmit } from './observe.js';
 import type { StackSampler } from './profile.js';
 import { watchRenders } from './renders.js';
 
-export { observePerformance, type ObserveOptions, type PerfCollector, type PerfEmit, type WebVitalsLike } from './observe.js';
+export { observePerformance, type ObserveOptions, type PerfCollector, type PerfCollectorKind, type PerfEmit, type WebVitalsLike } from './observe.js';
 export { sampleStacks, type SamplerOptions, type StackSampler } from './profile.js';
 
 export interface PerformancePluginOptions {

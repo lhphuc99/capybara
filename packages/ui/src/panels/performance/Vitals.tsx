@@ -1,4 +1,4 @@
-import { METRIC_THRESHOLDS, baselineMetric, lcpElementFacts, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
+import { METRIC_THRESHOLDS, baselineMetric, lcpElementFacts, metricConditions, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import {
   METRICS,
@@ -22,7 +22,7 @@ import { interactionStory } from './Interactions';
 import { usePlaces } from '../../source/locate';
 import { MetricInfo } from './MetricInfo';
 import { shiftKey } from './Shifts';
-import { HighlightButton, supports, type PerfContext } from './shared';
+import { ConditionsTag, HighlightButton, supports, type PerfContext } from './shared';
 import { OpenSourceButton, PlaceLink } from '../../source/Source';
 
 /** The baseline's value of one of the page's Web Vitals, or what has to happen first. A route's are not the page's, which the baseline has. */
@@ -109,6 +109,7 @@ export function Vitals({ ctx, selected, onSelect }: { ctx: PerfContext; selected
               </span>
               <Track name={name} value={metric.value} />
               <span className="pf-card-sub">{cause ?? METRIC_NAMES[name]}</span>
+              <ConditionsTag label={metricConditions(ctx.slice, metric, ctx.navigation?.start)} />
             </button>
             <NameInfo name={name} />
           </div>

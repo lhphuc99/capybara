@@ -1,12 +1,15 @@
 import {
   COMMAND_TIMEOUT_MS,
+  mergeAdapters,
   VIEWER_PATH,
   perfAppKey,
   type AppCommands,
+  type NetworkCommands,
   type CapybaraEvent,
   type ClearScope,
   type CommandResult,
   type NetworkDiagnosis,
+  type PerfAction,
   type PerfBaseline,
   type ScriptPosition,
   type ServerInfo,
@@ -15,6 +18,7 @@ import {
   type SessionInfo,
   type SessionMeta,
   type StateCommands,
+  type StorageAdapterInfo,
   type StorageCommands,
   type ViewerToServer,
 } from '@capybara-devtools/protocol';
@@ -82,12 +86,34 @@ export class ViewerConnection {
     return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'storage', method, params }), COMMAND_WAIT_MS);
   }
 
+  /** The stores of a session: its app's, and those Capybara's Chrome reads beside its SDK, as cookies HttpOnly ones included. */
+  async stores(meta: SessionMeta): Promise<StorageAdapterInfo[]> {
+    const app = await this.storage(meta.info.id, 'list', undefined);
+    if (!meta.info.plugins?.includes('browser')) return app;
+    const chrome = await this.store(meta.info.id, { plugin: 'browser' }, 'list', undefined).catch(() => []);
+    return mergeAdapters(app, chrome);
+  }
+
+  /** A command for one store, to the plugin that answers it (`StorageAdapterInfo.plugin`). */
+  store<M extends keyof StorageCommands>(
+    sessionId: string,
+    store: Pick<StorageAdapterInfo, 'plugin'> | undefined,
+    method: M,
+    params: StorageCommands[M]['params'],
+  ): Promise<StorageCommands[M]['result']> {
+    return this.request((id) => ({ t: 'command', id, sessionId, plugin: store?.plugin ?? 'storage', method, params }), COMMAND_WAIT_MS);
+  }
+
   state<M extends keyof StateCommands>(sessionId: string, method: M, params: StateCommands[M]['params']): Promise<StateCommands[M]['result']> {
     return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'state', method, params }), COMMAND_WAIT_MS);
   }
 
   app<M extends keyof AppCommands>(sessionId: string, method: M, params: AppCommands[M]['params']): Promise<AppCommands[M]['result']> {
     return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'app', method, params }), COMMAND_WAIT_MS);
+  }
+
+  network<M extends keyof NetworkCommands>(sessionId: string, method: M, params: NetworkCommands[M]['params']): Promise<NetworkCommands[M]['result']> {
+    return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'network', method, params }), COMMAND_WAIT_MS);
   }
 
   /**
@@ -125,6 +151,11 @@ export class ViewerConnection {
   /** Script positions of a web page mapped to its source files by the server, null where nothing maps. */
   locate(sessionId: string, positions: ScriptPosition[]): Promise<Array<SourcePosition | null>> {
     return this.request((id) => ({ t: 'locate', id, sessionId, positions }), TIMEOUT_MS);
+  }
+
+  /** Slows a page read through Chrome down, or lets it run at full speed, as the UI's controls do. */
+  perf<T>(sessionId: string, action: PerfAction): Promise<T> {
+    return this.request((id) => ({ t: 'perf', id, sessionId, action }), TIMEOUT_MS);
   }
 
   /** What the app measured when its baseline was taken, if one was. */

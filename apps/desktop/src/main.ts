@@ -10,11 +10,13 @@ import {
   readPort,
   remoteUiFrom,
   reverseAndroidPorts,
+  startChromeBridge,
   startFlutterBridge,
   startMetroBridge,
   startOrReuse,
   updateCheckFrom,
   type CapybaraServer,
+  type ChromeBridge,
   type FlutterBridge,
   type MetroBridge,
   type ServerOptions,
@@ -22,7 +24,7 @@ import {
 } from 'capybara-devtools';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron';
 import { DEFAULT_SETTINGS, isAppearance, parseSettings, settingsMenu, togglePort, type DesktopSettings } from './settings.js';
-import { checkForUpdates, startUpdateChecks } from './updater.js';
+import { checkForUpdates, setBeforeInstall, startUpdateChecks } from './updater.js';
 
 const TAKEOVER_INTERVAL_MS = 2_000;
 
@@ -30,6 +32,7 @@ let url = '';
 let mainWindow: BrowserWindow | null = null;
 let metroBridge: MetroBridge | undefined;
 let flutterBridge: FlutterBridge | undefined;
+let chromeBridge: ChromeBridge | undefined;
 let takeoverTimer: ReturnType<typeof setTimeout> | undefined;
 let quitting = false;
 let settings: DesktopSettings = DEFAULT_SETTINGS;
@@ -37,12 +40,24 @@ let settings: DesktopSettings = DEFAULT_SETTINGS;
 let own: { server: CapybaraServer; port: number } | undefined;
 const remoteUiFromEnv = remoteUiFrom(process.env);
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   quitting = true;
   clearTimeout(takeoverTimer);
   metroBridge?.stop();
   flutterBridge?.stop();
+  // Its Chrome goes with it. The app waits for that, 2 s at most: quitting at once dropped the close unsent.
+  if (!chromeBridge) return;
+  event.preventDefault();
+  void closeChrome().finally(() => app.quit());
 });
+
+/** Stops reading pages and closes Capybara's Chrome, once the close is sent. */
+async function closeChrome(): Promise<void> {
+  const bridge = chromeBridge;
+  chromeBridge = undefined;
+  own?.server.setChrome(undefined);
+  await bridge?.stop({ closeBrowser: true });
+}
 
 if (!app.requestSingleInstanceLock()) {
   // A second copy would only find the port taken by the first one.
@@ -108,12 +123,15 @@ async function main() {
     own = { server: started.server, port: started.port };
     restartMetro();
     restartFlutter();
+    restartChrome();
     buildMenu();
   } else {
     console.log(`Using the Capybara server already running on port ${started.port}`);
     takeOverWhenFree(options);
   }
   showWindow();
+  // Quitting to install would otherwise wait in before-quit, and the update not restart the app.
+  setBeforeInstall(closeChrome);
   if (app.isPackaged && checkUpdates) startUpdateChecks(() => mainWindow);
 }
 
@@ -156,6 +174,7 @@ function takeOverWhenFree(options: ServerOptions) {
     own = taken;
     restartMetro();
     restartFlutter();
+    restartChrome();
     buildMenu();
     // The page came from the other server, which may be a different version.
     if (mainWindow) load(mainWindow);
@@ -180,6 +199,26 @@ function restartFlutter() {
   const { server, port } = own;
   flutterBridge = startFlutterBridge({ port, version: app.getVersion(), onHint: (hint) => server.hint(hint), addresses: lanAddresses });
   server.setFlutterAttach(flutterBridge.attach);
+}
+
+/** Reads pages through a Chrome of Capybara's own, or stops, closing that Chrome. */
+function restartChrome() {
+  void chromeBridge?.stop({ closeBrowser: true });
+  chromeBridge = undefined;
+  own?.server.setChrome(undefined);
+  if (!own || !settings.chrome) return;
+  const { server, port } = own;
+  chromeBridge = startChromeBridge({
+    port,
+    version: app.getVersion(),
+    join: (sessionId, options) => server.join(sessionId, options),
+    setPerfControl: (sessionId, control) => server.setPerfControl(sessionId, control),
+    webVitals: join(app.getAppPath(), 'dist', 'web-vitals.attribution.iife.js'),
+    adb: findAdb(),
+    addresses: lanAddresses,
+    onHint: (hint) => server.hint(hint),
+  });
+  server.setChrome(chromeBridge);
 }
 
 async function setRemoteUi(on: boolean) {
@@ -226,6 +265,11 @@ function buildMenu() {
       setFlutter: (on) => {
         saveSettings({ flutter: on });
         restartFlutter();
+        buildMenu();
+      },
+      setChrome: (on) => {
+        saveSettings({ chrome: on });
+        restartChrome();
         buildMenu();
       },
     },

@@ -116,7 +116,7 @@ void main() => Capybara.run(() {
 
 ### Web (React, Vite, Next.js client)
 
-With Vite, add the plugin:
+To read a page without adding anything to it, open it [through Chrome](#read-a-page-through-chrome). With the SDK, a page is read in any browser, on a phone and in a WebView, with its state and React render times too. With Vite, add the plugin:
 
 ```ts
 // vite.config.ts
@@ -170,7 +170,7 @@ On older versions, call it at the top of a client component rendered from the ro
 - **Streams**: a server-sent event stream or NDJSON, as AI APIs answer, is read as the app reads it, through a Response of the SDK's over the real body, so the server sees backpressure, a cancel and an abort as it would without Capybara. Its **Events** tab lists each event with the time since the request started; for an answer from the Anthropic Messages API, the AI SDK or OpenAI, the Response tab puts the text together. A stream stopped early keeps what came and says why. `EventSource` connections are recorded with the events the page listens to and how often they connect again, and `navigator.sendBeacon` with what it sent and whether the browser queued it. `network: { streams: false }`, `eventSource: false` and `beacon: false` turn each off.
 - **GraphQL and JSON-RPC**: a request to one such URL says which operation or method it runs, and an answer that holds errors under status 200 shows amber, with the errors above the body.
 - React's "Download the React DevTools" notice, which its development build prints on every page load, is not recorded. It still prints in the browser console.
-- Cookie writes refresh the Storage tab automatically where the Cookie Store API exists (such as Chrome); elsewhere use Refresh.
+- Cookie writes refresh the Storage tab automatically where the Cookie Store API exists (such as Chrome); elsewhere use Refresh. A page read [through Chrome](#read-a-page-through-chrome) lists its HttpOnly cookies too.
 - **IndexedDB, Cache Storage and service workers** are in the Storage tab too, in any browser, on a phone or in a WebView.
   - IndexedDB: each object store is listed under its database, 100 records at a time with the store's total. Keys keep their type (a number, a date, a key of two fields). A value JSON keeps unchanged is edited as JSON; one holding a Date, a Map or a Blob is shown as such and not edited.
   - Each read or write opens the database and closes it at once, so the app's own upgrades are never held back, and Capybara never creates a database. A database the app is upgrading is given up on after 2 s.
@@ -197,7 +197,51 @@ A page in a phone's browser, or in the WebView of a mobile app, is a web page li
 - Android's WebView and Chrome report everything, long frames from version 123. On iOS every browser and every WebView runs Safari's engine: no layout shifts and no long frames.
 - Source files and **Open in editor** work as they do for a page on this computer, also when an emulator loaded the page from `10.0.2.2`.
 - The app menu says where such a page runs: *Android WebView 155*, *Chrome 113 on Android*, *Safari 27 on iPhone*.
-- A page without the SDK, such as someone else's site shown in a WebView, is not recorded.
+- A page without the SDK, such as someone else's site shown in a WebView, is recorded only [through Chrome](#read-a-page-through-chrome): Chrome on an Android device, or a WebView its app lets be debugged.
+
+### Read a page through Chrome
+
+A page needs no SDK to be read: Capybara can open it in a Chrome of its own and read it through the browser.
+
+```bash
+npx capybara-devtools --chrome http://localhost:5173
+```
+
+Or press **Open in Chrome…** in the top bar. The page opens in a Chrome window with a profile of Capybara's, which leaves your own Chrome, its tabs and its logins alone. Each page load in a tab of that Chrome becomes a session, named like `Chrome 158 · no SDK` in the app menu, with:
+
+- its logs and uncaught errors, each with the file and line it came from, as with the SDK;
+- everything the browser loads: the document, scripts, style sheets, images and fonts as well as fetch, XHR, WebSockets, EventSources and beacons, with chips by kind. The dev server's own modules are left out until you ask for them. Each request shows the headers that went over the wire, the cookies the browser sent or held back and why, the `Set-Cookie` it stored or refused and why, every hop of a redirect, the CORS preflight before it, its priority and its timing;
+- what the browser itself reports and the page never sees, as logs of source `browser` linked to the request they are about: a request CORS blocked, a failed load, mixed content, a Content-Security-Policy block, a deprecated API;
+- the whole Storage tab: Local and Session Storage, every cookie of the page, HttpOnly ones too, with domain, expiry and flags, IndexedDB, Cache Storage and service workers, shown again as the page writes them. A cookie's value and attributes can be changed from the computer Capybara runs on, and **Clear all** removes the page's own cookies, never the rest of the profile's;
+- the Performance tab, measured as the SDK measures it: Web Vitals, interactions with the handler behind them, long frames, layout shifts, resources and marks. React render times and which functions ran need the SDK.
+
+A page that runs the SDK and is opened in Capybara's Chrome stays one session, the SDK's. Its fetch and XHR requests then come from Chrome, with all the detail above: the SDK leaves them to Chrome while Capybara reads the page, applies its `ignoreUrls`, `redactHeaders` and `maxBodySize` there, and records them itself again within 15 s of Capybara no longer reading it. An SDK older than 0.11 keeps recording them itself, and the session says what a newer one adds.
+
+- **Which pages:** tabs on this computer's dev servers are read as they load: `localhost`, `127.0.0.1`, this computer's network addresses and an Android emulator's `10.0.2.2`. A page of another site is read when you open it through Capybara, or pick its tab with **Read another of its tabs…** in the app menu, where **Close Chrome** also is.
+- **The browser:** Chrome, or Edge, Brave or Chromium when Chrome is not installed; `CAPYBARA_CHROME=/path/to/browser` picks one. Its profile is kept in `~/Library/Application Support/Capybara/Chrome` on macOS, `%LOCALAPPDATA%\Capybara\Chrome` on Windows and `~/.config/Capybara/Chrome` on Linux (`CAPYBARA_DATA_DIR` moves it); delete the folder, with that Chrome closed, to forget what was signed in and stored there.
+- **Security:** Capybara drives this Chrome through its DevTools port, which listens on `127.0.0.1` only, and any program on this computer could do the same while it runs. Don't sign in to accounts you care about in it. Only the computer Capybara runs on sees and uses its Chrome, also with `--remote-ui`, and only it can change cookies or slow a page down.
+- Pages can tell the browser is driven (`navigator.webdriver` is `true`), so some sign-in pages and bot checks refuse it.
+- **When Capybara stops:** Ctrl+C, `capybara stop` and quitting the desktop app close its Chrome. Pressing **b** leaves it open, and the Capybara in the background reads its tabs again. `capybara --chrome <url>` while a Capybara runs asks that one to open the page. In the desktop app, **Settings › Read Pages in Chrome** turns it all off and on; `--no-chrome` does in the CLI.
+- **Another browser:** `--chrome-endpoint http://127.0.0.1:9222` also reads a Chromium browser you started yourself with `--remote-debugging-port=9222`, on this computer. It stays open when Capybara quits.
+- **Android:** `--chrome-android [serial]`, or **Read Chrome or a WebView on an Android device…** under **Open in Chrome…**, reads Chrome on a device or emulator that adb sees, and the WebViews of apps that call `WebView.setWebContentsDebuggingEnabled(true)`. Capybara forwards the port it needs through adb and removes its own forwards when it stops, leaving any others. The desktop app finds adb in the Android SDK; the CLI looks in `PATH`.
+
+#### Slow a page down
+
+A page read through Chrome can run as a slower phone or connection would run it: **Slow down** in its Performance tab, from the computer Capybara runs on, slows its CPU 2× to 20×, its network to Fast 4G, Slow 4G or 3G (the presets of Chrome's own tools) or offline, and disables its cache. It applies to the page and to every frame and worker of it, service workers included, leaves the page's connection to Capybara at full speed, and stays through reloads until **Reset**, or until Capybara lets go of the tab: when it moves to the background, or the tab goes to a page it does not read. A chip in the top bar and a line in the terminal say when it is on. On a test page, Slow 4G took a request from 1 to 574 ms, and 4× CPU a script from 31 to 124 ms. Chrome can also flash what it paints, outline layout shifts and show a frame rate meter over the page.
+
+What was measured under a slowdown says so, and compares with a [baseline](#why-a-page-is-slow-web) only when it was measured the same way; requests the slowdown held back say so too. The Performance monitor of such a page also reads Chrome's own CPU use, JS heap, DOM nodes and layouts per second. An AI assistant does the same with `set_performance_conditions`. **Slow down** in the Performance tab's toolbar shows the controls, and their ✕ hides them again.
+
+#### What reading a page costs
+
+Measured on Chrome 158 on an M3 Pro Mac, a page read through Chrome against the same page in a Chrome that nothing reads ([20-run.md](plans/261209-web-debugging/reports/20-run.md)):
+
+- A page is a session about 0.1 s after its tab opens; 0.5 to 0.8 s when Capybara has to start Chrome first.
+- Its Web Vitals are those it measures itself: the example's LCP was 2,684 ms with the SDK and without it, and Capybara reported each of ten loads exactly as the page measured it.
+- A request takes 0.1 ms longer (300 fetches: median 0.2 against 0.3 ms).
+- A click in a production build takes at most 8 ms longer, the step the browser rounds an interaction's time to (a 300 ms click that renders 3,000 rows: 592 against 592 to 600 ms). In React's development build it is about 6% slower (872 against 920 to 928 ms): React's development build reports every component it renders to the browser's performance tools, which costs more while the browser is read.
+- The Performance monitor costs nothing measurable (a 13 ms task: 13.2 against 13.3 ms).
+
+Tried on macOS with Chrome 158, and on an Android 14 emulator with Chrome 157 and WebView 158; not yet on Windows and Linux, or with Edge and Brave.
 
 ### State (Redux, Zustand, TanStack Query, SWR, React Context)
 
@@ -293,11 +337,13 @@ Browsers never tell a page why a request failed: `fetch` rejects with "Failed to
 
 Capybara never sends the app's `Authorization` header or cookies. It does not send other methods again, since they could change data, and asks the server with `OPTIONS` instead. A server that answers signed-in users differently can therefore behave differently in the browser. The checks run from your computer, so for a page on a phone that calls `localhost`, Capybara reaches a different machine than the phone did.
 
+A page read [through Chrome](#read-a-page-through-chrome) needs neither step for most failures: Chrome tells Capybara why it blocked a request, and for a response it blocked, the status and headers the server sent. The request shows both, and the Logs tab links to it.
+
 React Native has no CORS. With the SDK, failed XHR and axios requests (and `fetch` in bare React Native, which runs on XHR) show the error text from the native networking layer instead of "Network request failed". For what no inspector records, as the images `<Image>` loads, `diagnose_request` takes a `url` instead of a request: it asks for that URL from your computer and tells what the server answers.
 
 ### Why a page is slow (web)
 
-With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, and [`get_performance`](#ai-assistants-mcp) tells an AI assistant the same. Its timings come from the browser, Google's Web Vitals library and React, measured in your page ([where the numbers come from](#where-the-numbers-come-from)):
+With the web SDK, or for a page read [through Chrome](#read-a-page-through-chrome), the **Performance** tab (key 5) shows what makes a page slow, and [`get_performance`](#ai-assistants-mcp) tells an AI assistant the same. Its timings come from the browser, Google's Web Vitals library and React, measured in your page ([where the numbers come from](#where-the-numbers-come-from)):
 
 - **Web Vitals** (LCP, INP, CLS, FCP, TTFB) of each page load, and of each route of a single-page app where Chrome reports soft navigations, rated against Google's thresholds, each with what caused it. The (i) beside a name says what that metric measures and how it is rated. Click one for its parts: for LCP, the wait for the first byte, how late the image started loading, how long it took to arrive (and how much of that was the server) and to paint. The tab shows everything since the page loaded, so a slow click that changes the route stays in view; pick a route to see it alone.
 - **Interactions**: every click, tap or key press of 16 ms or more, split into input delay, processing and presentation. Their details say what took the time, with the handler that ran, the React components that rendered and for how long, and the scripts the browser ran, on one time axis. The app's own scripts point to their line in your source files, read from the dev server's source maps as stack traces are; a package's scripts are named by the package, and React's handling of an event is called that.
@@ -306,7 +352,7 @@ With the web SDK, the **Performance** tab (key 5) shows what makes a page slow, 
 - **What to fix**: the overview lists what to change, the most at stake first, each with why, what to do, and where: the element (**Highlight in page**), the line of your code, and the entries it was worked out from. It reads what the page measured and, while the page loads, a few facts the page itself has: whether the LCP image is lazy-loaded, asked for first or a CSS background, and how large its file is for where it is shown; what likely moved the page in a layout shift (an image or iframe with no size given, a web font that just arrived, an animation of a property that changes layout); images larger than shown or far down the page and loaded with the first screen; web fonts that hide text while they load; the number of elements when laying them out is slow; the viewport tag on a touch screen; and why going back reloaded the page instead of restoring it. **Check the page again** reads those facts once more after a change.
 - **Which functions ran** in a slow interaction or long frame, from the page's call stacks: [one header](#which-functions-ran) on the dev server turns it on.
 - **Timeline**: the page load and what ran after it on one time axis: the steps of the navigation, the resources by kind, long frames, interactions, layout shifts and React commits, with the first paint, the LCP and each route change marked. Drag to zoom, click a box for its details.
-- While the overview is open, a monitor samples the JS heap (Chrome and Edge), the number of DOM nodes and the frame rate once a second. **Highlight in page** outlines an element in the page for a moment.
+- While the overview is open, a monitor samples the JS heap (Chrome and Edge), the number of DOM nodes and the frame rate once a second; for a page read through Chrome, also Chrome's own CPU use and layouts per second. **Highlight in page** outlines an element in the page for a moment.
 - In the Network tab, a request's **Timing** shows its steps (queueing, DNS, connecting, waiting for the server, download) and the server's own `Server-Timing`.
 
 **Set baseline** keeps what the page measures now. Change the code, do the same again, and each interaction says how much faster or slower it is than before, phase by phase. The Web Vitals say so after a reload, because they count everything since the page loaded: LCP, FCP and TTFB at once, INP once the interaction that was the slowest was done again, CLS once the page has had as long to shift. Until then the card says what has to happen first: *reload to compare*, or which button to press again. Take the baseline on a page you have reloaded once, so that both loads find the dev server's files cached. The baseline stays through **Clear** and reloads until you press the button again or Capybara restarts; an assistant takes one with `set_performance_baseline`, and `get_performance` then tells it what changed.
@@ -434,7 +480,7 @@ npm run desktop:package:all      # all three
 Packages land in `apps/desktop/release/`, named like `Capybara-0.1.0-win-x64.exe`. A Mac builds all three without Wine or Docker; the macOS package can only be built on a Mac.
 
 - Apps connect exactly as they do to the CLI, on port 7357. Set `CAPYBARA_PORT` to use another port. What the CLI would print, such as a device that was turned away or an app that can't be read through Metro, shows in a banner at the top of the window.
-- **Settings** (in the Capybara menu on macOS, the File menu elsewhere) turns on **Let Other Devices Open the UI**, after asking, and off again, which lets go of the devices that had it open. It also turns reading React Native apps through Metro on and off, and picks the Metro ports to look on (8081 to 8085; 8081 and 8082 at first). The app remembers them; while it shows the server of `npx capybara-devtools`, they wait until it runs its own. `CAPYBARA_REMOTE_UI=1` still turns remote UI on for one run.
+- **Settings** (in the Capybara menu on macOS, the File menu elsewhere) turns on **Let Other Devices Open the UI**, after asking, and off again, which lets go of the devices that had it open. It also turns reading React Native apps through Metro on and off, picks the Metro ports to look on (8081 to 8085; 8081 and 8082 at first), and turns **Read Pages in Chrome** off and on, which closes Capybara's Chrome while it is off. The app remembers them; while it shows the server of `npx capybara-devtools`, they wait until it runs its own. `CAPYBARA_REMOTE_UI=1` still turns remote UI on for one run.
 - If `npx capybara-devtools` is already running, the window shows that server, and the app takes over the port once the CLI stops (`npx capybara-devtools stop` stops it). If another program holds the port, the app says so and lets you try again. The other way round, `npx capybara-devtools` started while the app runs opens the app's UI and exits, and `npx capybara-devtools stop` leaves the app running.
 - On macOS, closing the window keeps the server running in the Dock. Quit with ⌘Q. On Windows and Linux, closing the window quits.
 - No build is signed for distribution. On another Mac the first launch is blocked until you allow it in System Settings → Privacy & Security. On Windows, SmartScreen warns about an unknown publisher: choose More info → Run anyway.
@@ -474,7 +520,7 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `list_sessions` | Connected apps and their session ids |
 | `get_logs` | Logs, filtered by level, text or `/regex/` and source (uncaught errors, unhandled rejections), each with the file and line that logged it; one entry in full by `seq`, with the calls that led there |
 | `get_network` | Requests, WebSockets, EventSources and beacons, one per line, with the GraphQL operation or JSON-RPC method, the errors such an API answered under status 200, and how many events a stream carried; filtered by status (`404`, `5xx`, `failed`), method, URL or operation (with `inContent`, also headers, bodies, WebSocket messages and stream events), type (`stream` for streamed responses and EventSources) and duration |
-| `get_request` | One request with its headers and bodies and the line that made it; for a stream, how it went, its last events and an AI answer put together from its deltas |
+| `get_request` | One request with its headers and bodies and the line that made it; for a stream, how it went, its last events and an AI answer put together from its deltas; for a page read through Chrome, the headers that went over the wire, the cookies sent or held back and why, and every hop of a redirect |
 | `diagnose_request` | Why a request from a web page failed, the same check as **Find out why**; or, given a `url`, what its server answers this computer |
 | `get_websocket` | The messages of one WebSocket, GraphQL subscriptions labelled, and the line that opened it |
 | `get_stream` | The events of a streamed response or an EventSource, by label or text, with the time since the request started, the answer an AI stream carried, and the line that made it |
@@ -484,9 +530,10 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_queries` | TanStack Query and SWR entries, filtered by status (`error`, `pending`, `success`, `fetching`, `stale`) or key; one entry's data by `key` |
 | `get_performance` | Why a web page is slow: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, React render times and marks; with a baseline, how each changed since and what is fixed. `section` picks one list and `search` filters it |
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
-| `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on; remove a cached response or unregister a service worker |
+| `set_performance_conditions` | Slow a page read through Chrome down, as **Slow down** does: its CPU, its network (Fast 4G, Slow 4G, 3G, offline) and its cache; `reset` brings it back to full speed |
+| `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on; change a cookie of a page read through Chrome; remove a cached response or unregister a service worker |
 | `act_on_query` | Refetch, invalidate, reset, cancel or remove a TanStack Query query, or revalidate, clear or reset an SWR key, as the State tab's buttons do |
-| `reload_app` | Reload a web page or a React Native app that runs the SDK, and read the session it comes back as: with a baseline, an assistant can change the code, reload and compare without anyone pressing a key |
+| `reload_app` | Reload a web page that runs the SDK or is read through Chrome, or a React Native app that runs the SDK, and read the session it comes back as: with a baseline, an assistant can change the code, reload and compare without anyone pressing a key |
 | `clear_session`, `remove_session` | Clear what Capybara recorded for an app (all of it, or only its logs, its requests, its state changes or its performance entries), or remove a disconnected app from the list |
 
 - The tools that change things are marked as such, so clients that confirm such tools ask you first, and the server tells the assistant to use them only when you ask. `capybara mcp --read-only` leaves them out. The others only read; `diagnose_request` sends the request's preflight and, for GET and HEAD, the request itself again from this computer, without the app's credentials.

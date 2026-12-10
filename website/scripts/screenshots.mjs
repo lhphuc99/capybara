@@ -1,7 +1,7 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, logs, storage, state, performance,
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, chrome, logs, storage, state, performance,
 //   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -91,6 +91,17 @@ const scenes = {
       await page.click('.subtabs [role=tab]', 'Response');
       await page.click('button', 'Find out why');
       await page.waitFor('.diagnosis');
+    },
+  },
+  // A page without the SDK, read through Capybara's Chrome: every kind of request, and a request's cookies.
+  chrome: {
+    app: apps.chrome,
+    height: 620,
+    chrome: true,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Network');
+      await page.click('.net-row', '/api/account');
+      await page.click('.subtabs [role=tab]', 'Cookies');
     },
   },
   logs: {
@@ -252,6 +263,8 @@ try {
         // A fresh server per capture gives a new origin, so no tab or pane width is remembered from the last one.
         const server = createServer({ port: 0, host: '127.0.0.1', uiDir, version: '0.1.0' });
         const { port } = await server.start();
+        // The top bar shows Open in Chrome… only while Capybara has a Chrome of its own; this one opens nothing.
+        if (scene.chrome) server.setChrome({ status: () => ({ state: 'open', browsers: [{ id: 'b1', kind: 'own', name: 'Chrome 158', tabs: 1 }] }), act: async () => null, subscribe: () => () => {} });
         const app = await connectApp(port, scene.app);
         await mapSites(server, scene.app);
         const page = await chrome.newPage();

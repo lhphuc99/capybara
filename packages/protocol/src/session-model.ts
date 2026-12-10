@@ -1,4 +1,18 @@
-import type { BodyPreview, CapybaraEvent, CodeSiteMappedPayload, LogPayload, NetworkCut, NetworkErrorPayload, NetworkInitiator, NetworkTimingPayload } from './index.js';
+import type {
+  BodyPreview,
+  CapybaraEvent,
+  CodeSiteMappedPayload,
+  LogPayload,
+  NetworkCookie,
+  NetworkCut,
+  NetworkErrorPayload,
+  NetworkHop,
+  NetworkInitiator,
+  NetworkPreflightPayload,
+  NetworkResource,
+  NetworkSetCookie,
+  NetworkTimingPayload,
+} from './index.js';
 import { MAX_CALL_SITES, MAX_STREAM_EVENTS } from './limits.js';
 import { operationOf, type Operation } from './operation.js';
 import { applyPerfEvent, emptyPerfSlice, type PerfLimits, type PerfSlice } from './perf-model.js';
@@ -34,8 +48,8 @@ export interface NetworkEntry {
   /** For WebSockets, how long the connection lasted. */
   duration?: number;
   error?: string;
-  /** What the app could tell about why the request failed. */
-  failure?: Pick<NetworkErrorPayload, 'cause' | 'credentials' | 'aborted' | 'timeout'>;
+  /** What the app could tell about why the request failed, and what Chrome said for a page read through it. */
+  failure?: Pick<NetworkErrorPayload, 'cause' | 'credentials' | 'aborted' | 'timeout' | 'corsError' | 'blockedReason' | 'netError'>;
   /** How long each step took, when the app or Chrome reported it. */
   timing?: Omit<NetworkTimingPayload, 'id'>;
   socket?: SocketInfo;
@@ -54,6 +68,25 @@ export interface NetworkEntry {
   loaded?: true;
   /** Where in the app's code it was made: a key of `SessionModel.sites`. */
   site?: number;
+  /** What the browser loads it as; pages read through Chrome. */
+  resource?: NetworkResource;
+  /** The browser's priority for it. */
+  priority?: string;
+  /** Redirects before the last answer, in order. */
+  redirects?: NetworkHop[];
+  /** The preflight before it, when the browser sent one and said so. */
+  preflight?: Omit<NetworkPreflightPayload, 'id'>;
+  /** The headers as they went over the wire and came back, as the browser told; the page's own view is in `requestHeaders`. */
+  wireRequestHeaders?: Record<string, string>;
+  wireResponseHeaders?: Record<string, string>;
+  /** The status the server sent, when the browser told: of an answer CORS kept from the page, or a 304. */
+  wireStatus?: number;
+  /** The cookies the browser sent with it or held back, with why. */
+  cookies?: NetworkCookie[];
+  /** The `Set-Cookie` of its answer, stored or refused, with why. */
+  setCookies?: NetworkSetCookie[];
+  /** The browser slowed it down as Capybara asked. */
+  throttled?: true;
 }
 
 /** A place in the app's code that logged or made requests, as the session's events tell it. */
@@ -249,7 +282,58 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           ...(p.keepalive && { keepalive: true as const }),
           ...(p.observed && { observed: p.observed }),
           ...(typeof p.site === 'number' && { site: p.site }),
+          ...(p.resource && { resource: p.resource }),
+          ...(p.priority && { priority: p.priority }),
         });
+        break;
+      }
+      case 'network.redirect': {
+        const p = event.payload;
+        const index = findRequest(network, p.id);
+        if (index < 0 || !p.hop) break;
+        const list = editableNetwork();
+        // What the browser told of the request so far was of this hop, which the hop now carries.
+        const { wireRequestHeaders: _sent, wireResponseHeaders: _received, wireStatus: _status, cookies: _cookies, setCookies: _set, ...entry } = list[index]!;
+        list[index] = { ...entry, redirects: [...(entry.redirects ?? []), p.hop] };
+        break;
+      }
+      case 'network.preflight': {
+        const { id, ...preflight } = event.payload;
+        const index = findRequest(network, id);
+        if (index < 0) break;
+        const list = editableNetwork();
+        list[index] = { ...list[index]!, preflight };
+        break;
+      }
+      case 'network.extra': {
+        const { id, hop, requestHeaders, responseHeaders, status, cookies, setCookies, throttled } = event.payload;
+        const index = findRequest(network, id);
+        if (index < 0) break;
+        const list = editableNetwork();
+        const entry = list[index]!;
+        if (typeof hop === 'number') {
+          const redirects = entry.redirects?.slice();
+          const target = redirects?.[hop];
+          if (!redirects || !target) break;
+          redirects[hop] = {
+            ...target,
+            ...(requestHeaders && { requestHeaders }),
+            ...(responseHeaders && { responseHeaders }),
+            ...(cookies && { cookies }),
+            ...(setCookies && { setCookies }),
+          };
+          list[index] = { ...entry, redirects };
+        } else {
+          list[index] = {
+            ...entry,
+            ...(requestHeaders && { wireRequestHeaders: requestHeaders }),
+            ...(responseHeaders && { wireResponseHeaders: responseHeaders }),
+            ...(typeof status === 'number' && { wireStatus: status }),
+            ...(cookies && { cookies }),
+            ...(setCookies && { setCookies }),
+            ...(throttled === true && { throttled: true as const }),
+          };
+        }
         break;
       }
       case 'network.response': {
@@ -376,7 +460,15 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           state: 'failed',
           error: p.message,
           duration: p.duration,
-          failure: { cause: p.cause, credentials: p.credentials, aborted: p.aborted, timeout: p.timeout },
+          failure: {
+            cause: p.cause,
+            credentials: p.credentials,
+            aborted: p.aborted,
+            timeout: p.timeout,
+            ...(p.corsError && { corsError: p.corsError }),
+            ...(p.blockedReason && { blockedReason: p.blockedReason }),
+            ...(p.netError && { netError: p.netError }),
+          },
           ...(p.status !== undefined && { status: p.status }),
           ...(p.headers && { responseHeaders: p.headers }),
         };

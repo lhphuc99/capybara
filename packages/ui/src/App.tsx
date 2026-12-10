@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AppearanceMenu } from './components/AppearanceMenu';
 import { AttachFlutterButton } from './components/AttachFlutter';
+import { ChromeButton } from './components/Chrome';
+import { ConditionsChip, setConditionsBar } from './panels/performance/ChromeControls';
 import { EmptyState } from './components/EmptyState';
 import { HintBanner } from './components/HintBanner';
 import { RemoteAccess } from './components/RemoteAccess';
@@ -42,8 +44,12 @@ export function App() {
   const selectedId = useStore((s) => s.selectedId);
   const [tab, setTab] = useState<Tab>(initialTab);
   const session = selectedId ? sessions[selectedId] : undefined;
+  const reveal = useStore((s) => s.reveal);
 
   useEffect(() => writePref(TAB_KEY, tab), [tab]);
+  useEffect(() => {
+    if (reveal) setTab('network');
+  }, [reveal]);
 
   // `/` and Cmd/Ctrl+F go to the filter of the tab shown; 1 to 5 switch tabs.
   useEffect(() => {
@@ -106,6 +112,16 @@ export function App() {
           </div>
         )}
         <ConnectionBadge status={status} session={session} />
+        {session && (
+          <ConditionsChip
+            session={session}
+            onOpen={() => {
+              setTab('performance');
+              setConditionsBar(true);
+            }}
+          />
+        )}
+        <ChromeButton />
         <AttachFlutterButton />
         <RemoteAccess />
         <AppearanceMenu />

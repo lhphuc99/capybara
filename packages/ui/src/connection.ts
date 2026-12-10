@@ -3,8 +3,12 @@ import {
   DEFAULT_PORT,
   VIEWER_PATH,
   type AppCommands,
+  type NetworkCommands,
+  type StorageAdapterInfo,
+  type ChromeAction,
   type CommandResult,
   type NetworkDiagnosis,
+  type PerfAction,
   type PerformanceCommands,
   type ScriptPosition,
   type ServerToViewer,
@@ -111,6 +115,12 @@ export function checkUrl(sessionId: string, url: string): Promise<NetworkDiagnos
   return request((id) => ({ t: 'diagnose', id, sessionId, url, method: 'GET' }), 60_000);
 }
 
+/** What to do with the Chrome the server reads pages through; only viewers on its computer may. */
+export function chromeAction<T = unknown>(action: ChromeAction): Promise<T> {
+  // Opening a page starts Chrome first, which takes a few seconds the first time.
+  return request((id) => ({ t: 'chrome', id, action }), 30_000);
+}
+
 /** Asks the server to read the Flutter app at this Dart VM service address; resolves to the app's name. */
 export function attachFlutter(uri: string): Promise<{ appName: string }> {
   return request((id) => ({ t: 'attach', id, uri }), 20_000);
@@ -122,6 +132,16 @@ export function storageCommand<M extends keyof StorageCommands>(
   params: StorageCommands[M]['params'],
 ): Promise<StorageCommands[M]['result']> {
   return command(sessionId, 'storage', method, params);
+}
+
+/** A command for one store, to the plugin that answers it: `storage`, or `browser` for what Capybara's Chrome reads beside the SDK. */
+export function adapterCommand<M extends keyof StorageCommands>(
+  sessionId: string,
+  adapter: Pick<StorageAdapterInfo, 'plugin'> | undefined,
+  method: M,
+  params: StorageCommands[M]['params'],
+): Promise<StorageCommands[M]['result']> {
+  return command(sessionId, adapter?.plugin ?? 'storage', method, params);
 }
 
 export function stateCommand<M extends keyof StateCommands>(
@@ -148,6 +168,14 @@ export function appCommand<M extends keyof AppCommands>(
   return command(sessionId, 'app', method, params);
 }
 
+export function networkCommand<M extends keyof NetworkCommands>(
+  sessionId: string,
+  method: M,
+  params: NetworkCommands[M]['params'],
+): Promise<NetworkCommands[M]['result']> {
+  return command(sessionId, 'network', method, params);
+}
+
 /** Maps places in scripts the page loaded to source files, through the dev server's source maps; null where it can't. */
 export function locate(sessionId: string, positions: ScriptPosition[]): Promise<Array<SourcePosition | null>> {
   return request((id) => ({ t: 'locate', id, sessionId, positions }), 10_000);
@@ -156,6 +184,11 @@ export function locate(sessionId: string, positions: ScriptPosition[]): Promise<
 /** Has the page's dev server open a source file in the editor; rejects with why it could not. */
 export function editSource(sessionId: string, position: SourcePosition): Promise<void> {
   return request((id) => ({ t: 'edit', id, sessionId, file: position.file, line: position.line, column: position.column }), 8_000);
+}
+
+/** Slows the session's page down, or watches it, through Capybara's DevTools connection to it; rejects with why it could not. */
+export function perfAction<T = unknown>(sessionId: string, action: PerfAction): Promise<T> {
+  return request((id) => ({ t: 'perf', id, sessionId, action }), 10_000);
 }
 
 /** Keeps what the session measures now as its app's baseline, or forgets the one kept; rejects with why it could not. */

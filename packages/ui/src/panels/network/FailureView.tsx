@@ -1,4 +1,4 @@
-import type { NetworkDiagnosis } from '@capybara-devtools/protocol';
+import { corsReason, humanize, type NetworkDiagnosis } from '@capybara-devtools/protocol';
 import { useState } from 'react';
 import { checkUrl, diagnose } from '../../connection';
 import type { NetworkEntry, SessionState } from '../../store';
@@ -22,10 +22,13 @@ export function FailureView({ entry, session }: { entry: NetworkEntry; session: 
   const { info } = session.meta;
   const { title, text } = explainFailure(entry, info.url);
   const cause = entry.failure?.cause;
+  // What the browser told, for a page read through Chrome, needs no checking.
+  const told = Boolean(entry.failure?.corsError || entry.failure?.blockedReason || entry.failure?.netError);
   // Offline, CSP and mixed-content blocks are already certain, and only pages are subject to CORS. What no inspector
   // recorded, as an image React Native's native code loaded, is asked for by its URL.
   const observed = entry.observed === 'events';
-  const checkable = observed || (Boolean(info.url) && !entry.failure?.aborted && cause !== 'offline' && cause !== 'csp' && cause !== 'mixed-content');
+  const checkable =
+    observed || (!told && Boolean(info.url) && !entry.failure?.aborted && cause !== 'offline' && cause !== 'csp' && cause !== 'mixed-content');
   const run = () => {
     setDiagnosis({ state: 'running' });
     (observed ? checkUrl(info.id, entry.url) : diagnose(info.id, entry.id)).then(
@@ -39,7 +42,7 @@ export function FailureView({ entry, session }: { entry: NetworkEntry; session: 
       <div className="callout error">
         <strong>{title}</strong>
         {text && <p>{text}</p>}
-        {entry.error && <p className="failure-message">{entry.error}</p>}
+        {entry.error && !entry.failure?.corsError && <p className="failure-message">{entry.error}</p>}
       </div>
       {checkable && diagnosis.state !== 'done' && (
         <div className="diagnose-bar">
@@ -73,6 +76,17 @@ function explainFailure(entry: NetworkEntry, page: string | undefined): { title:
   const target = originOf(entry.url);
   if (failure.aborted) return { title: 'Cancelled', text: 'The app aborted the request before it finished, for example with an AbortController.' };
   if (failure.timeout) return { title: 'Timed out', text: "No answer within the request's timeout." };
+  if (failure.corsError) {
+    const answered = entry.wireStatus !== undefined ? ` The server did answer, with ${entry.wireStatus}; its headers are in the Headers tab.` : '';
+    return { title: 'Blocked by CORS', text: `The browser kept the answer from the page: ${corsReason(failure.corsError)}.${answered}` };
+  }
+  if (failure.blockedReason && failure.cause !== 'csp' && failure.cause !== 'mixed-content') {
+    return { title: 'Blocked by the browser', text: blockedText(failure.blockedReason) };
+  }
+  if (failure.netError) {
+    const known = netErrorText(failure.netError, target);
+    if (known) return known;
+  }
   switch (failure.cause) {
     case 'offline':
       return { title: 'The browser is offline', text: 'The request failed while the browser had no network connection.' };
@@ -89,6 +103,52 @@ function explainFailure(entry: NetworkEntry, page: string | undefined): { title:
       };
   }
   return { title: 'Request failed' };
+}
+
+/** Chrome's reasons for blocking a request before it left, in words. */
+function blockedText(reason: string): string {
+  if (reason.startsWith('corp-')) return "The answer's Cross-Origin-Resource-Policy does not let this page use it.";
+  if (reason.startsWith('coep-')) return 'The page requires Cross-Origin-Embedder-Policy, which this answer does not meet.';
+  switch (reason) {
+    case 'content-type':
+      return 'Its Content-Type does not fit how the page uses it, and the answer says X-Content-Type-Options: nosniff.';
+    case 'integrity':
+      return 'It does not match the integrity hash the page gave for it.';
+    case 'subresource-filter':
+      return "The browser's ad filter stopped it.";
+    case 'inspector':
+      return 'Request blocking in the browser stopped it.';
+    case 'origin':
+      return 'The browser does not let the page load from this origin.';
+    default:
+      return `The browser stopped it: ${humanize(reason)}.`;
+  }
+}
+
+/** The errors of Chrome's network stack people meet most, in words. */
+function netErrorText(error: string, target: string): { title: string; text: string } | undefined {
+  if (error.startsWith('net::ERR_CERT_')) return { title: "The server's certificate was refused", text: `The browser does not trust the certificate of ${target} (${error}).` };
+  switch (error) {
+    case 'net::ERR_CONNECTION_REFUSED':
+      return { title: 'The server could not be reached', text: `Nothing answered at ${target}: the connection was refused. Is the server running? (${error})` };
+    case 'net::ERR_NAME_NOT_RESOLVED':
+      return { title: 'The server could not be reached', text: `The browser could not find the address of ${target} (${error}).` };
+    case 'net::ERR_INTERNET_DISCONNECTED':
+      return { title: 'The browser is offline', text: 'The request failed while the browser had no network connection.' };
+    case 'net::ERR_CONNECTION_RESET':
+    case 'net::ERR_CONNECTION_CLOSED':
+    case 'net::ERR_EMPTY_RESPONSE':
+      return { title: 'The connection dropped', text: `${target} closed the connection before it answered (${error}).` };
+    case 'net::ERR_TIMED_OUT':
+    case 'net::ERR_CONNECTION_TIMED_OUT':
+      return { title: 'Timed out', text: `${target} did not answer in time (${error}).` };
+    case 'net::ERR_BLOCKED_BY_CLIENT':
+      return { title: 'Blocked by an extension of the browser', text: 'An extension, such as an ad blocker, stopped it.' };
+    case 'net::ERR_ABORTED':
+      return { title: 'Cancelled', text: 'It stopped before it finished: the page went away, or its code cancelled it.' };
+    default:
+      return undefined;
+  }
 }
 
 function originOf(url: string): string {

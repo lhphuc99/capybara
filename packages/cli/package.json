@@ -55,6 +55,7 @@
     "@capybara-devtools/protocol": "0.10.0",
     "@jridgewell/trace-mapping": "^0.3.31",
     "@modelcontextprotocol/sdk": "^1.31.0",
+    "web-vitals": "6.2.3",
     "ws": "^8.22.0",
     "zod": "^3.25.76"
   },
