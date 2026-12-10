@@ -1,4 +1,4 @@
-import { initClient, type CapybaraClient, type CommonInitOptions, type Plugin, type StorageAdapter } from '@capybara-devtools/core';
+import { hermesKeyer, initClient, type CapybaraClient, type CommonInitOptions, type Plugin, type StorageAdapter } from '@capybara-devtools/core';
 import type { DeviceInfo, Platform as CapybaraPlatform } from '@capybara-devtools/protocol';
 import { DevSettings, NativeModules, Platform } from 'react-native';
 import { errorUtilsPlugin } from './errors.js';
@@ -41,6 +41,8 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     storage: options.storage ?? [],
     reload: reloader(),
     images: images(),
+    // Only Hermes needs it: JavaScriptCore, which older apps run, formats stacks cheaply enough.
+    ...(isHermes() && { stackKeyer: hermesKeyer }),
   }));
 }
 
@@ -116,8 +118,12 @@ function deviceInfo(): DeviceInfo {
   return { osVersion: `${Platform.OS} ${String(Platform.Version)}` };
 }
 
+function isHermes(): boolean {
+  return Boolean((globalThis as { HermesInternal?: unknown }).HermesInternal);
+}
+
 function runtimeName(): string {
-  const engine = (globalThis as { HermesInternal?: unknown }).HermesInternal ? 'Hermes' : 'JSC';
+  const engine = isHermes() ? 'Hermes' : 'JSC';
   const version = platformConstants().reactNativeVersion as { major: number; minor: number; patch: number } | undefined;
   return version ? `${engine} · RN ${version.major}.${version.minor}.${version.patch}` : engine;
 }

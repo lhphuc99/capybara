@@ -5,21 +5,32 @@ import type { BodyPreview } from '@capybara-devtools/protocol';
 import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
+import { InitiatorTab } from './InitiatorTab';
 import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
 import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
 
-type DetailTab = 'events' | 'headers' | 'request' | 'response' | 'timing';
+type DetailTab = 'events' | 'headers' | 'request' | 'response' | 'timing' | 'initiator';
 
-const TAB_LABELS: Record<DetailTab, string> = { events: 'Events', headers: 'Headers', request: 'Request', response: 'Response', timing: 'Timing' };
+const TAB_LABELS: Record<DetailTab, string> = {
+  events: 'Events',
+  headers: 'Headers',
+  request: 'Request',
+  response: 'Response',
+  timing: 'Timing',
+  initiator: 'Initiator',
+};
 
-/** An EventSource has events and no body; a beacon has no response; a body that streamed has events first. */
+/**
+ * An EventSource has events and no body; a beacon has no response; a body that streamed has events first. An image
+ * React Native's native code loaded has no initiator in the app's code.
+ */
 function tabsOf(entry: NetworkEntry): DetailTab[] {
-  if (entry.initiator === 'eventsource') return ['events', 'headers'];
+  if (entry.initiator === 'eventsource') return ['events', 'headers', 'initiator'];
   if (entry.observed === 'events') return ['headers', 'response'];
-  if (entry.oneWay) return ['headers', 'request'];
+  if (entry.oneWay) return ['headers', 'request', 'initiator'];
   const streamed = entry.stream !== undefined || entry.responseBody?.kind === 'stream';
-  return streamed ? ['events', 'headers', 'request', 'response', 'timing'] : ['headers', 'request', 'response', 'timing'];
+  return streamed ? ['events', 'headers', 'request', 'response', 'timing', 'initiator'] : ['headers', 'request', 'response', 'timing', 'initiator'];
 }
 
 export function RequestDetail({
@@ -90,6 +101,7 @@ export function RequestDetail({
             </>
           ))}
         {tab === 'timing' && <TimingTab entry={entry} session={session} />}
+        {tab === 'initiator' && <InitiatorTab entry={entry} session={session} />}
       </div>
     </aside>
   );
@@ -124,7 +136,8 @@ function HeadersTab({ entry }: { entry: NetworkEntry }) {
     ['Status', statusText(entry)],
     ['Started', formatTime(entry.ts)],
     ['Duration', formatDuration(entry.duration)],
-    ['Initiator', entry.initiator],
+    // What the Initiator tab tells is where in the code; this is what kind of request it was.
+    ['Type', entry.initiator],
   ];
   const params = queryRows(entry.url);
   return (

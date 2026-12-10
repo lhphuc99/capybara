@@ -4,6 +4,7 @@ import {
   type CapybaraEvent,
   type LogEntry,
   type NetworkEntry,
+  type SiteInfo,
   type PerfSlice,
   type SessionLimits,
   type StateRecord,
@@ -26,10 +27,10 @@ const EVERYTHING: SessionLimits = {
   samples: Infinity,
 };
 
-/** Rebuilds logs, requests and sockets from a session's events, with the UI's reducer. */
-export function readEvents(events: CapybaraEvent[]): { logs: LogEntry[]; requests: NetworkEntry[] } {
-  const { logs, network } = applySessionEvents(emptySessionModel(), events, EVERYTHING);
-  return { logs, requests: network };
+/** Rebuilds logs, requests and sockets from a session's events, with the UI's reducer, and where they were made. */
+export function readEvents(events: CapybaraEvent[]): { logs: LogEntry[]; requests: NetworkEntry[]; sites: Map<number, SiteInfo> } {
+  const { logs, network, sites } = applySessionEvents(emptySessionModel(), events, EVERYTHING);
+  return { logs, requests: network, sites };
 }
 
 /** One `state.change`, tagged with its store. */

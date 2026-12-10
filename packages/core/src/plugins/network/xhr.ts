@@ -9,6 +9,8 @@ interface XhrInfo {
   method: string;
   url: string;
   headers: Record<string, string>;
+  /** Taken when it was opened, which runs within the app's call; libraries send later, as axios does in browsers. */
+  site?: number;
 }
 
 const XHR_DONE = 4;
@@ -20,15 +22,28 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
   const g = globalThis as { fetch?: FetchFunction };
   // whatwg-fetch opens and sends its XHR inside the fetch call, so XHRs sent meanwhile are the fetch.
   let fetching = 0;
+  // The call site of that fetch, taken in the function the app called rather than under whatwg-fetch's frames.
+  let fetchSite: number | undefined;
   const originalFetch = fetchOverXhr ? g.fetch : undefined;
   const taggedFetch: FetchFunction | undefined = originalFetch
     ? Object.assign(
         function fetch(this: unknown) {
+          const outer = fetchSite;
           fetching++;
+          try {
+            fetchSite = undefined;
+            const input = arguments[0] as { url?: unknown } | string | undefined;
+            const url = typeof input === 'string' ? input : String(input?.url ?? input);
+            // One frame of the SDK's above the app's: this function.
+            if (settings.sites && !settings.isIgnored(url)) fetchSite = settings.sites.take('request', 1).site;
+          } catch {
+            // never surface SDK failures to the app
+          }
           try {
             return originalFetch.apply(this, arguments as unknown as unknown[]);
           } finally {
             fetching--;
+            fetchSite = outer;
           }
         },
         { polyfill: originalFetch.polyfill },
@@ -64,6 +79,7 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
       url: absoluteUrl(info.url),
       headers: settings.redact(info.headers),
       body: previewRequestBody(body, settings.maxBody, findHeader(info.headers, 'content-type')),
+      ...(info.site !== undefined && { site: info.site }),
     });
     settings.timing?.track(id, absoluteUrl(info.url), start);
 
@@ -127,7 +143,14 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
   proto.open = function open(this: XMLHttpRequest, method: string, url: string | URL) {
     // Opening resets the XHR: record a request that is done but whose loadend has not run (opened again from onload).
     if (this.readyState === XHR_DONE) inFlight.get(this)?.();
-    requests.set(this, { method: String(method).toUpperCase(), url: String(url), headers: {} });
+    const info: XhrInfo = { method: String(method).toUpperCase(), url: String(url), headers: {} };
+    try {
+      // One frame of the SDK's above the app's: this patch. A fetch over XHR took its own in the fetch the app called.
+      if (active && settings.sites && !settings.isIgnored(info.url)) info.site = fetching > 0 ? fetchSite : settings.sites.take('request', 1).site;
+    } catch {
+      // never surface SDK failures to the app
+    }
+    requests.set(this, info);
     nativeErrors.delete(this);
     // `arguments` keeps the caller's exact arity; some engines treat an explicit `undefined` async flag as false.
     const result = (originalOpen as (...args: unknown[]) => void).apply(this, arguments as unknown as unknown[]);

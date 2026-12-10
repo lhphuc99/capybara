@@ -35,6 +35,8 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
     }
     if (settings.isIgnored(request.url)) return original.call(globalThis, input, init);
 
+    // Taken here, where the app's call is one frame up: this patch.
+    const site = settings.sites?.take('request', 1).site;
     const id = randomId();
     const start = now();
     ctx.emit('network.request', {
@@ -45,6 +47,7 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
       headers: settings.redact(request.headers),
       body: request.body,
       ...(request.keepalive && { keepalive: true as const }),
+      ...(site !== undefined && { site }),
     });
     // Often the page's last request: sent now, it is recorded before the page goes.
     if (request.keepalive) ctx.flush?.();

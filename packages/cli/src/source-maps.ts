@@ -20,6 +20,22 @@ const SCRIPT = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 interface Loaded {
   map: TraceMap;
   lines: Uint32Array;
+  /** The sources the map's ignore list names, made once for the map. */
+  ignored?: Set<string>;
+}
+
+/** A frame's place in its source file, as a call site needs it. */
+export interface MappedPlace {
+  file: string;
+  line: number;
+  /** 1-based. */
+  column: number;
+  /** The function's name where Metro or Next.js tell it; web source maps do not. */
+  name?: string;
+  /** The source map lists the file as not the app's own (`ignoreList`), as Vite does for node_modules. */
+  ignored: boolean;
+  /** Capybara's own SDK, linked into an example app of this repo rather than installed. */
+  package?: string;
 }
 
 const maps = new Map<string, { at: number; map: Promise<Loaded | undefined> }>();
@@ -50,6 +66,35 @@ export async function mapWebStacks(stacks: Array<{ stack: string }>, origin: str
     }),
   );
   for (const { error, lines } of rewritten) error.stack = lines.join('\n');
+}
+
+/** Maps frames into scripts of the page's dev server to their source files; undefined for a frame no map covers. */
+export async function mapPlaces(
+  frames: ReadonlyArray<{ url: string; line: number; column: number }>,
+  origin: string,
+  signal: AbortSignal,
+): Promise<Array<MappedPlace | undefined>> {
+  return Promise.all(
+    frames.map(async (frame) => {
+      if (!fetchable(frame.url, origin)) return undefined;
+      const loaded = await mapOf(frame.url, origin, signal);
+      if (!loaded) return undefined;
+      const found = originalPositionFor(loaded.map, { line: frame.line, column: frame.column - 1 });
+      if (found.source === null || found.line === null || found.column === null) return undefined;
+      const file = displayPath(found.source, origin);
+      const sdk = ownPackage(file);
+      loaded.ignored ??= new Set((loaded.map.ignoreList ?? []).map((index) => loaded.map.resolvedSources[index]).filter((source) => source !== undefined));
+      // No name: a map's name at a call is the token there (`log` of console.log, `fetch`), not the function the frame
+      // runs in, which the engine's stack already names.
+      return {
+        file,
+        line: found.line,
+        column: found.column + 1,
+        ignored: loaded.ignored.has(found.source),
+        ...(sdk && { package: sdk }),
+      };
+    }),
+  );
 }
 
 /**

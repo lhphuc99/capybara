@@ -32,6 +32,8 @@ Called in `index.ts` itself, `init()` would run too late: a file's imports all r
 
 Then run `npx capybara-devtools` (or open the desktop app) on the computer running Metro. The SDK finds it from the bundle URL, so simulators and phones on the same Wi-Fi connect without configuration. If Capybara runs on another port (`--port`, or `CAPYBARA_PORT`), pass the same `port` to `init()`. `enabled: false` makes `init()` do nothing, to turn it off at run time. In a release build (`__DEV__` false) `init()` does nothing, even without the `if`, unless you pass `allowProduction: true`, for example in an internal test build. Keep the `if` anyway, so the SDK is never set up for your users.
 
+Each log and request also says where in your code it was made: the SDK takes the stack at the call, and Capybara maps it through Metro. `callSites: { ignore: ['src/logger.ts'] }` skips the frames of your own log wrapper, so the line that called it is shown; `callSites: false` turns this off, and `logs: { callSites: false }` or `network: { callSites: false }` for logs or requests alone.
+
 ## State
 
 The State tab shows Redux, Zustand, XState, MobX, TanStack Query, SWR and React Context. `init()` picks up Redux Toolkit's `configureStore()`, zustand stores made with `devtools()` and React Context providers on its own, as long as it runs before your store modules load. With Expo Router, that means an entry file of your own (`"main": "index.ts"`) that imports the file calling `init()`, then `expo-router/entry`. The rest take one line each:

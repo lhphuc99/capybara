@@ -1,10 +1,11 @@
-import { parseDartStack, type SerializedValue, type StatePath } from '@capybara-devtools/protocol';
+import { parseDartStack, parseJsStack, type SerializedValue, type StatePath } from '@capybara-devtools/protocol';
 import { useMemo, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { formatKey, isSpecial, preview, valueText } from '../format';
 import { movedIndex } from '../listKeys';
 import { ancestorKeys, pathKey } from '../state';
 import { CopyButton } from './CopyButton';
 import { DartStackRows, useDartPackages } from './DartStack';
+import { JsStackRows } from './JsStack';
 
 interface Props {
   value: SerializedValue;
@@ -32,32 +33,35 @@ interface Tree {
   above?: ReadonlySet<string>;
 }
 
-export function JsonTree({ value, raw = false, expandDepth = 1, path, onLoad, highlight }: Props) {
-  const above = useMemo(() => highlight && ancestorKeys(highlight), [highlight]);
-  // Up, Down, Home and End move between the rows shown; each row opens and closes itself, and the keys it
-  // leaves move as in other trees: Right from an open branch to its first child, Left to the parent.
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.isDefaultPrevented()) return;
-    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]')];
-    const index = rows.indexOf(document.activeElement as HTMLElement);
-    if (index < 0) return;
-    const level = (row: HTMLElement | undefined) => Number(row?.getAttribute('aria-level') ?? 0);
-    let next = movedIndex(event.key, index, rows.length);
-    if (event.key === 'ArrowRight' && level(rows[index + 1]) > level(rows[index])) next = index + 1;
-    if (event.key === 'ArrowLeft') {
-      for (let i = index - 1; i >= 0; i--) {
-        if (level(rows[i]) < level(rows[index])) {
-          next = i;
-          break;
-        }
+/**
+ * Up, Down, Home and End move between the rows shown; each row opens and closes itself, and the keys it leaves move
+ * as in other trees: Right from an open branch to its first child, Left to the parent. For any `role="tree"` element.
+ */
+export function treeKeyDown(event: KeyboardEvent<HTMLElement>) {
+  if (event.isDefaultPrevented()) return;
+  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+  const index = rows.indexOf(document.activeElement as HTMLElement);
+  if (index < 0) return;
+  const level = (row: HTMLElement | undefined) => Number(row?.getAttribute('aria-level') ?? 0);
+  let next = movedIndex(event.key, index, rows.length);
+  if (event.key === 'ArrowRight' && level(rows[index + 1]) > level(rows[index])) next = index + 1;
+  if (event.key === 'ArrowLeft') {
+    for (let i = index - 1; i >= 0; i--) {
+      if (level(rows[i]) < level(rows[index])) {
+        next = i;
+        break;
       }
     }
-    if (next === undefined) return;
-    event.preventDefault();
-    rows[next]?.focus();
-  };
+  }
+  if (next === undefined) return;
+  event.preventDefault();
+  rows[next]?.focus();
+}
+
+export function JsonTree({ value, raw = false, expandDepth = 1, path, onLoad, highlight }: Props) {
+  const above = useMemo(() => highlight && ancestorKeys(highlight), [highlight]);
   return (
-    <div className="tree" role="tree" tabIndex={-1} onKeyDown={onKeyDown}>
+    <div className="tree" role="tree" tabIndex={-1} onKeyDown={treeKeyDown}>
       <TreeNode value={value} depth={0} path={path} tree={{ raw, expandDepth, onLoad, highlight, above }} />
     </div>
   );
@@ -91,6 +95,12 @@ function TreeNode({ name, value, depth, path, tree }: NodeProps) {
     () => (name === 'stack' && typeof value === 'string' && !tree.raw ? parseDartStack(value, packages) : undefined),
     [name, value, tree.raw, packages],
   );
+  // A JS one too, the app's frames open and the packages' folded; text no frame is read from stays as it is. Its first
+  // line, `TypeError: boom` from V8 and Hermes, is the error the tree already names.
+  const jsStack = useMemo(() => {
+    const lines = name === 'stack' && typeof value === 'string' && !tree.raw && !dartStack ? parseJsStack(value) : undefined;
+    return lines?.[0]?.kind === 'other' ? lines.slice(1) : lines;
+  }, [name, value, tree.raw, dartStack]);
   const children = childrenOf(value, tree.raw);
   const indent = { paddingLeft: depth * 14 };
   const changed = id !== undefined && tree.highlight!.has(id) ? ' changed' : '';
@@ -113,6 +123,19 @@ function TreeNode({ name, value, depth, path, tree }: NodeProps) {
           <CopyButton label="Copy the stack" text={() => String(value)} toast="Copied the stack" />
         </div>
         <DartStackRows lines={dartStack} depth={depth + 1} />
+      </>
+    );
+  }
+
+  if (jsStack) {
+    return (
+      <>
+        <div className={`tree-row${changed}`} style={indent} role="treeitem" aria-level={depth + 1} tabIndex={tabIndex}>
+          <span className="caret-space" />
+          <span>{label}</span>
+          <CopyButton label="Copy the stack" text={() => String(value)} toast="Copied the stack" />
+        </div>
+        <JsStackRows lines={jsStack} depth={depth + 1} />
       </>
     );
   }

@@ -60,6 +60,13 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Whether this viewer may have the session's source files opened in the editor. */
+export function canOpenFiles(state: State, sessionId: string | undefined): boolean {
+  if (state.server?.edit !== true || sessionId === undefined) return false;
+  // Older servers do not say, and tried every page.
+  return state.sessions[sessionId]?.meta.editable ?? true;
+}
+
 /** `selector` must return something already in the state (not a new object), or React re-renders forever. */
 export function useStore<T>(selector: (s: State) => T): T {
   return useSyncExternalStore(subscribe, () => selector(state));

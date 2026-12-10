@@ -19,11 +19,11 @@ import {
 } from '../../perf';
 import { BigBar, Legend, RatingPill, Track } from './charts';
 import { interactionStory } from './Interactions';
-import { usePlaces } from './locate';
+import { usePlaces } from '../../source/locate';
 import { MetricInfo } from './MetricInfo';
 import { shiftKey } from './Shifts';
 import { HighlightButton, supports, type PerfContext } from './shared';
-import { OpenSourceButton, PlaceLink } from './Source';
+import { OpenSourceButton, PlaceLink } from '../../source/Source';
 
 /** The baseline's value of one of the page's Web Vitals, or what has to happen first. A route's are not the page's, which the baseline has. */
 const against = (ctx: PerfContext, name: PerfMetricName) =>
@@ -299,7 +299,7 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
         <RatingPill rating={metric.rating} />
         <span className="note">{goodText(metric.name)}</span>
         <div className="pane-actions">
-          {rendered?.source && <OpenSourceButton ctx={ctx} position={placed(rendered.source)} />}
+          {rendered?.source && <OpenSourceButton sessionId={ctx.sessionId} position={placed(rendered.source)} />}
           {subject && <HighlightButton ctx={ctx} selector={subject} />}
           {actions}
           <button type="button" className="btn small icon" onClick={onClose} aria-label="Close">
@@ -321,7 +321,7 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
               {rendered?.source && (
                 <>
                   {' · '}
-                  <PlaceLink ctx={ctx} place={rendered.source} position={placed(rendered.source)} />
+                  <PlaceLink sessionId={ctx.sessionId} place={rendered.source} position={placed(rendered.source)} />
                 </>
               )}
             </span>

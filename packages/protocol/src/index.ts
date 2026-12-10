@@ -58,6 +58,11 @@ export interface SessionInfo {
   attachedLate?: boolean;
   /** Flutter apps: which packages' stack frames are the app's own. */
   dartPackages?: DartPackages;
+  /**
+   * Files whose frames a call site skips, as an app's own log wrapper: plain text matched anywhere in the file's path,
+   * or `/source/flags` for a regular expression. From `init({ callSites: { ignore } })`.
+   */
+  siteIgnore?: string[];
 }
 
 /** A Flutter app, read through the Dart VM service or sending through the Capybara package. */
@@ -143,6 +148,10 @@ export interface LogPayload {
    * columns, if given, as its second; `trace` ends with an error value named Trace that holds the stack.
    */
   method?: 'table' | 'group' | 'groupCollapsed' | 'trace';
+  /** Where in the app's code the call was made: a `code.site` of the session. */
+  site?: number;
+  /** Not looked for: the app logged faster than call sites are taken, as a busy loop does. */
+  siteSkipped?: true;
 }
 
 /** Through Metro, `other` is a request reported without the JS stack that tells fetch from XHR, as Expo Go reports them. */
@@ -178,6 +187,8 @@ export interface NetworkRequestPayload {
    * a status only when the error gave one.
    */
   observed?: 'events';
+  /** Where in the app's code the request was made: a `code.site` of the session. */
+  site?: number;
 }
 
 /**
@@ -280,6 +291,8 @@ export interface WebSocketConnectPayload {
   protocols?: string[];
   /** First seen after it was created, so earlier traffic was not captured. */
   existing?: boolean;
+  /** Where in the app's code the socket was created: a `code.site` of the session. */
+  site?: number;
 }
 
 export interface WebSocketOpenPayload {
@@ -832,6 +845,49 @@ export interface SseConnectPayload {
   id: string;
   url: string;
   withCredentials?: boolean;
+  /** Where in the app's code the EventSource was created: a `code.site` of the session. */
+  site?: number;
+}
+
+/**
+ * A place in the app's code that logs or makes requests, sent once, before the first event that names it by `id`.
+ * `stack` is as the engine wrote it, from the app's call down, without the SDK's own frames.
+ */
+export interface CodeSitePayload {
+  id: number;
+  stack: string;
+}
+
+/** One frame of a call site, mapped to its source file where a source map or Metro could. */
+export interface SiteFrame {
+  /** The function, without the `async ` an engine writes before a frame it resumed in after an `await`. */
+  name?: string;
+  /** The source file as people read it (`src/App.tsx`), or the script's URL when nothing mapped it. */
+  file: string;
+  line: number;
+  /** 1-based. */
+  column: number;
+  /** The app's own code: not the SDK's, a package's, one its source map or Metro hides, nor one the app skips. */
+  app: boolean;
+  /** Resumed after an `await`: the engine keeps such frames, though the call that awaited is no longer running. */
+  async?: true;
+  /** The npm package the frame's file is of, for frames that are not the app's. */
+  package?: string;
+  /** Not mapped: `file`, `line` and `column` are the script's own. */
+  raw?: true;
+}
+
+/**
+ * What the server made of a `code.site`, added to the session's events once it is mapped (or given up on). `at` is
+ * the frame that names the place: the first of the app's own. Without one, `via` names the package the top frame is
+ * of, as a request a library sent from its own code.
+ */
+export interface CodeSiteMappedPayload {
+  id: number;
+  at?: SiteFrame;
+  via?: string;
+  /** From the app's call down, the SDK's frames left out; trimmed past the first few frames of the app. */
+  frames: SiteFrame[];
 }
 
 export interface SseOpenPayload {
@@ -877,6 +933,10 @@ export interface EventPayloads {
   'sse.events': SseEventsPayload;
   'sse.error': SseErrorPayload;
   'sse.close': SseClosePayload;
+  /** Kept by the server apart from the other events, through `clear` too: later events name them. */
+  'code.site': CodeSitePayload;
+  /** Added by the server, never sent by an app. */
+  'code.site.mapped': CodeSiteMappedPayload;
   'storage.change': StorageChangePayload;
   /** The server keeps the latest one of each store in the history, through `clear` too. */
   'state.store': { store: StateStoreInfo };
@@ -1047,6 +1107,11 @@ export interface SessionMeta {
   eventCount: number;
   /** Where the app connects from when that is not this computer, such as a phone; any device on the network can connect. */
   address?: string;
+  /**
+   * Its source files open in the editor, for a viewer that may open files (`ServerInfo.edit`): a web page served from
+   * this computer, whose dev server opens them. Missing from older servers.
+   */
+  editable?: boolean;
 }
 
 export interface ServerInfo {
@@ -1166,6 +1231,7 @@ export type ServerToViewer =
   | CommandResult;
 
 export * from './dart-stack.js';
+export * from './js-stack.js';
 export * from './limits.js';
 export * from './operation.js';
 export * from './perf-insights.js';

@@ -4,7 +4,7 @@ import { CLIENT_PATH, MAX_SOCKET_MESSAGE_SIZE, METRO_SDK, type SessionInfo } fro
 import { platformOf } from './cdp.js';
 import { debug } from './debug.js';
 import { CdpClient, CdpError, connect, METHOD_NOT_FOUND, type CdpEvent, type EvaluateResult } from './metro-debugger.js';
-import { relayEvent, releaseEvent, type ConsoleCall, type Request } from './metro-events.js';
+import { relayEvent, releaseEvent, type ConsoleCall, type Request, type SiteTable } from './metro-events.js';
 import { watchMetroMMKV } from './metro-mmkv.js';
 import { MAX_HELD_EVENTS, openSession, type Session } from './metro-relay.js';
 import { metroStorage } from './metro-storage.js';
@@ -89,6 +89,7 @@ interface Run {
   sockets?: ReturnType<typeof watchMetroWebSockets>;
   requests: Map<string, Request>;
   groups: { depth: number };
+  sites: SiteTable;
 }
 
 /**
@@ -232,6 +233,7 @@ function watchApp(
       sawRunning: false,
       requests: new Map(),
       groups: { depth: 0 },
+      sites: { ids: new Map(), next: 0 },
     };
     run = current;
     void decide(current);
@@ -366,6 +368,7 @@ function watchApp(
       contextId: current.contextId,
       requests: current.requests,
       groups: current.groups,
+      sites: current.sites,
       metroPort,
       label,
     });

@@ -3,10 +3,10 @@ import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { formatAt, formatMs, formatScore, shiftSearchText, targetLabel, targetText } from '../../perf';
 import { HBar } from './charts';
-import { usePlaces } from './locate';
+import { usePlaces } from '../../source/locate';
 import { PerfList } from './PerfList';
 import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
-import { PlaceLink } from './Source';
+import { PlaceLink } from '../../source/Source';
 
 export type ShiftFilter = 'all' | 'counted';
 
@@ -171,7 +171,7 @@ function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShi
                     {cause.target?.source && (
                       <>
                         {' · '}
-                        <PlaceLink ctx={ctx} place={cause.target.source} position={placed(cause.target.source)} />
+                        <PlaceLink sessionId={ctx.sessionId} place={cause.target.source} position={placed(cause.target.source)} />
                       </>
                     )}
                   </span>
@@ -196,7 +196,7 @@ function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShi
                   {source.target?.source && (
                     <>
                       {' · '}
-                      <PlaceLink ctx={ctx} place={source.target.source} position={placed(source.target.source)} />
+                      <PlaceLink sessionId={ctx.sessionId} place={source.target.source} position={placed(source.target.source)} />
                     </>
                   )}
                 </span>

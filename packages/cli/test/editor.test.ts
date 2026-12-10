@@ -1,6 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { networkInterfaces } from 'node:os';
+import { posix } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { openInEditor } from '../src/editor.js';
@@ -15,6 +16,8 @@ const lan = Object.values(networkInterfaces())
   .flat()
   .find((entry) => entry?.family === 'IPv4' && !entry.internal)?.address;
 
+const NEXT_FILES = new Set(['/repo/examples/nextjs/app/page.tsx', '/repo/packages/ui/src/Button.tsx']);
+
 /** A dev server as far as opening files goes: Vite's answers, Next.js's, or those of one that opens none. */
 async function devServer(kind: 'vite' | 'next' | 'other') {
   const requested: string[] = [];
@@ -27,7 +30,10 @@ async function devServer(kind: 'vite' | 'next' | 'other') {
       return void res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><div id="root"></div>');
     }
     if (kind === 'next' && url.pathname === '/__nextjs_launch-editor') {
-      return url.searchParams.get('file') === 'app/page.tsx' ? void res.writeHead(204).end() : void res.writeHead(404).end('Not Found');
+      // As Next.js does, a relative path from the app's folder: here examples/nextjs in a workspace.
+      const file = url.searchParams.get('file') ?? '';
+      const found = NEXT_FILES.has(posix.isAbsolute(file) ? file : posix.join('/repo/examples/nextjs', file));
+      return found ? void res.writeHead(204).end() : void res.writeHead(404).end('Not Found');
     }
     res.writeHead(404, { 'content-type': 'text/html' }).end('<!doctype html><h1>404</h1>');
   });
@@ -47,6 +53,21 @@ describe('opening a source file in the editor', () => {
     const next = await devServer('next');
     await openInEditor(next.origin, 'app/page.tsx', 3, undefined, signal());
     expect(next.requested).toEqual(['/__nextjs_launch-editor?file=app%2Fpage.tsx&line1=3&column1=1']);
+  });
+
+  it('opens a file Turbopack names from the root of a workspace, trying each folder above the app, then that one first', async () => {
+    const next = await devServer('next');
+    await openInEditor(next.origin, 'examples/nextjs/app/page.tsx', 30, 24, signal());
+    expect(next.requested.map((path) => new URL(path, 'http://dev').searchParams.get('file'))).toEqual([
+      'examples/nextjs/app/page.tsx',
+      '../examples/nextjs/app/page.tsx',
+      '../../examples/nextjs/app/page.tsx',
+    ]);
+    // A package of the workspace beside the app: the same root.
+    next.requested.length = 0;
+    await openInEditor(next.origin, 'packages/ui/src/Button.tsx', 3, 1, signal());
+    expect(next.requested).toEqual(['/__nextjs_launch-editor?file=..%2F..%2Fpackages%2Fui%2Fsrc%2FButton.tsx&line1=3&column1=1']);
+    await expect(openInEditor(next.origin, 'examples/nextjs/app/gone.tsx', 1, 1, signal())).rejects.toThrow('The dev server did not find examples/nextjs/app/gone.tsx');
   });
 
   it('asks the dev server on this computer for a page an Android emulator loaded from 10.0.2.2', async () => {

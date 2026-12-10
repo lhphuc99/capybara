@@ -121,7 +121,7 @@ describe('Clear', () => {
   });
 
   it('asks for the tab its button is in, and for everything from the app menu', async () => {
-    const session = { meta, loaded: true, lastSeq: 2, logs: [], network: [], storageVersions: {}, state: {} as SessionState['state'], perf: emptyPerfSlice() } as SessionState;
+    const session = { meta, loaded: true, lastSeq: 2, logs: [], network: [], storageVersions: {}, state: {} as SessionState['state'], perf: emptyPerfSlice(), sites: new Map() } as SessionState;
     const withLog = { ...session, logs: [{ seq: 1, ts: 1, level: 'log' as const, source: 'console' as const, args: ['#1'] }] };
     await act(async () => root.render(<LogsPanel session={withLog} />));
     await click(button('Clear'));

@@ -14,8 +14,10 @@ import {
   type SocketMessage,
   type StreamEvent,
   type StreamInfo,
+  type SiteInfo,
 } from '@capybara-devtools/protocol';
 import type { Redactor } from './mcp-redact.js';
+import { calledFromLines } from './mcp-sites.js';
 import { clock, duration, indent, parseJson, searchMatcher, truncate } from './mcp-text.js';
 
 export interface NetworkQuery {
@@ -212,7 +214,8 @@ export type BodyMode = 'none' | 'preview' | 'full';
 
 const BODY_PREVIEW = 4_000;
 
-export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyMode): string {
+/** One request in full; `site` is where in the app's code it was made. */
+export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyMode, site?: SiteInfo): string {
   const lines = [`${entry.method} ${redact.url(entry.url)}`];
   const status = entry.socket || entry.loaded
     ? statusLabel(entry)
@@ -222,6 +225,7 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
         ? 'pending'
         : `${entry.status}${entry.statusText ? ` ${entry.statusText}` : ''}${entry.streaming ? ', body still arriving' : ''}`;
   lines.push(`Status: ${status} · ${duration(entry.duration)} · ${entry.initiator} · started ${clock(entry.ts)} · request id ${entry.id}`);
+  lines.push(...calledFromLines(site, redact));
   if (entry.operation) {
     const { kind, batch, persisted } = entry.operation;
     lines.push(`Operation: ${operationLabel(entry.operation)} (${ERRORS_OF[kind]}${batch ? `, a batch of ${batch}` : ''}${persisted ? ', a persisted query sent by its hash' : ''})`);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySessionEvents, emptySessionModel, type CapybaraEvent, type EventPayloads } from '../src/index.js';
+import { applySessionEvents, callSiteOf, emptySessionModel, type CapybaraEvent, type EventPayloads, type SiteFrame } from '../src/index.js';
 
 let seq = 0;
 const event = <K extends keyof EventPayloads>(kind: K, payload: EventPayloads[K]) =>
@@ -179,5 +179,51 @@ describe('applySessionEvents', () => {
     expect(first.network[0]!.state).toBe('pending');
     expect(first.storageVersions).toEqual({ localStorage: 1 });
     expect(first.state.stores).toEqual({});
+  });
+});
+
+describe('call sites', () => {
+  const frame = (file: string, line: number, app: boolean): SiteFrame => ({ file, line, column: 3, app });
+
+  it('names the site of each log and request, and adds what the server mapped once it comes', () => {
+    const stack = '    at load (http://localhost:5173/src/api.ts:12:3)';
+    const site = event('code.site', { id: 1, stack });
+    const log = event('log', { level: 'log', source: 'console', args: ['hi'], site: 1 });
+    const request = event('network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: '/a', headers: {}, site: 1 });
+    const socket = event('ws.connect', { id: 'w1', url: 'wss://a.test', site: 1 });
+    const stream = event('sse.connect', { id: 's1', url: '/events', site: 1 });
+    const before = apply([site, log, request, socket, stream]);
+    expect(before.network.map((entry) => entry.site)).toEqual([1, 1, 1]);
+    expect(callSiteOf(before, before.logs[0]!)).toEqual({ id: 1, stack });
+    const mapped = event('code.site.mapped', { id: 1, at: frame('src/api.ts', 12, true), frames: [frame('src/api.ts', 12, true)] });
+    const after = applySessionEvents(before, [mapped]);
+    expect(callSiteOf(after, after.logs[0]!)?.mapped?.at).toEqual(frame('src/api.ts', 12, true));
+    // The model it was given keeps its own sites.
+    expect(callSiteOf(before, before.logs[0]!)?.mapped).toBeUndefined();
+    expect(callSiteOf(after, { site: 2 })).toBeUndefined();
+    expect(callSiteOf(after, {})).toBeUndefined();
+  });
+
+  it('keeps a mapping that comes for a site it no longer has, and the newest sites past its limit', () => {
+    const { sites } = apply(
+      [
+        event('code.site', { id: 1, stack: 'a' }),
+        event('code.site', { id: 2, stack: 'b' }),
+        event('code.site', { id: 3, stack: 'c' }),
+        event('code.site.mapped', { id: 9, via: 'axios', frames: [] }),
+      ],
+      { sites: 3 },
+    );
+    expect([...sites.keys()]).toEqual([2, 3, 9]);
+    expect(sites.get(9)).toEqual({ id: 9, stack: '', mapped: { id: 9, via: 'axios', frames: [] } });
+  });
+
+  it('skips sites it cannot read', () => {
+    const { sites } = apply([
+      event('code.site', { id: 'x', stack: 'a' } as never),
+      event('code.site', { id: 1 } as never),
+      event('code.site.mapped', { id: 1 } as never),
+    ]);
+    expect(sites.size).toBe(0);
   });
 });

@@ -70,7 +70,7 @@ describe('a Dart stack in the logs', () => {
         </DartPackagesContext.Provider>,
       ),
     );
-    expect([...container.querySelectorAll('.frame.app .f-name')].map((e) => e.textContent)).toEqual(['HomeScreen.build.<anonymous closure>']);
+    expect([...container.querySelectorAll('.frame.own .f-name')].map((e) => e.textContent)).toEqual(['HomeScreen.build.<anonymous closure>']);
     expect([...container.querySelectorAll('.fold-text')].map((e) => e.textContent)).toEqual(['2 frames from flutter', '2 frames from dart:ui']);
     await click(container.querySelector('.fold'));
     expect([...container.querySelectorAll('.frame.dim .f-name')].map((e) => e.textContent)).toEqual([
@@ -79,11 +79,12 @@ describe('a Dart stack in the logs', () => {
     ]);
   });
 
-  it('leaves a JS stack as it was', async () => {
+  it('reads a JS stack as JS, not as Dart', async () => {
     const value = { $t: 'error' as const, name: 'Error', message: 'boom', stack: 'Error: boom\n    at run (http://localhost:5173/src/App.tsx:4:9)' };
     await act(() => root.render(<JsonTree value={value} expandDepth={1} />));
-    expect(container.querySelector('.frame')).toBeNull();
-    expect(text()).toContain('at run (http://localhost:5173/src/App.tsx:4:9)');
+    const frame = container.querySelector('.frame.own');
+    expect(frame?.textContent).toBe('run /src/App.tsx:4:9');
+    expect(frame?.getAttribute('title')).toBe('http://localhost:5173/src/App.tsx:4:9: not mapped to a source file');
   });
 });
 

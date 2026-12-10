@@ -1,6 +1,8 @@
 export { CLIENT_GLOBAL, createClient, getActiveClient } from './client.js';
 export type { ClientOptions, CapybaraClient, Plugin, PluginContext } from './client.js';
 export { initClient } from './init.js';
+export { callSites, stackEngine, type CallSites, type SiteKind, type SiteRef, type StackEngine, type StackKeyer } from './call-sites.js';
+export { hermesKeyer } from './call-sites-hermes.js';
 export type { CommonInitOptions, PlatformSetup } from './init.js';
 export { serialize } from './serialize.js';
 export type { SerializeOptions } from './serialize.js';

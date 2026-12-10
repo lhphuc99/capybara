@@ -181,7 +181,9 @@ async function fixture(options: {
   return {
     messages, commands, bodies, origins, viewer, event, hints,
     run: (code: string) => runInContext(code, vm),
-    events: () => messages.filter((m) => m.t === 'events').flatMap((m) => m.events),
+    // Call sites have a test of their own; most tests count logs and requests.
+    events: () => messages.filter((m) => m.t === 'events').flatMap((m) => m.events).filter((e) => !e.kind.startsWith('code.site')),
+    sites: () => messages.filter((m) => m.t === 'events').flatMap((m) => m.events).filter((e) => e.kind === 'code.site'),
     sessions: () => messages.filter((m) => m.t === 'session' && m.session.connected),
     connections: () => connections,
     start: () => {
@@ -309,7 +311,27 @@ describe('Metro discovery and CDP event relay', () => {
         source: 'console',
         args: ['console.trace', { $t: 'error', name: 'Trace', message: '', stack: 'Trace\n    at load (http://localhost:8081/index.bundle:10:5)' }],
         method: 'trace',
+        site: 1,
       },
+    ]);
+  });
+
+  it('gives logs and requests of an app without the SDK the call sites of the stacks CDP sends', async () => {
+    const f = await fixture();
+    f.start();
+    await until(() => expect(f.sessions()).toHaveLength(1));
+    const bundle = `http://localhost:${f.metroPort}/index.bundle?platform=ios`;
+    const frames = (...lines: number[]) => lines.map((lineNumber, i) => ({ functionName: `fn${i}`, url: bundle, lineNumber, columnNumber: 4 }));
+    for (let i = 0; i < 2; i++) {
+      f.event('Runtime.consoleAPICalled', { type: 'log', args: [], executionContextId: 1, timestamp: 1_800_000_000_000, stackTrace: { callFrames: frames(9, 20) } });
+    }
+    f.request('r1', undefined, undefined, { initiator: { type: 'script', stack: { callFrames: frames(30) } } });
+    f.log([{ type: 'string', value: 'no stack' }]);
+    await until(() => expect(f.events()).toHaveLength(4));
+    expect(f.events().map((e) => e.payload.site)).toEqual([1, 1, 2, undefined]);
+    expect(f.sites().map((e) => e.payload)).toEqual([
+      { id: 1, stack: `    at fn0 (${bundle}:10:5)\n    at fn1 (${bundle}:21:5)` },
+      { id: 2, stack: `    at fn0 (${bundle}:31:5)` },
     ]);
   });
 

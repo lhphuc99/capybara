@@ -63,9 +63,17 @@ export function primitiveValue(object: RemoteObject): SerializedValue {
   return object.description ?? object.className ?? 'Object';
 }
 
+/** A frame of a CDP stack trace; line and column are 0-based. */
+export interface CallFrame {
+  functionName?: string;
+  url?: string;
+  lineNumber?: number;
+  columnNumber?: number;
+}
+
 /** The `initiator` of `Network.requestWillBeSent`; React Native puts the JS stack of the request in it. */
 export interface RequestInitiator {
-  stack?: { callFrames?: Array<{ functionName?: string }> };
+  stack?: { callFrames?: CallFrame[] };
 }
 
 export function initiatorOf(type: string | undefined, initiator?: RequestInitiator): NetworkInitiator {
