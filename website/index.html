@@ -151,7 +151,8 @@
                 <h3>Find what makes a page slow, and what to fix</h3>
                 <p>
                   LCP, INP, CLS, FCP and TTFB for each page load and route, each with what caused it: the image that painted last
-                  and whether it waited on the server, the click behind INP, the element that moved. Below them, what to fix,
+                  and whether it waited on the server, the click behind INP, the element that moved. The (i) beside each name
+                  says what that metric measures and how it is rated, for when you forget. Below them, what to fix,
                   the most at stake first, each with why, what to do and the line of your code: an LCP image found late or
                   lazy-loaded, a handler that keeps a click busy, an image with no size that moves the page, images larger than
                   they are shown. The Web Vitals are measured by Google's <code>web-vitals</code> library, the way Chrome
@@ -210,6 +211,34 @@
 
             <article class="showcase-row">
               <div class="showcase-text">
+                <h3>See why a component rendered again</h3>
+                <p>
+                  For every component React rendered: how often, for how long, and why. Its props were the same and a component
+                  above it rendered; a prop was a new function or object each time; its own state or a store it reads changed;
+                  or a context did. What to fix follows from the reason: <code>memo</code>, a function made once, a narrower
+                  selector, a context split in two.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-renders-dark.webp 1x, ./src/assets/screenshots/performance-renders-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-renders-light.webp"
+                    srcset="./src/assets/screenshots/performance-renders-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="React's renders by component: beside each name why it rendered, as a parent rendered or a prop was a new function, and for one component how often each reason came up."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
                 <h3>Follow the page load, step by step</h3>
                 <p>
                   The page load and what ran after it on one time axis: the document, each kind of resource, long frames,
@@ -240,8 +269,8 @@
                 <h3>See your app's state, change by change</h3>
                 <p>
                   Redux, Zustand, TanStack Query, SWR and React Context in one tab, and Riverpod and Bloc in Flutter: every action
-                  with what it changed, the current state, and query caches you can refetch or invalidate. Redux Toolkit, zustand's
-                  <code>devtools()</code> and Context need no extra code.
+                  with what it changed, the current state, and query caches you can refetch or invalidate. Redux Toolkit, the
+                  <code>devtools()</code> of zustand and Valtio, jotai-devtools and Context need no extra code.
                 </p>
               </div>
               <figure class="window">
@@ -372,14 +401,15 @@
               <p>
                 fetch, XHR and axios, or dio and <code>package:http</code> in Flutter, with headers, bodies and timing.
                 EventSource and beacons, GraphQL and JSON-RPC requests named by their operation. WebSocket messages both ways, with
-                socket.io frames decoded.
+                socket.io frames decoded. With the SDK, React Native lists the images <code>&lt;Image&gt;</code> failed to load.
               </p>
             </article>
             <article class="feature">
               <h3>Ask your AI assistant</h3>
               <p>
                 Capybara's MCP server lets Claude Code, Cursor and other MCP clients add Capybara to your app, then read and filter
-                its logs, requests, storage, state and performance, with credentials hidden.
+                its logs, requests, storage, state and performance, with credentials hidden. After a fix it can reload the app
+                and compare the Web Vitals with a baseline.
               </p>
             </article>
           </div>
