@@ -8,6 +8,13 @@ const CHECK_EVERY_MS = 12 * 60 * 60 * 1_000;
 type GetWindow = () => BrowserWindow | null;
 
 let checking = false;
+/** What has to be done before the app quits to install an update, which it must not hold up then. */
+let beforeInstall: () => Promise<void> = async () => {};
+
+export function setBeforeInstall(prepare: () => Promise<void>): void {
+  beforeInstall = prepare;
+}
+
 /** Background checks ask once per version and launch; Check for Updates always asks. */
 let offered: string | undefined;
 let updaterReady = false;
@@ -114,7 +121,9 @@ async function install(getWindow: GetWindow, release: Release): Promise<void> {
     defaultId: 0,
     cancelId: 1,
   });
-  if (response === 0) autoUpdater.quitAndInstall(true, true);
+  if (response !== 0) return;
+  await beforeInstall().catch(() => {});
+  autoUpdater.quitAndInstall(true, true);
 }
 
 async function ask(getWindow: GetWindow, options: MessageBoxOptions): Promise<number> {

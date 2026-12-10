@@ -24,7 +24,7 @@ import {
 } from 'capybara-devtools';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron';
 import { DEFAULT_SETTINGS, isAppearance, parseSettings, settingsMenu, togglePort, type DesktopSettings } from './settings.js';
-import { checkForUpdates, startUpdateChecks } from './updater.js';
+import { checkForUpdates, setBeforeInstall, startUpdateChecks } from './updater.js';
 
 const TAKEOVER_INTERVAL_MS = 2_000;
 
@@ -40,14 +40,24 @@ let settings: DesktopSettings = DEFAULT_SETTINGS;
 let own: { server: CapybaraServer; port: number } | undefined;
 const remoteUiFromEnv = remoteUiFrom(process.env);
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   quitting = true;
   clearTimeout(takeoverTimer);
   metroBridge?.stop();
   flutterBridge?.stop();
-  // Its Chrome goes with it: the close is sent at once, before the app is gone.
-  void chromeBridge?.stop({ closeBrowser: true });
+  // Its Chrome goes with it. The app waits for that, 2 s at most: quitting at once dropped the close unsent.
+  if (!chromeBridge) return;
+  event.preventDefault();
+  void closeChrome().finally(() => app.quit());
 });
+
+/** Stops reading pages and closes Capybara's Chrome, once the close is sent. */
+async function closeChrome(): Promise<void> {
+  const bridge = chromeBridge;
+  chromeBridge = undefined;
+  own?.server.setChrome(undefined);
+  await bridge?.stop({ closeBrowser: true });
+}
 
 if (!app.requestSingleInstanceLock()) {
   // A second copy would only find the port taken by the first one.
@@ -120,6 +130,8 @@ async function main() {
     takeOverWhenFree(options);
   }
   showWindow();
+  // Quitting to install would otherwise wait in before-quit, and the update not restart the app.
+  setBeforeInstall(closeChrome);
   if (app.isPackaged && checkUpdates) startUpdateChecks(() => mainWindow);
 }
 
@@ -200,6 +212,7 @@ function restartChrome() {
     port,
     version: app.getVersion(),
     join: (sessionId, options) => server.join(sessionId, options),
+    setPerfControl: (sessionId, control) => server.setPerfControl(sessionId, control),
     webVitals: join(app.getAppPath(), 'dist', 'web-vitals.attribution.iife.js'),
     adb: findAdb(),
     addresses: lanAddresses,

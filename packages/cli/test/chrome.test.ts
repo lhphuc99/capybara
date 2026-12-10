@@ -580,6 +580,26 @@ describe('Chrome bridge', () => {
     expect(third.fake.callsOf('Browser.close')).toHaveLength(1);
   });
 
+  it('closes Capybara’s Chrome that was still starting as Capybara quits', async () => {
+    const fake = await new FakeChrome().start();
+    const dataDir = mkdtempSync(join(tmpdir(), 'capybara-chrome-'));
+    mkdirSync(join(dataDir, 'Chrome'), { recursive: true });
+    writeFileSync(join(dataDir, 'Chrome', 'DevToolsActivePort'), `${fake.port}\n${fake.path}`);
+    let answer: () => void = () => {};
+    fake.handlers['Target.setAutoAttach'] = () => new Promise<object>((resolve) => (answer = () => resolve({})));
+    const bridge = startChromeBridge({ port: 1, version: '0.0.0-test', join: () => undefined, setPerfControl: () => {}, dataDir, browsers: () => [], adb: join(dataDir, 'no-adb') });
+    cleanup.push(async () => {
+      await fake.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    });
+    await until(() => fake.callsOf('Target.setAutoAttach').length > 0);
+    const stopped = bridge.stop({ closeBrowser: true });
+    // It answers once Capybara is already stopping.
+    answer();
+    await stopped;
+    expect(fake.callsOf('Browser.close')).toHaveLength(1);
+  });
+
   it('says what to do when no browser is installed', async () => {
     const { bridge } = await setup({ running: false });
     await expect(bridge.act({ kind: 'open', url: 'http://localhost:5173/' })).rejects.toThrow(/No Chrome, Edge, Brave or Chromium/);

@@ -28,7 +28,7 @@ export interface ChromeBridgeOptions {
   /** Lines for the terminal only. */
   onLog?: (line: string) => void;
   /** What slows a session's page down and watches it, for viewers to reach through the server (`t: 'perf'`). */
-  setPerfControl?(sessionId: string, control: PerfControl | undefined): void;
+  setPerfControl(sessionId: string, control: PerfControl | undefined): void;
   /** web-vitals' IIFE build, for an app that bundles Capybara without its node_modules; the one installed with it by default. */
   webVitals?: string;
   /** adb, for Android devices; looked up on the PATH when left out. Nothing runs it until asked. */
@@ -204,6 +204,8 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
   let own: BrowserConnection | undefined;
   let starting: Promise<BrowserConnection> | undefined;
   let stopped = false;
+  /** Capybara's own Chrome is to close as the bridge stops. */
+  let closeOnStop = false;
   let next = 0;
 
   const changed = () => {
@@ -240,7 +242,7 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     ignore,
     changed,
     collector: () => collectorSource(options.webVitals),
-    setPerfControl: (sessionId: string, control: PerfControl | undefined) => options.setPerfControl?.(sessionId, control),
+    setPerfControl: (sessionId: string, control: PerfControl | undefined) => options.setPerfControl(sessionId, control),
     hint: (message: string) => options.onHint?.(message),
     log: (line: string) => options.onLog?.(line),
   };
@@ -268,6 +270,8 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     });
     await current.start();
     if (stopped) {
+      // One of Capybara's own that started as Capybara quit would be left open.
+      if (kind === 'own' && closeOnStop) await current.call('Browser.close', {}, { timeout: 2_000 }).catch(() => {});
       current.end();
       throw new Error('Capybara is stopping');
     }
@@ -453,13 +457,26 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     },
     async stop({ closeBrowser = false } = {}) {
       stopped = true;
+      closeOnStop = closeBrowser;
       const slowed = [...connections.values()].flatMap((connection) => [...connection.pages.values()]).filter((page) => page.slowed).length;
       // Chrome lets go of what a client set as its socket closes (spike 07): a Capybara that takes over sets nothing again.
       if (slowed > 0 && !closeBrowser) {
         options.onHint?.(`Capybara no longer slows down ${slowed === 1 ? 'a tab' : `${slowed} tabs`} of Chrome: Chrome let go of it as Capybara disconnected.`);
       }
-      const closing = own && closeBrowser ? own.call('Browser.close', {}, { timeout: 2_000 }).catch(() => {}) : undefined;
+      const closing =
+        own && closeBrowser
+          ? own.call('Browser.close', {}, { timeout: 2_000 }).then(
+              () => debug('Closed Capybara’s Chrome'),
+              (error: unknown) => debug('Could not close Capybara’s Chrome', error),
+            )
+          : undefined;
       await closing;
+      // One still starting closes as it answers; the process may end right after this returns.
+      if (closeBrowser && starting) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([starting.catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, 5_000)))]);
+        clearTimeout(timer);
+      }
       for (const connection of connections.values()) connection.end();
       connections.clear();
       own = undefined;
