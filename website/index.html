@@ -121,6 +121,33 @@
 
             <article class="showcase-row">
               <div class="showcase-text">
+                <h3>Watch a stream as it arrives</h3>
+                <p>
+                  Server-sent events and NDJSON show one event at a time, with when each came. An AI answer from the Anthropic API,
+                  the AI SDK or OpenAI is put back together as text. If the app stops reading halfway, the request says so and keeps
+                  what came.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/stream-dark.webp 1x, ./src/assets/screenshots/stream-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/stream-light.webp"
+                    srcset="./src/assets/screenshots/stream-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="A streamed AI answer in the Network tab: its server-sent events listed one by one, with a chip for each kind of event."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
                 <h3>Find what makes a page slow, and what to fix</h3>
                 <p>
                   LCP, INP, CLS, FCP and TTFB for each page load and route, each with what caused it: the image that painted last
@@ -343,8 +370,9 @@
             <article class="feature">
               <h3>Requests and WebSockets</h3>
               <p>
-                fetch, XHR and axios, or dio and <code>package:http</code> in Flutter, with headers, bodies and timing. WebSocket
-                messages both ways, with socket.io frames decoded.
+                fetch, XHR and axios, or dio and <code>package:http</code> in Flutter, with headers, bodies and timing.
+                EventSource and beacons, GraphQL and JSON-RPC requests named by their operation. WebSocket messages both ways, with
+                socket.io frames decoded.
               </p>
             </article>
             <article class="feature">
@@ -425,9 +453,10 @@
                   <span class="tag npm-soon">Coming to npm</span>
                 </div>
                 <p>
-                  Install the SDK and call <code>init()</code> in a file your app imports first, so it runs before your stores load.
-                  In Next.js, put it in <code>instrumentation-client.ts</code>. Or let your <a href="#ai-assistants">AI assistant</a>
-                  do it.
+                  Install the SDK. With Vite, add its plugin: it runs <code>init()</code> in the page before your app's own code, and
+                  <code>vite build</code> leaves the SDK out. Elsewhere, call <code>init()</code> in a file your app imports first, so
+                  it runs before your stores load; in Next.js, in <code>instrumentation-client.ts</code>. Or let your
+                  <a href="#ai-assistants">AI assistant</a> do it.
                 </p>
               </div>
               <div class="step-body">
@@ -436,10 +465,12 @@
                   <button type="button" class="copy-button" data-copy>Copy</button>
                 </div>
                 <div class="code-block">
-                  <pre><code>// src/capybara.ts, the first import of main.tsx
-import { init } from '@capybara-devtools/web';
+                  <pre><code>// vite.config.ts
+import capybara from '@capybara-devtools/web/vite';
 
-if (import.meta.env.DEV) init({ appName: 'My web app' });</code></pre>
+export default defineConfig({
+  plugins: [react(), capybara({ appName: 'My web app' })],
+});</code></pre>
                   <button type="button" class="copy-button" data-copy>Copy</button>
                 </div>
               </div>

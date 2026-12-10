@@ -144,6 +144,50 @@ function webEvents() {
   ok('r9', 52, { cartId: 'c_88', items: 4 });
   request('r10', 'GET', `${site}/api/products/snack-mochi-03`);
   ok('r10', 29, { id: 'snack-mochi-03', name: 'Yuzu mochi, 6 pieces', price: 7.25, stock: 18 });
+
+  // An answer streamed as server-sent events, as the Anthropic Messages API sends them, a few words a part, as the
+  // SDK passes them on (at most one part each 100 ms).
+  add(40, 'network.request', {
+    id: 'r11',
+    initiator: 'fetch',
+    method: 'POST',
+    url: `${site}/api/assistant`,
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: json({ question: 'Which tea goes with yuzu mochi?' }),
+  });
+  const streamHeaders = { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' };
+  add(212, 'network.response', { id: 'r11', status: 200, statusText: 'OK', duration: 212, headers: streamHeaders, streaming: true });
+  const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  let streamed = 0;
+  const part = (afterMs, text) => {
+    streamed += Buffer.byteLength(text);
+    add(afterMs, 'network.chunk', { id: 'r11', text, size: Buffer.byteLength(text) });
+  };
+  part(
+    3,
+    sse('message_start', { type: 'message_start', message: { id: 'msg_01', model: 'demo-model', role: 'assistant' } }) +
+      sse('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }) +
+      sse('ping', { type: 'ping' }),
+  );
+  const words = 'Roasted hojicha. Its toasty, mellow taste sets off the citrus of the yuzu, and it has little caffeine, so it suits an afternoon snack.'.split(' ');
+  for (let i = 0; i < words.length; i += 3) {
+    const deltas = words.slice(i, i + 3).map((word, j) => sse('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${i + j ? ' ' : ''}${word}` } }));
+    part(i % 2 ? 118 : 101, deltas.join(''));
+  }
+  part(
+    104,
+    sse('content_block_stop', { type: 'content_block_stop', index: 0 }) +
+      sse('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 31 } }) +
+      sse('message_stop', { type: 'message_stop' }),
+  );
+  add(1, 'network.response', {
+    id: 'r11',
+    status: 200,
+    statusText: 'OK',
+    duration: 212,
+    headers: streamHeaders,
+    body: { kind: 'stream', contentType: streamHeaders['content-type'], size: streamed, summary: 'Event stream' },
+  });
   return events;
 }
 

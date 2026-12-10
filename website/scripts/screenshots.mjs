@@ -1,7 +1,7 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, why, logs, storage, state, performance,
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, logs, storage, state, performance,
 //   performance-interaction, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -59,6 +59,24 @@ const scenes = {
       await page.click('.net-row', '/api/products?');
       await page.click('.subtabs [role=tab]', 'Response');
       await page.click('.tree-branch', '0: {id');
+    },
+  },
+  stream: {
+    app: apps.web,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Network');
+      await page.click('.net-row', '/api/assistant');
+      await page.click('.subtabs [role=tab]', 'Events');
+      // The list follows the newest event; the start of the answer shows more kinds of events.
+      await page.evaluate(`(() => {
+        const list = document.querySelector('.ws-list.events');
+        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+        list.scrollTop = 0;
+        return true;
+      })()`);
+      await delay(300);
+      await page.click('.events [role=option]', '"Roasted"');
     },
   },
   why: {
