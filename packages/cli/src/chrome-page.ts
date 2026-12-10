@@ -60,12 +60,12 @@ export interface PageHost {
 /** Requests are Chrome's own relay's; the Metro one only reads logs here. */
 const NO_REQUESTS = new Map<string, Request>();
 
-/** A page load is decided once its DOM is in: an SDK starts before that, in the page's first scripts. */
-const DECIDE_AFTER_MS = 5_000;
 /**
- * A page whose DOM is not in yet, as one slowed down to Slow 4G for long, waits this long at most for its scripts: its
- * module scripts, the SDK among them, run only just before DOMContentLoaded.
+ * When a page load is decided: as its DOM is in if its SDK has started by then, as one in module scripts has; else
+ * once it has loaded, as an SDK in async scripts, the way Next.js loads it, starts after the DOM. Meanwhile the page is
+ * looked at again this often, and decided anyway after `DECIDE_MAX_MS`.
  */
+const DECIDE_AFTER_MS = 5_000;
 const DECIDE_MAX_MS = 60_000;
 
 /**
@@ -202,8 +202,8 @@ interface Doc {
   controlFor?: string;
   /** Another DevTools client set the tab's network rule first, and viewers were told. */
   foreignRule?: boolean;
-  /** Its DOMContentLoaded came: its first scripts have run. */
-  domReady?: boolean;
+  /** Its load event came: the scripts of its HTML have run, async ones too. */
+  loaded?: boolean;
 }
 
 interface Child {
@@ -367,7 +367,7 @@ export class PageWatcher {
       case 'Page.domContentEventFired':
       case 'Page.loadEventFired':
         if (!fromPage || !this.doc) return;
-        this.doc.domReady = true;
+        if (event.method === 'Page.loadEventFired') this.doc.loaded = true;
         if (this.doc.state === 'deciding') void this.decide(this.doc);
         return;
     }
@@ -455,11 +455,28 @@ export class PageWatcher {
       void this.decide(doc);
       return;
     }
+    // The lease the flag script gave the page's SDK, if it has one, is kept up while the page is decided, which a
+    // slow page takes longer than: its requests stay the bridge's from the first.
+    doc.leases = [{ from: 0, until: doc.startedAt + LEASE_MS }];
+    doc.renew = setInterval(() => this.renewLease(doc), RENEW_MS);
+    doc.renew.unref?.();
     this.decideLater(doc);
   }
 
+  private renewLease(doc: Doc): void {
+    void this.evaluate(LEASE, () => {
+      const now = Date.now();
+      doc.leases = [...(doc.leases ?? []).filter((lease) => lease.until > now - 60_000), { from: now, until: now + LEASE_MS }];
+    });
+  }
+
+  private stopRenewing(doc: Doc): void {
+    clearInterval(doc.renew);
+    doc.renew = undefined;
+  }
+
   private decideLater(doc: Doc): void {
-    doc.timer = setTimeout(() => void this.decide(doc, true), DECIDE_AFTER_MS);
+    doc.timer = setTimeout(() => void this.decide(doc), DECIDE_AFTER_MS);
     doc.timer.unref?.();
   }
 
@@ -487,8 +504,7 @@ export class PageWatcher {
     this.enqueue(doc, event);
   }
 
-  /** `waited`: the page was only given time, and its DOM may not be in. */
-  private async decide(doc: Doc, waited = false): Promise<void> {
+  private async decide(doc: Doc): Promise<void> {
     if (doc.state !== 'deciding' || doc !== this.doc) return;
     clearTimeout(doc.timer);
     const [probe, found] = await Promise.all([
@@ -502,7 +518,8 @@ export class PageWatcher {
       this.probeControls(),
     ]);
     if (doc.state !== 'deciding' || doc !== this.doc || this.ended) return;
-    if (waited && !probe?.sdk && !doc.domReady && Date.now() - doc.startedAt < DECIDE_MAX_MS) {
+    // No SDK yet: one in async scripts would only start before the load event. A page that had loaded before Capybara came is decided at once.
+    if (!probe?.sdk && !doc.loaded && !doc.late && Date.now() - doc.startedAt < DECIDE_MAX_MS) {
       this.decideLater(doc);
       return;
     }
@@ -510,6 +527,8 @@ export class PageWatcher {
       await this.joinSdk(doc, probe, probe.sdk);
       return;
     }
+    // No SDK: nothing reads the flag.
+    this.stopRenewing(doc);
     const info: SessionInfo = {
       id: randomUUID(),
       appName: probe?.title?.trim() || hostOf(doc.url),
@@ -593,6 +612,7 @@ export class PageWatcher {
     }
     if (!sink) {
       // Its SDK reports to another Capybara: the page gets its requests back from it at once.
+      this.stopRenewing(doc);
       if (probe.flagged) void this.evaluate(RELEASE);
       doc.state = 'sdk';
       for (const event of doc.held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
@@ -613,22 +633,20 @@ export class PageWatcher {
       }
       doc.bridgedFrom = mark;
     } else if (yields) {
-      // The flag the page got at its start.
+      // The flag the page got at its start, kept up since.
       doc.bridgedFrom = 0;
-      doc.leases = [{ from: 0, until: doc.startedAt + LEASE_MS }];
+      doc.leases ??= [{ from: 0, until: doc.startedAt + LEASE_MS }];
     }
     doc.state = 'sdk';
     doc.sink = sink;
     doc.emit = (kind, payload, ts) => sink.emit(kind, payload, ts);
     doc.storage = this.storage(doc, true, (kind, payload) => sink.emit(kind, payload));
     if (yields) {
-      doc.renew = setInterval(() => {
-        void this.evaluate(LEASE, () => {
-          const now = Date.now();
-          doc.leases = [...(doc.leases ?? []).filter((lease) => lease.until > now - 60_000), { from: now, until: now + LEASE_MS }];
-        });
-      }, RENEW_MS);
+      doc.renew ??= setInterval(() => this.renewLease(doc), RENEW_MS);
       doc.renew.unref?.();
+    } else {
+      // An older SDK reads no flag.
+      this.stopRenewing(doc);
     }
     // An older SDK records less: what it leaves out, as SDK 0.9's EventSources and beacons, the bridge records. One
     // that does not say its version is taken for a recent one, which records them all.

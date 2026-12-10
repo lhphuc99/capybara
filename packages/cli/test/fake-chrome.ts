@@ -146,8 +146,14 @@ export class FakeChrome {
     if (request) this.emit('Network.loadingFinished', { requestId: loaderId, timestamp: 1.02, encodedDataLength: 100 }, sessionId);
   }
 
-  /** The document's DOM is in, when Capybara decides whether the page runs the SDK. */
+  /** The document's DOM is in and it has loaded, when Capybara decides whether the page runs the SDK. */
   domContent(sessionId: string): void {
+    this.domOnly(sessionId);
+    this.emit('Page.loadEventFired', { timestamp: 2.5 }, sessionId);
+  }
+
+  /** The document's DOM is in, while its async scripts and images still load. */
+  domOnly(sessionId: string): void {
     this.emit('Page.domContentEventFired', { timestamp: 2 }, sessionId);
   }
 

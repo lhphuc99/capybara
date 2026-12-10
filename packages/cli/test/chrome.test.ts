@@ -249,18 +249,20 @@ describe('Chrome bridge', () => {
     expect(sessions()).toHaveLength(0);
   });
 
-  it('waits for a page whose DOM is not in after 5 s, as a slowed-down one, before it decides the page has no SDK', { timeout: 15_000 }, async () => {
+  it('decides that a page has no SDK only once it has loaded, as an SDK in async scripts starts after the DOM', { timeout: 15_000 }, async () => {
     const { fake, joined, sessions } = await setup();
     const { sessionId } = fake.attachPage('about:blank');
     await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
     fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+    fake.domOnly(sessionId);
     const probes = () => fake.callsOf('Runtime.evaluate', sessionId).filter((call) => String(call.params.expression).includes('entryTypes')).length;
-    await until(() => probes() > 0, 7_000);
-    await delay(200);
+    await until(() => probes() > 0);
+    // Past the 5 s a page gets: still loading, it is looked at again rather than decided.
+    await until(() => probes() > 1, 7_000);
     expect(sessions()).toHaveLength(0);
-    // Its scripts ran at last, the SDK with them.
+    // Next.js runs its async chunks, the SDK with them, before the load event.
     fake.probes.set('T1', { sdk: 'sdk-late' });
-    fake.domContent(sessionId);
+    fake.emit('Page.loadEventFired', { timestamp: 9 }, sessionId);
     await until(() => joined.length > 0);
     expect(joined[0]!.id).toBe('sdk-late');
     expect(sessions()).toHaveLength(0);
