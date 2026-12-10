@@ -163,6 +163,51 @@ function metroPort(url: string, local: Set<string>): number | undefined {
   return Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
 }
 
+/** A frame of a React Native stack as Metro mapped it; `collapse` marks one of React Native's own. */
+export interface MetroPlace {
+  file: string;
+  line: number;
+  /** 1-based. */
+  column: number;
+  name?: string;
+  collapse: boolean;
+}
+
+/**
+ * Maps frames into bundles of a Metro on this computer, with one request for each Metro; undefined for a frame Metro
+ * did not map or that points elsewhere.
+ */
+export async function symbolicateFrames(frames: Frame[], signal: AbortSignal): Promise<Array<MetroPlace | undefined>> {
+  const local = localHosts();
+  const byPort = new Map<number, number[]>();
+  frames.forEach((frame, index) => {
+    const port = BUNDLE.test(frame.url) ? metroPort(frame.url, local) : undefined;
+    if (port === undefined) return;
+    byPort.set(port, [...(byPort.get(port) ?? []), index]);
+  });
+  const places: Array<MetroPlace | undefined> = frames.map(() => undefined);
+  await Promise.all(
+    [...byPort].map(async ([port, indexes]) => {
+      const mapped = await askMetro(port, indexes.map((index) => frames[index]!), signal).catch(() => []);
+      indexes.forEach((index, i) => {
+        const { file, lineNumber, column, methodName, collapse } = mapped[i] ?? {};
+        if (typeof file !== 'string' || file.includes('://') || typeof lineNumber !== 'number' || typeof column !== 'number') return;
+        places[index] = {
+          file,
+          line: lineNumber,
+          column: column + 1,
+          ...(typeof methodName === 'string' && methodName && { name: methodName }),
+          collapse: collapse === true,
+        };
+      });
+    }),
+  );
+  return places;
+}
+
+/** Whether a stack frame's URL points into a Metro bundle. */
+export const isBundleUrl = (url: string) => BUNDLE.test(url);
+
 async function askMetro(port: number, frames: Frame[], signal: AbortSignal): Promise<MappedFrame[]> {
   const response = await fetch(`http://localhost:${port}/symbolicate`, {
     method: 'POST',

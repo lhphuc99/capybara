@@ -1,0 +1,13 @@
+---
+"capybara-devtools": minor
+"@capybara-devtools/protocol": minor
+"@capybara-devtools/core": minor
+"@capybara-devtools/web": minor
+"@capybara-devtools/react-native": minor
+---
+
+Logs and requests now carry where in the app's code they were made. The SDK takes the stack of each `console` call, `fetch`, XHR, WebSocket, EventSource and `sendBeacon`, sends each distinct one once (`code.site`), and names it by id from every event after. The server maps each new one through the dev server's source maps, Next.js's dev server or Metro, without holding the events back, and picks the first frame of the app's own: not the SDK's, a package's, or one the source map or Metro hides (`code.site.mapped`). React Native apps read through Metro, without the SDK, get them from the stacks Metro's debugger sends.
+
+How the stack is taken depends on the engine: V8 takes 10 frames below the SDK's for a log and 16 for a request, whatever limit the page set (Next.js dev sets 50); Safari keeps its own; Hermes keys a log by its first 10 frames, for about a third of what reading its whole stack costs. At most 1,000 logs a second are looked up; the rest are marked `siteSkipped`. A loop of 100,000 logs runs about 3 % slower for it in Chrome, and no measurably slower in Safari.
+
+`init({ callSites: false })` turns call sites off, `logs: { callSites: false }` and `network: { callSites: false }` for logs or requests alone, and `callSites: { ignore: ['src/logger.ts'] }` skips the frames of an app's own log wrapper, so the line that called it is shown.

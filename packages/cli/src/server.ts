@@ -4,6 +4,7 @@ import { networkInterfaces } from 'node:os';
 import {
   CLIENT_PATH,
   COMMAND_TIMEOUT_MS,
+  MAX_CALL_SITES,
   PERF_MAX_LOCATE,
   PERF_MAX_PROFILE_BYTES,
   PROTOCOL_VERSION,
@@ -16,6 +17,7 @@ import {
   wholePage,
   type ClientToServer,
   type ClearScope,
+  type CodeSitePayload,
   type CommandResult,
   type CapybaraEvent,
   type EventKind,
@@ -35,6 +37,7 @@ import { checkUrl, diagnoseRequest, urlFromHere } from './diagnose.js';
 import { openInEditor } from './editor.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
+import { createSiteMapper, siteIgnorePatterns, type SiteContext } from './sites.js';
 import { mapScriptPositions } from './source-maps.js';
 import { localWebOrigin, needsSymbolication, symbolicateEvents } from './symbolicate.js';
 
@@ -181,6 +184,18 @@ interface Session {
   address?: string;
   /** Set while a batch waits for Metro to map its stacks; later batches and clears wait behind it. */
   queue?: Promise<void>;
+  /**
+   * Call sites by id, with what the server mapped them to, the one used longest ago first. Kept apart from the
+   * rings and through clears: logs and requests name them, the oldest included.
+   */
+  sites: Map<number, SiteEvents>;
+  /** What the session's sites are mapped with, made when its first site comes. */
+  siteContext?: SiteContext;
+}
+
+interface SiteEvents {
+  defined?: EventOf<'code.site'>;
+  mapped?: EventOf<'code.site.mapped'>;
 }
 
 interface PendingCommand {
@@ -207,6 +222,8 @@ const MAX_BASELINES = 50;
 const MAX_HINTS = 10;
 /** Characters of events per part of a history sent in parts. */
 const HISTORY_PART_CHARS = 4 * 1024 * 1024;
+/** A call site's stack past this many characters is cut: an SDK sends a few dozen frames. */
+const MAX_SITE_STACK = 64 * 1024;
 
 export function createServer(options: ServerOptions): CapybaraServer {
   const maxSessions = options.maxSessions ?? 20;
@@ -232,6 +249,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   let latestTimer: ReturnType<typeof setInterval> | undefined;
   let closed = false;
   const closing = new AbortController();
+  const siteMapper = createSiteMapper({ signal: closing.signal });
 
   const hints: string[] = [];
   const hint = (message: string) => {
@@ -336,7 +354,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
       s.perf.events.length +
       s.perf.samples.length +
       s.perf.profiles.length +
-      s.perf.pins.size,
+      s.perf.pins.size +
+      s.sites.size,
     ...(s.address && { address: s.address }),
   });
 
@@ -351,6 +370,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       ...s.perf.events,
       ...s.perf.samples,
       ...s.perf.profiles,
+      ...[...s.sites.values()].flatMap((site) => [site.defined, site.mapped].filter((event) => event !== undefined)),
     ].sort((a, b) => a.seq - b.seq);
 
   const serverInfo = (viewer?: WebSocket): ServerInfo => ({
@@ -420,6 +440,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         socket: ws,
         lastSeen: Date.now(),
         address,
+        sites: new Map(),
       };
       sessions.set(info.id, session);
     }
@@ -470,7 +491,37 @@ export function createServer(options: ServerOptions): CapybaraServer {
     }
   };
 
+  /** A site moves to the end each time it is defined or named, so the first is the one used longest ago. */
+  const keepSite = (session: Session, event: EventOf<'code.site'> | EventOf<'code.site.mapped'>) => {
+    const id = event.payload?.id;
+    if (typeof id !== 'number') return;
+    const kept = session.sites.get(id);
+    if (event.kind === 'code.site.mapped') {
+      // A site dropped while it was being mapped stays dropped: put back, it would push out the next oldest, whose
+      // mapping would in turn push out the next. Viewers still get the event.
+      if (kept) kept.mapped = event;
+      return;
+    }
+    session.sites.delete(id);
+    session.sites.set(id, { ...kept, defined: event });
+    while (session.sites.size > MAX_CALL_SITES) session.sites.delete(session.sites.keys().next().value!);
+  };
+
+  const useSite = (session: Session, event: CapybaraEvent) => {
+    const id = (event.payload as { site?: unknown } | undefined)?.site;
+    if (typeof id !== 'number') return;
+    const kept = session.sites.get(id);
+    if (!kept) return;
+    session.sites.delete(id);
+    session.sites.set(id, kept);
+  };
+
   const keep = (session: Session, event: CapybaraEvent) => {
+    if (event.kind === 'code.site' || event.kind === 'code.site.mapped') {
+      keepSite(session, event);
+      return;
+    }
+    useSite(session, event);
     if (event.kind.startsWith('perf.')) {
       keepPerf(session, event);
     } else if (MESSAGE_KINDS.has(event.kind)) {
@@ -499,6 +550,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       socket: null,
       lastSeen: recorded.lastSeen,
       address: recorded.address,
+      sites: new Map(),
     };
     for (const event of recorded.events) keep(session, event);
     sessions.set(recorded.info.id, session);
@@ -510,8 +562,11 @@ export function createServer(options: ServerOptions): CapybaraServer {
     // After a reconnect the app replays from its buffer; anything at or below lastSeq is a duplicate.
     for (const event of events as CapybaraEvent[]) {
       if (event && typeof event.seq === 'number' && typeof event.kind === 'string' && event.seq > session.lastSeq) {
-        fresh.push(event);
         session.lastSeq = event.seq;
+        // Only the server maps call sites.
+        if (event.kind === 'code.site.mapped') continue;
+        const stack = event.kind === 'code.site' ? event.payload?.stack : undefined;
+        fresh.push(typeof stack === 'string' && stack.length > MAX_SITE_STACK ? { ...event, payload: { ...event.payload, stack: stack.slice(0, MAX_SITE_STACK) } } as CapybaraEvent : event);
       }
     }
     if (fresh.length === 0) return;
@@ -527,9 +582,25 @@ export function createServer(options: ServerOptions): CapybaraServer {
     });
   };
 
+  /** Maps a new call site without holding back the events that name it: what it maps to is an event of its own. */
+  const mapSite = (session: Session, site: CodeSitePayload) => {
+    if (typeof site?.id !== 'number' || typeof site.stack !== 'string') return;
+    session.siteContext ??= { webOrigin: localWebOrigin(session.info), ignore: siteIgnorePatterns(session.info.siteIgnore) };
+    void siteMapper.map(site, session.siteContext).then(
+      (payload) => {
+        if (closed || sessions.get(session.info.id) !== session) return;
+        const mapped = { seq: 0, ts: Date.now(), kind: 'code.site.mapped', payload } as CapybaraEvent;
+        if (session.queue) inOrder(session, () => (sessions.get(session.info.id) === session ? store(session, [mapped]) : undefined));
+        else store(session, [mapped]);
+      },
+      () => {},
+    );
+  };
+
   const store = (session: Session, fresh: CapybaraEvent[]) => {
     const stored = fresh.map((event) => ({ ...event, seq: ++session.seq }));
     for (const event of stored) keep(session, event);
+    for (const event of stored) if (event.kind === 'code.site') mapSite(session, event.payload);
     trimTo(session.events, maxEvents);
     trimTo(session.state.events, maxStateEvents);
     trimTo(session.perf.events, maxPerfEvents);

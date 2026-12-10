@@ -1,5 +1,5 @@
-import type { BodyPreview, CapybaraEvent, LogPayload, NetworkCut, NetworkErrorPayload, NetworkInitiator, NetworkTimingPayload } from './index.js';
-import { MAX_STREAM_EVENTS } from './limits.js';
+import type { BodyPreview, CapybaraEvent, CodeSiteMappedPayload, LogPayload, NetworkCut, NetworkErrorPayload, NetworkInitiator, NetworkTimingPayload } from './index.js';
+import { MAX_CALL_SITES, MAX_STREAM_EVENTS } from './limits.js';
 import { operationOf, type Operation } from './operation.js';
 import { applyPerfEvent, emptyPerfSlice, type PerfLimits, type PerfSlice } from './perf-model.js';
 import { finishLines, newSseState, parseLines, parseSse, streamFormat, type SseState, type StreamEvent, type StreamFormat } from './sse.js';
@@ -52,6 +52,17 @@ export interface NetworkEntry {
   observed?: 'events';
   /** Loaded, its status not known. */
   loaded?: true;
+  /** Where in the app's code it was made: a key of `SessionModel.sites`. */
+  site?: number;
+}
+
+/** A place in the app's code that logged or made requests, as the session's events tell it. */
+export interface SiteInfo {
+  id: number;
+  /** As the engine wrote it; empty when only the server's mapping of it is still kept. */
+  stack: string;
+  /** Once the server has mapped it. */
+  mapped?: CodeSiteMappedPayload;
 }
 
 export interface StreamInfo {
@@ -109,6 +120,8 @@ export interface SessionModel {
   storageVersions: Record<string, number>;
   state: StateSlice;
   perf: PerfSlice;
+  /** Call sites by id, oldest first. Not to be changed in place: each update that adds to it copies it. */
+  sites: Map<number, SiteInfo>;
 }
 
 /** How much is kept, oldest dropped first: the UI's defaults bound its memory. */
@@ -117,19 +130,27 @@ export interface SessionLimits extends StateLimits, PerfLimits {
   requests?: number;
   socketMessages?: number;
   streamEvents?: number;
+  sites?: number;
 }
 
 export const MAX_LOGS = 10_000;
 export const MAX_REQUESTS = 5_000;
 export const MAX_SOCKET_MESSAGES = 2_000;
+/** The SDK keeps fewer at a time, but gives a new id to a site it forgot and meets again: older logs keep their own. */
+export const MAX_SITES = 2 * MAX_CALL_SITES;
 
 export function emptySessionModel(): SessionModel {
-  return { lastSeq: 0, logs: [], network: [], storageVersions: {}, state: emptyStateSlice(), perf: emptyPerfSlice() };
+  return { lastSeq: 0, logs: [], network: [], storageVersions: {}, state: emptyStateSlice(), perf: emptyPerfSlice(), sites: new Map() };
+}
+
+/** The call site a log or request came from, as far as the session's events tell it. */
+export function callSiteOf(model: Pick<SessionModel, 'sites'>, entry: { site?: number }): SiteInfo | undefined {
+  return typeof entry.site === 'number' ? model.sites.get(entry.site) : undefined;
 }
 
 /** Returns `model` with `events` applied; `model` itself is left as it was, and each list is copied once per call. */
 export function applySessionEvents<T extends SessionModel>(model: T, events: CapybaraEvent[], limits: SessionLimits = {}): T {
-  let { logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice } = model;
+  let { logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice, sites } = model;
   const maxSocketMessages = limits.socketMessages ?? MAX_SOCKET_MESSAGES;
   const maxStreamEvents = limits.streamEvents ?? MAX_STREAM_EVENTS;
   const stateOwned = new WeakSet<object>();
@@ -137,6 +158,14 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
   let logsCopied = false;
   let networkCopied = false;
   let versionsCopied = false;
+  let sitesCopied = false;
+  const editableSites = () => {
+    if (!sitesCopied) {
+      sites = new Map(sites);
+      sitesCopied = true;
+    }
+    return sites;
+  };
   const editableNetwork = () => {
     if (!networkCopied) {
       network = network.slice();
@@ -219,6 +248,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           ...(p.queued !== undefined && { queued: p.queued }),
           ...(p.keepalive && { keepalive: true as const }),
           ...(p.observed && { observed: p.observed }),
+          ...(typeof p.site === 'number' && { site: p.site }),
         });
         break;
       }
@@ -280,6 +310,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           requestHeaders: {},
           state: 'pending',
           stream: { format: 'sse', events: [], dropped: 0, received: 0, bytes: 0 },
+          ...(typeof p.site === 'number' && { site: p.site }),
         });
         ownedStreams.add(p.id);
         break;
@@ -371,6 +402,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           requestHeaders: {},
           state: 'pending',
           socket: { protocols: p.protocols, existing: p.existing, messages: [], dropped: 0, sent: 0, received: 0, bytes: 0 },
+          ...(typeof p.site === 'number' && { site: p.site }),
         });
         ownedSockets.add(p.id);
         break;
@@ -424,6 +456,19 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         if (entry.state === 'failed' && !entry.error) entry.error = p.reason || `Closed with code ${p.code ?? 'unknown'}`;
         break;
       }
+      case 'code.site': {
+        const p = event.payload;
+        if (typeof p?.id !== 'number' || typeof p.stack !== 'string') break;
+        const known = sites.get(p.id);
+        editableSites().set(p.id, { id: p.id, stack: p.stack, ...(known?.mapped && { mapped: known.mapped }) });
+        break;
+      }
+      case 'code.site.mapped': {
+        const p = event.payload;
+        if (typeof p?.id !== 'number' || !Array.isArray(p.frames)) break;
+        editableSites().set(p.id, { id: p.id, stack: sites.get(p.id)?.stack ?? '', mapped: p });
+        break;
+      }
       case 'storage.change':
         if (!versionsCopied) {
           storageVersions = { ...storageVersions };
@@ -456,9 +501,17 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
 
   const maxLogs = limits.logs ?? MAX_LOGS;
   const maxRequests = limits.requests ?? MAX_REQUESTS;
+  const maxSites = limits.sites ?? MAX_SITES;
   if (logs.length > maxLogs) logs = logs.slice(-maxLogs);
   if (network.length > maxRequests) network = network.slice(-maxRequests);
-  return { ...model, logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice };
+  if (sites.size > maxSites) {
+    const list = editableSites();
+    for (const id of list.keys()) {
+      if (list.size <= maxSites) break;
+      list.delete(id);
+    }
+  }
+  return { ...model, logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice, sites };
 }
 
 function contentTypeOf(headers: Record<string, string> | undefined): string | undefined {

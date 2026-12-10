@@ -13,7 +13,10 @@ const DEV_STREAMS = ['/__webpack_hmr', '/_next/webpack-hmr'];
  * app: for named events it adds a listener when the app adds one, so it sees what the app sees, and no more.
  * Its listeners keep an EventSource the app dropped without closing it from being collected.
  */
-export function hookEventSource(emit: Emit, isIgnored: (url: string) => boolean): () => void {
+/**
+ * `takeSite`, called from the constructor the app called, gives the call site of the EventSource.
+ */
+export function hookEventSource(emit: Emit, isIgnored: (url: string) => boolean, takeSite?: () => number | undefined): () => void {
   const scope = globalThis as Record<string, any>;
   const Native = scope.EventSource;
   if (typeof Native !== 'function' || !Native.prototype) return () => {};
@@ -22,13 +25,16 @@ export function hookEventSource(emit: Emit, isIgnored: (url: string) => boolean)
   let count = 0;
   let active = true;
 
-  const watch = (source: any) => {
+  const watched = (source: any) => {
     const url = String(source.url);
-    if (DEV_STREAMS.some((path) => url.includes(path)) || isIgnored(url)) return;
+    return !DEV_STREAMS.some((path) => url.includes(path)) && !isIgnored(url);
+  };
+  const watch = (source: any, site: number | undefined) => {
+    const url = String(source.url);
     const id = `${prefix}-${++count}`;
     let since = clock();
     const events = batcher(emit, id);
-    emit('sse.connect', { id, url, ...(source.withCredentials === true && { withCredentials: true }) });
+    emit('sse.connect', { id, url, ...(source.withCredentials === true && { withCredentials: true }), ...(site !== undefined && { site }) });
     const guard = (fn: (event: any) => void) => (event: any) => {
       if (!active) return;
       try {
@@ -83,7 +89,7 @@ export function hookEventSource(emit: Emit, isIgnored: (url: string) => boolean)
     const source = Reflect.construct(Native, arguments, new.target);
     if (active) {
       try {
-        watch(source);
+        if (watched(source)) watch(source, takeSite?.());
       } catch {
         // recording must never break the app's EventSource
       }

@@ -45,3 +45,10 @@ export const PERF_MAX_PAGE_FONTS = 20;
 export const PERF_MAX_SHIFT_CAUSES = 3;
 /** Reasons a back/forward navigation was not restored from the cache. */
 export const PERF_MAX_NOT_RESTORED = 10;
+
+/** Call sites a session keeps, the SDK and the server alike; past it the one used longest ago goes, its id not reused. */
+export const MAX_CALL_SITES = 2_000;
+/** Frames a call site keeps below the SDK's own, where the engine lets the SDK choose: logs, and requests. */
+export const CALL_SITE_FRAMES = { console: 10, request: 16 } as const;
+/** Console calls whose call site is looked for each second; the rest are marked `siteSkipped`. Requests have no cap. */
+export const MAX_CALL_SITES_PER_SECOND = 1_000;

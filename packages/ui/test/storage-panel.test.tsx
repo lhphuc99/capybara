@@ -28,6 +28,7 @@ function session(writes: number): SessionState {
     storageVersions: { local: writes },
     state: {} as SessionState['state'],
     perf: emptyPerfSlice(),
+    sites: new Map(),
   };
 }
 

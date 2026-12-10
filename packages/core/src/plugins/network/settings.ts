@@ -1,4 +1,5 @@
 import { MAX_BODY_SIZE } from '@capybara-devtools/protocol';
+import type { CallSites } from '../../call-sites.js';
 import { failureExplainer, type FailureExplainer } from './failure.js';
 import type { RequestTiming } from './timing.js';
 
@@ -33,6 +34,8 @@ export interface NetworkPluginOptions {
    * then fills the history that logs and requests share.
    */
   images?: boolean | 'all';
+  /** Tell where in the app's code each request, WebSocket and EventSource was made. Default true. */
+  callSites?: boolean;
 }
 
 export interface Settings {
@@ -42,6 +45,7 @@ export interface Settings {
   redact(headers: Record<string, string>): Record<string, string>;
   failures: FailureExplainer;
   timing?: RequestTiming;
+  sites?: CallSites;
 }
 
 export function resolveSettings(options: NetworkPluginOptions): Settings {

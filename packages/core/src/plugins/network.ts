@@ -19,11 +19,15 @@ export function networkPlugin(options: NetworkPluginOptions = {}): Plugin {
     setup(ctx) {
       const settings = resolveSettings(options);
       if (options.timing !== false) settings.timing = requestTiming(ctx);
+      if (options.callSites !== false && ctx.callSites) settings.sites = ctx.callSites;
+      const { sites } = settings;
       const teardowns: Array<() => void> = [() => settings.failures.stop(), () => settings.timing?.stop()];
       const fetchOverXhr = options.xhr !== false && isXhrFetch();
       if (options.fetch !== false && !fetchOverXhr) teardowns.push(patchFetch(ctx, settings));
       if (options.xhr !== false) teardowns.push(patchXhr(ctx, settings, fetchOverXhr));
-      if (options.eventSource !== false) teardowns.push(hookEventSource(ctx.emit, settings.isIgnored));
+      // Two frames of the SDK's above the app's: this function, and the constructor the app called.
+      const takeSite = sites ? () => sites.take('request', 2).site : undefined;
+      if (options.eventSource !== false) teardowns.push(hookEventSource(ctx.emit, settings.isIgnored, takeSite));
       if (options.beacon !== false) teardowns.push(patchBeacon(ctx, settings));
       if (options.websocket !== false) {
         teardowns.push(
@@ -33,6 +37,7 @@ export function networkPlugin(options: NetworkPluginOptions = {}): Plugin {
             ),
             ignoreProtocols: DEV_TOOL_PROTOCOLS,
             maxMessage: options.maxMessageSize ?? MAX_SOCKET_MESSAGE_SIZE,
+            ...(takeSite && { takeSite }),
           }),
         );
       }

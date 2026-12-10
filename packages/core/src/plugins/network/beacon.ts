@@ -20,8 +20,20 @@ export function patchBeacon(ctx: PluginContext, settings: Settings): () => void 
     try {
       const href = absoluteUrl(String(url));
       if (!settings.isIgnored(href)) {
+        // Taken here, where the app's call is one frame up: this patch.
+        const site = settings.sites?.take('request', 1).site;
         const body = previewRequestBody(data, settings.maxBody, typeof data === 'string' ? 'text/plain;charset=UTF-8' : undefined);
-        ctx.emit('network.request', { id: randomId(), initiator: 'beacon', method: 'POST', url: href, headers: {}, ...(body && { body }), oneWay: true, queued });
+        ctx.emit('network.request', {
+          id: randomId(),
+          initiator: 'beacon',
+          method: 'POST',
+          url: href,
+          headers: {},
+          ...(body && { body }),
+          oneWay: true,
+          queued,
+          ...(site !== undefined && { site }),
+        });
         ctx.flush?.();
       }
     } catch {

@@ -9,6 +9,7 @@ import {
   type ServerToClient,
   type SessionInfo,
 } from '@capybara-devtools/protocol';
+import { callSites, type CallSites, type StackKeyer } from './call-sites.js';
 import { serialize, type SerializeOptions } from './serialize.js';
 import { Connection, nativeSocketFactory, type SocketFactory } from './transport.js';
 import { errorMessage, randomId } from './utils.js';
@@ -23,6 +24,8 @@ export interface PluginContext {
   console: { log: ConsoleMethod; warn: ConsoleMethod; error: ConsoleMethod };
   /** Sends what was recorded now rather than with the next batch, as for a request the page sends while it goes. */
   flush?(): void;
+  /** Where in the app's code a call into the SDK came from; missing when call sites are off. */
+  callSites?: CallSites;
 }
 
 export interface Plugin {
@@ -46,6 +49,10 @@ export interface ClientOptions {
   flushInterval?: number;
   serializeOptions?: SerializeOptions;
   socketFactory?: SocketFactory;
+  /** Give plugins `callSites`, to tell where in the app's code logs and requests come from. Default true. */
+  callSites?: boolean;
+  /** How the platform keys a log's stack cheaply, where its engine needs one: see `StackKeyer`. */
+  stackKeyer?: StackKeyer;
 }
 
 export interface CapybaraClient {
@@ -197,6 +204,8 @@ export function createClient(options: ClientOptions): CapybaraClient {
       }
       switch (message.t) {
         case 'welcome':
+          // Events the server lacks and the buffer no longer holds may define call sites that later events name.
+          if (message.lastSeq < (buffer[0]?.seq ?? seq + 1) - 1) sites?.forget();
           sentSeq = message.lastSeq;
           ready = true;
           flush();
@@ -224,7 +233,8 @@ export function createClient(options: ClientOptions): CapybaraClient {
     flushTimer = null;
     flush();
   };
-  const ctx: PluginContext = { emit, serialize: serializeValue, console: originalConsole, flush: flushNow };
+  const sites = options.callSites === false ? undefined : callSites((site) => emit('code.site', site), { keyer: options.stackKeyer });
+  const ctx: PluginContext = { emit, serialize: serializeValue, console: originalConsole, flush: flushNow, ...(sites && { callSites: sites }) };
   const teardowns: Array<() => void> = [];
   for (const plugin of plugins) {
     try {

@@ -1,11 +1,12 @@
 import { serialize } from '@capybara-devtools/core';
-import { isUnhandledRejection, type BodyPreview, type LogPayload, type NetworkInitiator, type SerializedValue } from '@capybara-devtools/protocol';
+import { isUnhandledRejection, MAX_CALL_SITES, type BodyPreview, type LogPayload, type NetworkInitiator, type SerializedValue } from '@capybara-devtools/protocol';
 import {
   headerValue,
   initiatorOf,
   isDevServerRequest,
   isTextual,
   logLevel,
+  type CallFrame,
   primitiveValue,
   responseBody,
   textBody,
@@ -37,7 +38,7 @@ export interface ConsoleCall {
   args: RemoteObject[];
   executionContextId: number;
   timestamp?: number;
-  stackTrace?: { callFrames?: Array<{ functionName?: string; url?: string; lineNumber?: number; columnNumber?: number }> };
+  stackTrace?: { callFrames?: CallFrame[] };
 }
 
 /** CDP console types shown differently from a plain log, as the SDK names them. */
@@ -100,9 +101,41 @@ export interface EventContext {
   requests: Map<string, Request>;
   /** Open `console.group()` calls of this run. */
   groups: { depth: number };
+  /** The call sites of this run, by stack: an app without the SDK has them from the stacks CDP sends. */
+  sites: SiteTable;
   metroPort: number;
   /** Names the app in debug lines. */
   label(): string;
+}
+
+/** Stacks seen in one run of the app, by id, the one used longest ago first. */
+export interface SiteTable {
+  ids: Map<string, number>;
+  next: number;
+}
+
+/** Frames of a CDP stack a call site keeps; React Native's own console wrappers come first. */
+const SITE_FRAMES = 50;
+
+/** The call site of a stack CDP sent, as the SDK would send it: defined the first time, then named by id. */
+function siteOf(frames: CallFrame[] | undefined, context: EventContext): number | undefined {
+  if (!Array.isArray(frames) || frames.length === 0) return undefined;
+  const stack = frames
+    .slice(0, SITE_FRAMES)
+    .map((frame) => `    at ${frame.functionName || 'anonymous'} (${frame.url ? `${frame.url}:${(frame.lineNumber ?? 0) + 1}:${(frame.columnNumber ?? 0) + 1}` : 'native'})`)
+    .join('\n');
+  const { sites } = context;
+  let id = sites.ids.get(stack);
+  if (id !== undefined) {
+    sites.ids.delete(stack);
+    sites.ids.set(stack, id);
+    return id;
+  }
+  id = ++sites.next;
+  sites.ids.set(stack, id);
+  if (sites.ids.size > MAX_CALL_SITES) sites.ids.delete(sites.ids.keys().next().value!);
+  context.session.emit('code.site', { id, stack });
+  return id;
 }
 
 /** For an event that is not read: the objects it holds in the app can go. */
@@ -137,7 +170,12 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
       const source = level === 'error' && isUnhandledRejection(values) ? 'unhandledrejection' : 'console';
       const depth = groups.depth;
       if (method === 'group' || method === 'groupCollapsed') groups.depth++;
-      session.emit('log', { level, source, args: values, ...(depth > 0 && { depth }), ...(method && { method }) }, epochMs(timestamp));
+      const site = siteOf(stackTrace?.callFrames, context);
+      session.emit(
+        'log',
+        { level, source, args: values, ...(depth > 0 && { depth }), ...(method && { method }), ...(site !== undefined && { site }) },
+        epochMs(timestamp),
+      );
       return;
     }
     case 'Runtime.bindingCalled': {
@@ -164,6 +202,7 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
       context.requests.set(requestId, { start: timestamp, ignored, initiator: kind });
       if (ignored) return;
       const headers = request.headers ?? {};
+      const site = siteOf(initiator?.stack?.callFrames, context);
       session.emit(
         'network.request',
         {
@@ -173,6 +212,7 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
           url: request.url,
           headers,
           body: request.postData ? textBody(request.postData, headerValue(headers, 'content-type')) : undefined,
+          ...(site !== undefined && { site }),
         },
         wallTime ? Math.round(wallTime * 1000) : undefined,
       );

@@ -10,30 +10,39 @@ export interface Frame {
   line: number;
   /** 1-based, as stacks print it. */
   column: number;
+  /** V8's frame of an anonymous function resumed after an `await`: `    at async url:1:2`, with no name. */
+  bareAsync?: true;
 }
 
-const AT_FRAME = /^(\s*)at (?:(.+?) \()?(https?:\/\/\S+?):(\d+):(\d+)\)?$/;
-const JSC_FRAME = /^(\s*)(.*?)@(https?:\/\/\S+?):(\d+):(\d+)$/;
+// Next.js's webpack dev build evaluates modules under `webpack-internal:///` URLs, which only its dev server maps.
+const URL_PART = String.raw`((?:https?|webpack-internal):\/\/\S+?):(\d+):(\d+)`;
+const AT_FRAME = new RegExp(String.raw`^(\s*)at (?:(.+?) \(|(async) )?${URL_PART}\)?$`);
+const JSC_FRAME = new RegExp(String.raw`^(\s*)(.*?)@${URL_PART}$`);
 
 export function parseFrame(text: string, lines: string[], index: number): Frame | undefined {
   const at = AT_FRAME.exec(text);
-  const match = at ?? JSC_FRAME.exec(text);
-  if (!match) return undefined;
-  return {
-    lines,
-    index,
-    style: at ? 'at' : '@',
-    indent: match[1]!,
-    name: match[2] || undefined,
-    url: match[3]!,
-    line: Number(match[4]),
-    column: Number(match[5]),
-  };
+  if (at) {
+    return {
+      lines,
+      index,
+      style: 'at',
+      indent: at[1]!,
+      name: at[2] || at[3] || undefined,
+      url: at[4]!,
+      line: Number(at[5]),
+      column: Number(at[6]),
+      ...(at[3] && { bareAsync: true as const }),
+    };
+  }
+  const jsc = JSC_FRAME.exec(text);
+  if (!jsc) return undefined;
+  return { lines, index, style: '@', indent: jsc[1]!, name: jsc[2] || undefined, url: jsc[3]!, line: Number(jsc[4]), column: Number(jsc[5]) };
 }
 
 /** The frame pointing at `file` instead, in the style it came in. `column` is 1-based. */
 export function formatFrame(frame: Frame, file: string, line: number, column: number, name = frame.name): string {
   const location = `${file}:${line}:${column}`;
   if (frame.style === '@') return `${frame.indent}${name ?? ''}@${location}`;
+  if (frame.bareAsync && name === frame.name) return `${frame.indent}at async ${location}`;
   return `${frame.indent}at ${name ? `${name} (${location})` : location}`;
 }

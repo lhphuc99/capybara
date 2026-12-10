@@ -117,6 +117,7 @@ describe('WebSocket capture', () => {
       session: { appName: 'Test', platform: 'web', sdk: { name: 'test', version: '0' } },
       plugins: [networkPlugin({ fetch: false, xhr: false })],
       flushInterval: 1,
+      callSites: false,
     });
     const transport = BrowserSocket.instances[0]!;
     expect(transport.url).toBe('ws://capybara.test/client');

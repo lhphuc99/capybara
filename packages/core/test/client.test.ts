@@ -39,6 +39,8 @@ function setup(plugins: Plugin[] = [], extra: Partial<ClientOptions> = {}) {
     session: { appName: 'Test', platform: 'web', sdk: { name: 'test', version: '0' } },
     plugins,
     flushInterval: 0,
+    // Call sites have tests of their own (call-sites.test.ts); here they would add an event before each log.
+    callSites: false,
     socketFactory: () => {
       const socket = new FakeSocket();
       sockets.push(socket);

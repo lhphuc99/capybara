@@ -9,6 +9,11 @@ export interface WebSocketHookOptions {
   ignoreProtocols: string[];
   /** Message previews are cut after this many characters. */
   maxMessage: number;
+  /**
+   * Called from the constructor the app called, gives the call site of the socket. Missing where the Metro bridge
+   * runs the hook inside an app, which has no SDK to keep call sites.
+   */
+  takeSite?: () => number | undefined;
 }
 
 /**
@@ -76,8 +81,8 @@ export function hookWebSockets(
   const ignored: Info = { id: '', start: 0 };
   const sockets = new WeakMap<object, Info>();
   const elapsed = (info: Info) => Math.round(clock() - info.start);
-  /** `url` is known only when the socket is created through the patched constructor. */
-  const track = (socket: any, trigger: string, url?: unknown, protocols?: unknown): Info | undefined => {
+  /** `url` is known only when the socket is created through the patched constructor, and `site` too. */
+  const track = (socket: any, trigger: string, url?: unknown, protocols?: unknown, site?: number): Info | undefined => {
     const known = sockets.get(socket);
     if (known) return known === ignored ? undefined : known;
     const list = protocols === undefined || protocols === null ? [] : (Array.isArray(protocols) ? protocols : [protocols]).map(String);
@@ -90,7 +95,13 @@ export function hookWebSockets(
     const info: Info = { id: `ws-${prefix}-${++count}`, start: clock() };
     sockets.set(socket, info);
     const existing = url === undefined;
-    emit('ws.connect', { id: info.id, url: address, protocols: list.length ? list : undefined, existing: existing || undefined });
+    emit('ws.connect', {
+      id: info.id,
+      url: address,
+      protocols: list.length ? list : undefined,
+      existing: existing || undefined,
+      ...(site !== undefined && { site }),
+    });
     // An already open socket would otherwise look like it never connected.
     if (existing && trigger !== 'open' && socket.readyState === 1) {
       emit('ws.open', { id: info.id, protocol: socket.protocol || undefined, extensions: socket.extensions || undefined, duration: 0 });
@@ -161,8 +172,11 @@ export function hookWebSockets(
     if (!new.target) return Native.apply(this, arguments);
     const socket = Reflect.construct(Native, arguments, new.target);
     try {
+      const list = protocols === undefined || protocols === null ? [] : (Array.isArray(protocols) ? protocols : [protocols]).map(String);
+      // The SDK's own socket and ignored ones get no call site: only sockets the hook records ask for one.
+      const site = socket.__CAPYBARA_INTERNAL__ || isIgnored(String(socket.url || url || ''), list) ? undefined : options.takeSite?.();
       // On React Native the patched prototype reports events and sends.
-      if (track(socket, 'create', url, protocols) && !reactNative) {
+      if (track(socket, 'create', url, protocols, site) && !reactNative) {
         for (const type of ['open', 'message', 'error', 'close']) {
           socket.addEventListener(type, (event: unknown) => {
             try {

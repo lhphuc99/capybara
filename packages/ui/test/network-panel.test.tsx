@@ -23,6 +23,7 @@ function session(info: Partial<SessionInfo>): SessionState {
     storageVersions: {},
     state: {} as SessionState['state'],
     perf: emptyPerfSlice(),
+    sites: new Map(),
   };
 }
 

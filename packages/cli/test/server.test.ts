@@ -319,6 +319,73 @@ describe('event relay', () => {
   });
 });
 
+describe('call sites', () => {
+  const site = (seq: number, id: number, stack = `    at save (https://shop.example.test/app.js:${id}:1)`) => ({ seq, ts: seq, kind: 'code.site', payload: { id, stack } });
+  const named = (seq: number, id: number) => ({ ...log(seq), payload: { ...log(seq).payload, site: id } });
+  const kinds = (events: any[]) => events.map((event) => (event.kind.startsWith('code.site') ? `${event.kind} ${event.payload.id}` : event.kind));
+
+  it("passes a site's events on at once, then what the site maps to, which the history keeps through a clear", async () => {
+    // A page on this computer, served by a dev server with a map for its module.
+    const map = { version: 3, sources: ['App.tsx'], names: [], mappings: ';AAWI' };
+    const dev = http.createServer((req, res) => {
+      if (req.url !== '/src/App.tsx') return void res.writeHead(404).end();
+      res.writeHead(200).end(`a();\nb();\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}`);
+    });
+    await new Promise<void>((resolve) => dev.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(dev.address() as AddressInfo).port}`;
+    try {
+      await start();
+      const ui = viewer();
+      await ui.opened;
+      const app = connect('/client');
+      await app.opened;
+      app.send({ t: 'hello', protocol: 1, session: { ...session(), platform: 'web', url: `${origin}/` } });
+      await app.next((m) => m.t === 'welcome');
+      app.send({ t: 'events', events: [site(1, 1, `    at save (${origin}/src/App.tsx:2:1)`), named(2, 1)] });
+      const first = await ui.next((m) => m.t === 'events');
+      expect(kinds(first.events)).toEqual(['code.site 1', 'log']);
+      const mapped = await ui.next((m) => m.t === 'events' && m.events[0].kind === 'code.site.mapped');
+      expect(mapped.events[0].payload.at).toMatchObject({ file: 'src/App.tsx', line: 12, column: 5, name: 'save', app: true });
+      ui.send({ t: 'clear', sessionId: 'app-1' });
+      await ui.next((m) => m.t === 'cleared');
+      expect(kinds((await load()).events)).toEqual(['code.site 1', 'code.site.mapped 1']);
+    } finally {
+      await new Promise((resolve) => dev.close(resolve));
+    }
+  });
+
+  it('maps only on the server: an app cannot send what a site maps to', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    const forged = { seq: 2, ts: 2, kind: 'code.site.mapped', payload: { id: 1, at: { file: '/etc/passwd', line: 1, column: 1, app: true }, frames: [] } };
+    await deliver(app, ui, [site(1, 1), forged, log(3)]);
+    await ui.next((m) => m.t === 'events' && m.events[0].kind === 'code.site.mapped');
+    const { events } = await load();
+    expect(kinds(events)).toEqual(['code.site 1', 'log', 'code.site.mapped 1']);
+    expect(events[2].payload.at).toBeUndefined();
+  });
+
+  it('keeps 2,000 sites, dropping the one named longest ago', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    const sites = Array.from({ length: 2_000 }, (_, i) => site(i + 1, i + 1));
+    // Site 1 is named again just before the 2,001st comes, so site 2 is the stalest then.
+    await deliver(app, ui, [...sites, named(2_001, 1), site(2_002, 2_001)]);
+    await ui.next((m) => m.t === 'events' && m.events.some((event: any) => event.kind === 'code.site.mapped' && event.payload.id === 2_001));
+    const history = (await load()).events;
+    const ids = (kind: string) => new Set(history.filter((event: any) => event.kind === kind).map((event: any) => event.payload.id));
+    const defined = ids('code.site');
+    expect(defined.size).toBe(2_000);
+    expect([defined.has(1), defined.has(2), defined.has(2_001)]).toEqual([true, false, true]);
+    // What the kept sites map to is kept with them; the dropped one's mapping is not.
+    expect(ids('code.site.mapped')).toEqual(defined);
+  });
+});
+
 describe('taking over', () => {
   it('keeps what another server recorded, and lets its apps carry on in their sessions', async () => {
     await start();

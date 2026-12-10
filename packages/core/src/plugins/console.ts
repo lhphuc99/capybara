@@ -1,12 +1,17 @@
 import { isUnhandledRejection, type LogLevel, type LogPayload, type SerializedValue } from '@capybara-devtools/protocol';
+import { NO_SITE, type SiteRef } from '../call-sites.js';
 import type { Plugin } from '../client.js';
 
 const LEVELS: LogLevel[] = ['debug', 'log', 'info', 'warn', 'error'];
 const METHODS = ['table', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeLog', 'timeEnd', 'count', 'countReset', 'assert', 'trace'];
+/** Methods that record a line each call; the others keep a count or a timer, or log only now and then. */
+const LOGGING = new Set<string>([...LEVELS, 'table', 'group', 'groupCollapsed', 'timeLog', 'timeEnd', 'count', 'trace']);
 
 export interface ConsolePluginOptions {
   /** Calls whose first argument is a string matching one of these are not recorded; they still print. */
   ignore?: RegExp[];
+  /** Tell where in the app's code each line was logged. Default true. */
+  callSites?: boolean;
 }
 
 type ConsoleMethod = (...args: unknown[]) => unknown;
@@ -17,6 +22,7 @@ export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
   return {
     name: 'console',
     setup(ctx) {
+      const sites = options.callSites === false ? undefined : ctx.callSites;
       const target = console as unknown as Record<string, ConsoleMethod | undefined>;
       const patches = new Map<string, { original: ConsoleMethod; patched: ConsoleMethod }>();
       // A getter or toJSON hit during serialization may log; recording that would recurse.
@@ -26,11 +32,19 @@ export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
       let depth = 0;
       const timers = new Map<string, number>();
       const counts = new Map<string, number>();
+      // The call site of the call being recorded, for each line it logs.
+      let where: SiteRef = NO_SITE;
 
       const serialize = (args: unknown[]) => args.map((arg) => ctx.serialize(arg));
       const emit = (level: LogLevel, args: SerializedValue[], method?: LogPayload['method']) => {
         const source = level === 'error' && isUnhandledRejection(args) ? 'unhandledrejection' : 'console';
-        ctx.emit('log', { level, source, args, ...(depth > 0 && { depth }), ...(method && { method }) });
+        // Fields set one by one: spreading them is a measurable part of a log's cost in a busy loop.
+        const payload: LogPayload = { level, source, args };
+        if (depth > 0) payload.depth = depth;
+        if (method) payload.method = method;
+        if (where.site !== undefined) payload.site = where.site;
+        else if (where.siteSkipped) payload.siteSkipped = true;
+        ctx.emit('log', payload);
       };
       const now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
       const labelOf = (label: unknown) => (label === undefined ? 'default' : String(label));
@@ -105,11 +119,14 @@ export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
           if (active && !capturing && !ignored(args)) {
             capturing = true;
             try {
+              // Taken here, where the app's call is one frame up: this patch.
+              if (sites && (LOGGING.has(name) || (name === 'assert' && !args[0]))) where = sites.take('console', 1);
               record(name, args, name === 'trace' ? new Error() : undefined);
             } catch {
               // logging must keep working even if capture fails
             } finally {
               capturing = false;
+              where = NO_SITE;
             }
           }
           return original.apply(this, args);

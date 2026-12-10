@@ -26,6 +26,7 @@ function session(logs: LogEntry[]): SessionState {
     storageVersions: {},
     state: {} as SessionState['state'],
     perf: emptyPerfSlice(),
+    sites: new Map(),
   };
 }
 

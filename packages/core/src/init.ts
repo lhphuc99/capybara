@@ -1,4 +1,5 @@
 import { CLIENT_PATH, DEFAULT_PORT } from '@capybara-devtools/protocol';
+import type { StackKeyer } from './call-sites.js';
 import { createClient, getActiveClient, type CapybaraClient, type ClientOptions, type Plugin } from './client.js';
 import { appPlugin } from './plugins/app.js';
 import { consolePlugin } from './plugins/console.js';
@@ -19,9 +20,15 @@ export interface CommonInitOptions {
   enabled?: boolean;
   /** Run in a release build too. Off by default, so an `init()` left without a dev check never runs for the app's users. */
   allowProduction?: boolean;
-  /** Capture console output and uncaught errors. Default true. */
-  logs?: boolean;
+  /** Capture console output and uncaught errors. Default true. `callSites: false` leaves out where each line was logged. */
+  logs?: boolean | { callSites?: boolean };
   network?: boolean | NetworkPluginOptions;
+  /**
+   * Where in the app's code logs and requests come from. `ignore` lists files whose frames are skipped, as an app's
+   * own log wrapper, so the line that called the wrapper is shown: text matched anywhere in the file's path, or a
+   * regular expression. `false` turns call sites off for logs and requests. Default on.
+   */
+  callSites?: false | { ignore?: Array<string | RegExp> };
   /** Show the app's Redux, Zustand, TanStack Query and SWR stores, and its React Context values. Default true. */
   state?: boolean | StatePluginOptions;
   /** Measure Web Vitals, slow interactions, long frames, resources and React render times. Default true where the platform can. */
@@ -51,6 +58,8 @@ export interface PlatformSetup {
    * `loads` those that loaded too. Part of the network plugin's options.
    */
   images?: (isIgnored: (url: string) => boolean, loads: boolean) => Plugin;
+  /** Keys a log's stack cheaply on an engine where formatting stacks is dear, as Hermes. */
+  stackKeyer?: StackKeyer;
 }
 
 /** The part of `init()` the SDKs share: whether to run, the plugins to turn on, and the connection. */
@@ -63,7 +72,10 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
 
   const setup = platform();
   const plugins: Plugin[] = [];
-  if (options.logs !== false) plugins.push(consolePlugin({ ignore: setup.consoleNoise }), setup.errors);
+  if (options.logs !== false) {
+    const logSites = typeof options.logs === 'object' ? options.logs.callSites !== false : true;
+    plugins.push(consolePlugin({ ignore: setup.consoleNoise, callSites: logSites }), setup.errors);
+  }
   if (options.network !== false) {
     const network = typeof options.network === 'object' ? options.network : {};
     const ignoreUrls = [...setup.networkNoise, ...(network.ignoreUrls ?? [])];
@@ -89,5 +101,14 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
   const host = options.host ?? setup.host;
   // An IPv6 address needs its brackets in a URL.
   const address = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  return createClient({ url: `ws://${address}:${options.port ?? DEFAULT_PORT}${CLIENT_PATH}`, session: setup.session, plugins });
+  const siteIgnore = (options.callSites ? (options.callSites.ignore ?? []) : []).map((pattern) =>
+    pattern instanceof RegExp ? `/${pattern.source}/${pattern.flags}` : String(pattern),
+  );
+  return createClient({
+    url: `ws://${address}:${options.port ?? DEFAULT_PORT}${CLIENT_PATH}`,
+    session: siteIgnore.length > 0 ? { ...setup.session, siteIgnore } : setup.session,
+    plugins,
+    callSites: options.callSites !== false,
+    ...(setup.stackKeyer && { stackKeyer: setup.stackKeyer }),
+  });
 }
