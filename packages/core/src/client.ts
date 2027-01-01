@@ -56,6 +56,10 @@ export interface ClientOptions {
   callSites?: boolean;
   /** How the platform keys a log's stack cheaply, where its engine needs one: see `StackKeyer`. */
   stackKeyer?: StackKeyer;
+  /** Connects only when told to (`connect`); what is recorded until then is sent once it has. */
+  lazy?: boolean;
+  /** What a server was doing as it logged or made a request, added to those events. */
+  context?: () => { during: string } | undefined;
 }
 
 export interface CapybaraClient {
@@ -64,6 +68,10 @@ export interface CapybaraClient {
   readonly connected: boolean;
   /** Log without going through `console`, e.g. from a custom logger. */
   log(level: LogLevel, ...args: unknown[]): void;
+  /** Connects a `lazy` client, or one that disconnected. */
+  connect(): void;
+  /** Closes the connection and goes on recording. */
+  disconnect(): void;
   /** Restores patched globals and closes the connection. */
   stop(): void;
 }
@@ -122,7 +130,8 @@ export function createClient(options: ClientOptions): CapybaraClient {
     try {
       // Page times are dated by both clocks read together: a page's own stops while the computer sleeps.
       const mono = kind.startsWith('perf.') ? Math.round(now() * 10) / 10 : undefined;
-      json = JSON.stringify({ seq: seq + 1, ts: ts ?? Date.now(), mono, kind, payload });
+      const context = options.context && (kind === 'log' || kind === 'network.request') ? options.context() : undefined;
+      json = JSON.stringify({ seq: seq + 1, ts: ts ?? Date.now(), mono, kind, payload: context ? { ...context, ...payload } : payload });
     } catch {
       return;
     }
@@ -147,6 +156,7 @@ export function createClient(options: ClientOptions): CapybaraClient {
       queueMicrotask(flush);
     } else if (flushTimer === null) {
       flushTimer = setTimeout(flush, flushInterval);
+      (flushTimer as { unref?(): void }).unref?.();
     }
   };
 
@@ -262,6 +272,13 @@ export function createClient(options: ClientOptions): CapybaraClient {
     log(level, ...args) {
       emit('log', { level, source: 'api', args: args.map(serializeValue) });
     },
+    connect: () => {
+      if (!stopped) connection.start();
+    },
+    disconnect() {
+      ready = false;
+      connection.stop();
+    },
     stop() {
       if (stopped) return;
       stopped = true;
@@ -280,7 +297,7 @@ export function createClient(options: ClientOptions): CapybaraClient {
   };
 
   (globalThis as Record<string, unknown>)[CLIENT_GLOBAL] = client;
-  connection.start();
+  if (!options.lazy) connection.start();
   return client;
 }
 

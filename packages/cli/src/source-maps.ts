@@ -226,7 +226,7 @@ function decodeDataUrl(url: string): string {
  */
 const SDK_PACKAGES = (() => {
   const repo = /^(.*)[\\/]packages[\\/]cli[\\/](?:dist|src)[\\/]?$/.exec(fileURLToPath(new URL('.', import.meta.url)))?.[1];
-  return repo ? ['core', 'web', 'protocol', 'react-native'].map((name) => ({ dir: `${repo}${sep}packages${sep}${name}${sep}`, name: `@capybara-devtools/${name}` })) : [];
+  return repo ? ['core', 'web', 'protocol', 'react-native', 'node'].map((name) => ({ dir: `${repo}${sep}packages${sep}${name}${sep}`, name: `@capybara-devtools/${name}` })) : [];
 })();
 
 function ownPackage(file: string): string | undefined {

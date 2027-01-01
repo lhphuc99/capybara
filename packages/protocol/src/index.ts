@@ -14,6 +14,8 @@ export const METRO_SDK = 'metro';
 export const FLUTTER_VM_SDK = 'dart-vm-service';
 /** `sdk.name` of sessions the server reads through Chrome's DevTools protocol, for pages that run without the SDK. */
 export const CHROME_SDK = 'chrome';
+/** `sdk.name` of servers that run the SDK for Node. */
+export const NODE_SDK = '@capybara-devtools/node';
 /** Service extensions of the Flutter package. The server leaves apps that register them to the package. */
 export const DART_EXTENSION_PREFIX = 'ext.capybara.';
 
@@ -21,7 +23,8 @@ export const DART_EXTENSION_PREFIX = 'ext.capybara.';
 // Sessions
 // ---------------------------------------------------------------------------
 
-export type Platform = 'web' | 'ios' | 'android' | 'windows' | 'macos' | 'linux' | 'unknown';
+/** `node`: a server, as the one a web app's pages and API come from. */
+export type Platform = 'web' | 'ios' | 'android' | 'windows' | 'macos' | 'linux' | 'node' | 'unknown';
 
 export interface DeviceInfo {
   model?: string;
@@ -66,6 +69,11 @@ export interface SessionInfo {
    * or `/source/flags` for a regular expression. From `init({ callSites: { ignore } })`.
    */
   siteIgnore?: string[];
+  /** Servers: the origins they were asked at when they connected, e.g. `http://localhost:3000`. */
+  serves?: string[];
+  /** Servers: the folder they run in, which the files their stacks name are shown from. */
+  root?: string;
+  pid?: number;
 }
 
 /** A Flutter app, read through the Dart VM service or sending through the Capybara package. */
@@ -160,11 +168,28 @@ export interface LogPayload {
   request?: string;
   /** For `browser` entries: the browser's code of the issue, e.g. `CorsIssue`. */
   issue?: string;
+  /** A server's: the incoming request it was answering. */
+  during?: string;
+  /** A page's: logged by its server while it rendered, and repeated in the browser by React: `Server`, `Prerender`, `Prefetch` or `Cache`. */
+  env?: string;
 }
 
 /** Through Metro, `other` is a request reported without the JS stack that tells fetch from XHR, as Expo Go reports them. */
 /** `eventsource`: the browser's EventSource; `beacon`: navigator.sendBeacon, whose response the app never sees. */
-export type NetworkInitiator = 'fetch' | 'xhr' | 'image' | 'eventsource' | 'beacon' | 'other';
+/** `http`: a server's request through `http.request`, as axios and got make there. */
+export type NetworkInitiator = 'fetch' | 'xhr' | 'image' | 'eventsource' | 'beacon' | 'http' | 'other';
+
+/** What in a server answers a request, as far as its framework says. */
+export interface RequestHandler {
+  /** `rsc` is the payload of a page a client navigation asks for, `action` a server action. */
+  kind: 'page' | 'rsc' | 'prefetch' | 'action' | 'route' | 'asset' | 'other';
+  /** E.g. `/products/[id]`. */
+  route?: string;
+  /** A server action's function. */
+  name?: string;
+  /** From the app's folder. */
+  file?: string;
+}
 
 export interface BodyPreview {
   /** Only `text` and `form` bodies carry `text`; the rest are described by `summary`. */
@@ -218,6 +243,20 @@ export interface NetworkRequestPayload {
   resource?: NetworkResource;
   /** The browser's priority for it, as Chrome names it, e.g. `High`. */
   priority?: string;
+  /** A server's: a request it was asked, rather than one it made. */
+  incoming?: true;
+  /** A server's: the incoming request it was answering when it made this one. */
+  during?: string;
+  /** An id both the page and its server know the request by, where the framework gives it one. */
+  linkId?: string;
+}
+
+/** What a server's framework said of a request once it was answered: what answered an incoming one, or the cache of one it made. */
+export interface NetworkServerPayload {
+  id: string;
+  handler?: RequestHandler;
+  /** Next.js's data cache: a `hit` never left the server. */
+  cache?: { status: string; reason?: string };
 }
 
 /** One redirect a request went through before its last answer. */
@@ -685,6 +724,8 @@ export interface PerfNavigationPayload {
    * (`notRestoredReasons`, Chrome): e.g. `unload-listener`, `response-cache-control-no-store`.
    */
   notRestored?: string[];
+  /** The server's id of the document's request, where its Capybara SDK gave one. */
+  serverId?: string;
 }
 
 /** The LCP element as the page had it when the browser named it. Sizes are [width, height]. */
@@ -1086,6 +1127,7 @@ export interface EventPayloads {
   'network.preflight': NetworkPreflightPayload;
   'network.extra': NetworkExtraPayload;
   'network.mock': NetworkMockPayload;
+  'network.server': NetworkServerPayload;
   'ws.connect': WebSocketConnectPayload;
   'ws.open': WebSocketOpenPayload;
   'ws.message': WebSocketMessagePayload;

@@ -141,6 +141,8 @@ export class Connection {
       this.retryTimer = null;
       if (!this.stopped) this.open();
     }, delay);
+    // In Node, waiting to try again is no reason to keep the process running.
+    (this.retryTimer as { unref?(): void }).unref?.();
   }
 }
 

@@ -207,6 +207,7 @@ const PLATFORM_LABELS: Record<Platform, string> = {
   windows: 'Windows',
   macos: 'macOS',
   linux: 'Linux',
+  node: 'Server',
   unknown: 'App',
 };
 

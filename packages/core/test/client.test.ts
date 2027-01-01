@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { consolePlugin, createClient, getActiveClient, type ClientOptions, type Plugin } from '../src/index.js';
+import { replayedLog } from '../src/plugins/console.js';
 import type { SocketLike } from '../src/transport.js';
 
 class FakeSocket implements SocketLike {
@@ -62,6 +63,85 @@ beforeEach(() => {
 afterEach(() => {
   getActiveClient()?.stop();
   vi.useRealTimers();
+});
+
+describe('a client of a server', () => {
+  it('connects when told to, sends what it recorded until then, and goes on after it disconnects', async () => {
+    const { client, sockets } = setup([consolePlugin()], { lazy: true });
+    console.log('before');
+    await settle();
+    expect(sockets).toHaveLength(0);
+
+    client.connect();
+    client.connect();
+    expect(sockets).toHaveLength(1);
+    sockets[0]!.open();
+    sockets[0]!.receive({ t: 'welcome', lastSeq: 0 });
+    await settle();
+    expect(sockets[0]!.events().map((event) => event.payload.args)).toEqual([['before']]);
+
+    client.disconnect();
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(1);
+    console.log('between');
+    client.connect();
+    sockets[1]!.open();
+    sockets[1]!.receive({ t: 'welcome', lastSeq: 1 });
+    await settle();
+    expect(sockets[1]!.events().map((event) => event.payload.args)).toEqual([['between']]);
+
+    client.stop();
+    client.connect();
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('marks logs and requests with what they were for, and nothing else', async () => {
+    let during: string | undefined = 'r1';
+    const emitted: Plugin = {
+      name: 'test',
+      setup(ctx) {
+        ctx.emit('network.request', { id: 'a', initiator: 'other', method: 'GET', url: 'http://x/', headers: {} });
+        ctx.emit('network.error', { id: 'a', message: 'no', duration: 1, aborted: false });
+        during = undefined;
+        ctx.emit('log', { level: 'log', source: 'api', args: [] });
+        return () => {};
+      },
+    };
+    const { sockets } = setup([emitted], { context: () => (during ? { during } : undefined) });
+    sockets[0]!.open();
+    sockets[0]!.receive({ t: 'welcome', lastSeq: 0 });
+    await settle();
+    expect(sockets[0]!.events().map((event) => event.payload.during)).toEqual(['r1', undefined, undefined]);
+  });
+});
+
+describe('server logs React repeats in the browser', () => {
+  const style = 'background: #e6e6e6;background: light-dark(rgba(0,0,0,0.1), rgba(255,255,255,0.25));color: #000000;border-radius: 2px';
+
+  it('loses the badge and says where it ran', () => {
+    expect(replayedLog(['%c%s%c Stock read', style, ' Server ', '', { left: 3 }])).toEqual({ env: 'Server', args: ['Stock read', { left: 3 }] });
+    expect(replayedLog(['%c%s%c', style, ' Cache ', '', { left: 3 }])).toEqual({ env: 'Cache', args: [{ left: 3 }] });
+  });
+
+  it('leaves the log of an app alone that styles its own', () => {
+    expect(replayedLog(['%c%s%c ready', 'color: red', ' Server ', ''])).toBeUndefined();
+    expect(replayedLog(['%c%s%c ready', style, ' Worker ', ''])).toBeUndefined();
+    expect(replayedLog(['%cready', style])).toBeUndefined();
+  });
+
+  it('is recorded with its environment, and with no call site, which would be React’s', async () => {
+    const { sockets } = setup([consolePlugin()], { callSites: true });
+    sockets[0]!.open();
+    sockets[0]!.receive({ t: 'welcome', lastSeq: 0 });
+    console.log('%c%s%c Stock read', style, ' Server ', '', 3);
+    console.log('of the page');
+    vi.runOnlyPendingTimers();
+    const logs = sockets[0]!.events().filter((event) => event.kind === 'log');
+    expect(logs[0].payload).toMatchObject({ args: ['Stock read', 3], env: 'Server' });
+    expect(logs[0].payload.site).toBeUndefined();
+    expect(logs[1].payload.env).toBeUndefined();
+    expect(logs[1].payload.site).toBeDefined();
+  });
 });
 
 describe('createClient', () => {

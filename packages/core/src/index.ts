@@ -12,6 +12,7 @@ export { serialize } from './serialize.js';
 export type { SerializeOptions } from './serialize.js';
 export type { SocketFactory, SocketLike } from './transport.js';
 export { consolePlugin, type ConsolePluginOptions } from './plugins/console.js';
+export { headersToRecord } from './plugins/network/body.js';
 export { networkPlugin } from './plugins/network.js';
 export type { NetworkPluginOptions } from './plugins/network.js';
 export { observePerformance, performancePlugin, sampleStacks, type PerfCollectorKind } from './plugins/performance/index.js';

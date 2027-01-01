@@ -1,0 +1,69 @@
+{
+  "name": "@capybara-devtools/node",
+  "version": "0.11.1",
+  "description": "Node.js SDK for Capybara: the logs, errors and requests of a server in development, Next.js's included, next to those of its pages",
+  "keywords": [
+    "capybara",
+    "devtools",
+    "debugger",
+    "logs",
+    "network",
+    "node",
+    "server",
+    "nextjs",
+    "express"
+  ],
+  "homepage": "https://github.com/lhphuc99/capybara#readme",
+  "bugs": "https://github.com/lhphuc99/capybara/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lhphuc99/capybara.git",
+    "directory": "packages/node"
+  },
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./register": {
+      "types": "./dist/register.d.ts",
+      "default": "./dist/register.js"
+    },
+    "./next": {
+      "types": "./dist/next.d.ts",
+      "default": "./dist/next.js"
+    },
+    "./next-config": {
+      "types": "./dist/next-config.d.ts",
+      "default": "./dist/next-config.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "sideEffects": [
+    "./dist/register.js"
+  ],
+  "engines": {
+    "node": ">=20.10"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "dev": "tsc -b --watch",
+    "test": "vitest run",
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "@capybara-devtools/core": "0.11.1",
+    "@capybara-devtools/protocol": "0.11.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
