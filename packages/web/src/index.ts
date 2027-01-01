@@ -8,7 +8,7 @@ import { cookieStorage, webStorage } from './storage.js';
 export const SDK_VERSION = '0.11.1';
 
 /** Traffic of a dev server's own tooling: Next.js error overlay requests and its HMR socket. */
-const DEV_SERVER_NOISE = [/\/__nextjs_[\w-]+(\?|$)/, /\/_next\/webpack-hmr(\?|$)/];
+const DEV_SERVER_NOISE = [/\/__nextjs_[\w-]+(\?|$)/, /\/_next\/(?:webpack-)?hmr(\?|$)/];
 /** React's development build prints this on every page when the React DevTools extension is missing. */
 const CONSOLE_NOISE = [/Download the React DevTools for a better development experience/];
 
