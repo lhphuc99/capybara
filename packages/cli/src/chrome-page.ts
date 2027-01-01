@@ -86,8 +86,16 @@ const LEASE = `(function () {
   if (!flag || typeof flag !== 'object') { flag = {}; globalThis.${BRIDGE_GLOBAL} = flag; }
   flag.network = true;
   flag.until = Date.now() + ${LEASE_MS};
-  return true;
+  return flag.until;
 })()`;
+/**
+ * The lease a page just set itself, in the page's own clock, which also dates its requests. Counted from when the
+ * answer is heard here, a request made in between would be left by both the SDK and the bridge.
+ */
+function leaseOf(until: unknown): { from: number; until: number } {
+  const end = typeof until === 'number' ? until : Date.now() + LEASE_MS;
+  return { from: end - LEASE_MS, until: end };
+}
 const RELEASE = `(function () {
   var flag = globalThis.${BRIDGE_GLOBAL};
   if (flag && typeof flag === 'object') flag.until = 0;
@@ -494,9 +502,9 @@ export class PageWatcher {
   }
 
   private renewLease(doc: Doc): void {
-    void this.evaluate(LEASE, () => {
-      const now = Date.now();
-      doc.leases = [...(doc.leases ?? []).filter((lease) => lease.until > now - 60_000), { from: now, until: now + LEASE_MS }];
+    void this.evaluate(LEASE, (until) => {
+      const lease = leaseOf(until);
+      doc.leases = [...(doc.leases ?? []).filter((one) => one.until > lease.from - 60_000), lease];
     });
   }
 
@@ -654,9 +662,9 @@ export class PageWatcher {
     if (yields && !probe.flagged) {
       // Loaded before the flag: what the SDK started until the page got it is the SDK's.
       let mark: number | undefined;
-      await this.evaluate(LEASE, () => {
+      await this.evaluate(LEASE, (until) => {
         mark = this.counter + 1;
-        doc.leases = [{ from: Date.now(), until: Date.now() + LEASE_MS }];
+        doc.leases = [leaseOf(until)];
       });
       if (doc !== this.doc || doc.state !== 'deciding') {
         sink.close();
@@ -732,9 +740,9 @@ export class PageWatcher {
   }
 
   /** Runs in the page's main world; `onReply` as the answer comes, before any later event. */
-  private evaluate(expression: string, onReply?: () => void): Promise<unknown> {
+  private evaluate(expression: string, onReply?: (value: unknown) => void): Promise<unknown> {
     return this.host
-      .call('Runtime.evaluate', { expression, returnByValue: true, ...(this.contextId && { contextId: this.contextId }) }, { sessionId: this.sessionId, ...(onReply && { onReply }) })
+      .call('Runtime.evaluate', { expression, returnByValue: true, ...(this.contextId && { contextId: this.contextId }) }, { sessionId: this.sessionId, ...(onReply && { onReply: (answer: unknown) => onReply((answer as EvaluateResult | undefined)?.result?.value) }) })
       .catch((error: unknown) => debug(`Could not run code in ${this.doc?.url ?? 'a tab'}`, error));
   }
 
