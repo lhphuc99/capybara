@@ -750,6 +750,60 @@ describe('access control', () => {
     expect((await load('simulator')).meta).not.toHaveProperty('address');
   });
 
+  it('takes a server that announces itself again as the same session, with nothing recorded twice', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const node = connect('/client');
+    await node.opened;
+    const hello = (serves: string[]) => node.send({ t: 'hello', protocol: 1, session: { ...session(), platform: 'node', serves } });
+    hello(['http://localhost:3000']);
+    await node.next((m) => m.t === 'welcome');
+    await deliver(node, ui, [log(1), log(2)]);
+    hello(['http://localhost:3000', 'http://127.0.0.1:3000']);
+    await node.next((m) => m.t === 'welcome' && m.lastSeq === 2);
+    await deliver(node, ui, [log(2), log(3)]);
+    const { meta, events } = await load();
+    expect(meta.connected).toBe(true);
+    expect(meta.info.serves).toHaveLength(2);
+    expect(events).toHaveLength(3);
+  });
+
+  it.each([
+    ['the server itself', {}, {}, true],
+    ['a web page that says it is a server', { origin: 'http://evil.example' }, {}, false],
+    ...(lan ? ([['another device', {}, { localAddress: lan }, false]] as const) : []),
+  ] as const)('reads the files a server’s stacks name for %s: %#', async (_who, headers, from, reads) => {
+    const app = mkdtempSync(join(tmpdir(), 'capybara-server-'));
+    try {
+      writeFileSync(join(app, 'a.js'), 'one;\ntwo;\n//# sourceMappingURL=a.js.map');
+      writeFileSync(join(app, 'a.js.map'), JSON.stringify({ version: 3, sources: ['src/a.ts'], names: [], mappings: ';AAEA' }));
+      const stack = `Error: no\n    at read (${join(app, 'a.js')}:2:3)`;
+      await start();
+      const ui = viewer();
+      await ui.opened;
+      const node = connect('/client', headers, from);
+      await node.opened;
+      node.send({ t: 'hello', protocol: 1, session: { ...session(), platform: 'node', root: app, serves: ['http://localhost:3000'], opensFiles: true } });
+      await node.next((m) => m.t === 'welcome');
+      node.send({ t: 'events', events: [{ seq: 1, ts: 1, kind: 'code.site', payload: { id: 1, stack: `    at save (${join(app, 'a.js')}:2:3)` } }, { ...log(2), payload: { level: 'error', source: 'console', args: [{ $t: 'error', name: 'Error', message: 'no', stack }] } }] });
+      const mapped = await ui.next((m) => m.t === 'events' && m.events.some((event: any) => event.kind === 'code.site.mapped'));
+      const at = mapped.events.find((event: any) => event.kind === 'code.site.mapped').payload.at;
+      const { meta, events } = await load();
+      const error = events.find((event: any) => event.kind === 'log').payload.args[0].stack;
+      if (reads) {
+        expect(at).toMatchObject({ file: 'src/a.ts', line: 3, name: 'save' });
+        expect(error).toBe('Error: no\n    at read (src/a.ts:3:1)');
+      } else {
+        expect(at).toBeUndefined();
+        expect(error).toBe(stack);
+      }
+      expect(meta.editable).toBe(reads);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(!lan)('lets other devices open the UI with remoteUi', async () => {
     await start({ remoteUi: true });
     const elsewhere = { localAddress: lan };

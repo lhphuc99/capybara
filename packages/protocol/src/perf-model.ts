@@ -76,6 +76,8 @@ export interface PerfNavigationView {
   start?: number;
   timing?: PerfNavigationPayload['timing'];
   notRestored?: string[];
+  /** What its server recorded the document's request under. */
+  serverId?: string;
   /** The latest value of each metric. */
   metrics: { [N in PerfMetricName]?: Extract<PerfMetricEntry, { name: N }> };
   /** What the page was made of, read after it loaded or when a viewer asked again. */
@@ -208,6 +210,7 @@ export function applyPerfEvent(
         start: nav.start,
         timing: nav.timing,
         ...(notRestored.length > 0 && { notRestored }),
+        ...(typeof nav.serverId === 'string' && { serverId: nav.serverId }),
         metrics: known?.metrics ?? {},
         ...(known?.page && { page: known.page }),
         seq: event.seq,

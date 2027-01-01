@@ -17,14 +17,22 @@ export async function fakeCapybara() {
   await once(server, 'listening');
   const events: Received[] = [];
   const sessions: SessionInfo[] = [];
+  const lastSeq = new Map<string, number>();
   server.on('connection', (socket) => {
+    let current = '';
     socket.on('message', (data) => {
       const message = JSON.parse(String(data));
       if (message.t === 'hello') {
-        sessions.push(message.session);
-        socket.send(JSON.stringify({ t: 'welcome', lastSeq: 0 }));
+        const known = sessions.findIndex((session) => session.id === message.session.id);
+        sessions.splice(known < 0 ? sessions.length : known, 1, message.session);
+        socket.send(JSON.stringify({ t: 'welcome', lastSeq: lastSeq.get(message.session.id) ?? 0 }));
+        current = message.session.id;
       }
-      if (message.t === 'events') events.push(...message.events);
+      if (message.t !== 'events') return;
+      // What was under way as the session was announced again comes twice.
+      const fresh = (message.events as Received[]).filter((event) => event.seq > (lastSeq.get(current) ?? 0));
+      events.push(...fresh);
+      if (fresh.length > 0) lastSeq.set(current, fresh.at(-1)!.seq);
     });
   });
   return {

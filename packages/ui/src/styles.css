@@ -472,6 +472,10 @@ code {
   cursor: pointer;
 }
 
+.picker-item.under {
+  padding-left: 26px;
+}
+
 .picker-item:hover {
   background: var(--bg-hover);
 }
@@ -939,6 +943,14 @@ code {
   --tab-color: var(--chart-4);
 }
 
+.around .of-server {
+  --tab-color: var(--accent);
+}
+
+.around-server {
+  color: var(--accent);
+}
+
 .around-dot {
   flex: none;
   width: 7px;
@@ -1235,6 +1247,15 @@ button.log-site.log-request {
   font-family: var(--font-sans);
 }
 
+.log-source.env {
+  color: var(--accent);
+}
+
+.log-link {
+  margin: 4px 0;
+  font: 12px/19px var(--font-sans);
+}
+
 button.log-site:hover,
 button.log-site:focus-visible {
   color: var(--accent);
@@ -1458,6 +1479,58 @@ button.log-site:focus-visible {
   border-color: var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn);
+}
+
+/* What a server did to answer a request. */
+.server-side {
+  display: grid;
+  gap: 10px;
+}
+
+.server-side p {
+  margin: 0;
+}
+
+.server-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.server-time {
+  display: grid;
+  gap: 5px;
+}
+
+.server-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--bg-hover);
+}
+
+.server-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.server-error {
+  margin-top: 8px;
+}
+
+/* A server's own session: what it asked others, under what it asked them for. */
+.net-row.under .net-path {
+  padding-left: 18px;
+}
+
+.net-row.under .net-path::before {
+  content: '↳';
+  margin-left: -14px;
+  padding-right: 4px;
+  color: var(--text-faint);
 }
 
 /* The kinds of request of a page read through Chrome, under the toolbar. */

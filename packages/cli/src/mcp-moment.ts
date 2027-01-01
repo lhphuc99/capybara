@@ -1,4 +1,4 @@
-import { momentOf, momentText, MOMENT_WINDOW_MS, perfRow, perfRowKey, type MomentAnchor, type MomentItem, type MomentTab, type SessionMeta, type SessionModel } from '@capybara-devtools/protocol';
+import { momentOf, momentText, MOMENT_WINDOW_MS, perfRow, perfRowKey, type MomentAnchor, type MomentItem, type MomentTab, type ServerSession, type SessionMeta, type SessionModel } from '@capybara-devtools/protocol';
 import type { Redactor } from './mcp-redact.js';
 import { clock, duration, sessionHeader } from './mcp-text.js';
 
@@ -16,11 +16,11 @@ export interface MomentQuery {
 const ANCHORS = ['log', 'request', 'change', 'interaction', 'at'] as const;
 
 /** What `get_moment` answers: everything recorded around one entry or time, each line with the id to read it further by. */
-export function momentReply(meta: SessionMeta, model: SessionModel, query: MomentQuery, redact: Redactor): string {
+export function momentReply(meta: SessionMeta, model: SessionModel, query: MomentQuery, redact: Redactor, servers: readonly ServerSession[] = []): string {
   const given = ANCHORS.filter((name) => query[name] !== undefined);
   if (given.length !== 1) throw new Error(`Pass one of ${ANCHORS.join(', ')}${given.length > 1 ? `, not ${given.join(' and ')}` : ''}.`);
   const anchor = anchorOf(model, query);
-  const moment = momentOf(model, anchor, { before: query.before, after: query.after, tabs: query.tabs, pageUrl: meta.info.url, redact });
+  const moment = momentOf(model, anchor, { before: query.before, after: query.after, tabs: query.tabs, pageUrl: meta.info.url, redact, servers });
   if (!moment) {
     throw new Error('This page never told when its clock began, so its performance entries cannot be placed among the others. Ask around a log, request or state change, or a time.');
   }
@@ -71,7 +71,8 @@ function readTime(text: string, model: SessionModel): number {
   return date.getTime();
 }
 
-function idOf(model: SessionModel, { ref }: MomentItem): string {
+function idOf(model: SessionModel, { ref, server }: MomentItem): string {
+  if (server) return `(${ref.tab === 'logs' ? 'log' : 'id'} ${ref.key} in session ${server})`;
   switch (ref.tab) {
     case 'logs':
       return `(log ${ref.key})`;

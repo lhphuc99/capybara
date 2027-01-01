@@ -14,6 +14,8 @@ import { newId } from './settings.js';
 export function nextFramework(): Framework {
   return {
     made: noteRequest,
+    // It looks for newer versions of itself, and tells its makers how it is used.
+    own: (url) => /^https:\/\/(?:telemetry\.nextjs\.org|registry\.npmjs\.org)\//.test(url),
     begin(request) {
       const handler = byHeaders(request);
       // Given in development to each navigation and server action of the client router.

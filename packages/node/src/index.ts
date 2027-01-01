@@ -39,6 +39,8 @@ export interface NodeInitOptions {
 /** What a framework's own entry point adds to `init`. */
 export interface FrameworkSetup {
   framework?: Framework;
+  /** Its dev server opens source files in the editor. */
+  opensFiles?: boolean;
   /** Whether a line is the framework's own, printed through the console, and left out. */
   ownLine?: (args: unknown[]) => boolean;
 }
@@ -69,7 +71,10 @@ export function init(options: NodeInitOptions = {}, setup: FrameworkSetup = {}):
   const open = new Set<Server>();
   const asked = (server: Server, origin: string) => {
     const serves = (client.session.serves ??= []);
-    if (!serves.includes(origin) && serves.length < 20) serves.push(origin);
+    if (!serves.includes(origin) && serves.length < 20) {
+      serves.push(origin);
+      client.announce();
+    }
     if (!open.has(server)) {
       open.add(server);
       // A socket keeps the process running: once nothing is served any more, a test or a script can end.
@@ -87,7 +92,7 @@ export function init(options: NodeInitOptions = {}, setup: FrameworkSetup = {}):
     plugins.push({
       name: 'network',
       setup(ctx) {
-        const stops = [recordIncoming(ctx, settings, { asked }, setup.framework), recordOutgoing(ctx, settings, setup.framework?.made)];
+        const stops = [recordIncoming(ctx, settings, { asked }, setup.framework), recordOutgoing(ctx, settings, setup.framework)];
         return () => {
           for (const stop of stops) stop();
         };
@@ -103,6 +108,7 @@ export function init(options: NodeInitOptions = {}, setup: FrameworkSetup = {}):
       runtime: `Node ${process.versions.node}`,
       root: process.cwd(),
       pid: process.pid,
+      ...(setup.opensFiles && { opensFiles: true }),
     },
     plugins,
     callSites: options.callSites !== false,

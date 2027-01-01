@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { describeSession, formatClock, platformLabel } from '../format';
 import { useListKeys } from '../listKeys';
+import { withServers } from '../servers';
 import { clearSession, removeSession, selectSession, type SessionState } from '../store';
 import { CHROME_SDK } from '@capybara-devtools/protocol';
 import { AttachFlutterMenuItem } from './AttachFlutter';
@@ -36,13 +37,15 @@ export function SessionPicker({ sessions, selectedId }: Props) {
 
   const list = useMemo(
     () =>
-      Object.values(sessions).sort(
-        (a, b) => Number(b.meta.connected) - Number(a.meta.connected) || b.meta.info.startedAt - a.meta.info.startedAt,
+      withServers(
+        Object.values(sessions).sort(
+          (a, b) => Number(b.meta.connected) - Number(a.meta.connected) || b.meta.info.startedAt - a.meta.info.startedAt,
+        ),
       ),
     [sessions],
   );
   const current = selectedId ? sessions[selectedId] : undefined;
-  const ids = useMemo(() => list.map((session) => session.meta.info.id), [list]);
+  const ids = useMemo(() => list.map(({ session }) => session.meta.info.id), [list]);
   const choose = (id: string) => {
     selectSession(id);
     setOpen(false);
@@ -86,7 +89,7 @@ export function SessionPicker({ sessions, selectedId }: Props) {
       {open && (
         <div className="picker-menu">
           <div role="listbox" aria-label="Apps" ref={menuRef}>
-            {list.map((session, index) => {
+            {list.map(({ session, under }, index) => {
               const { info, connected } = session.meta;
               return (
                 <div
@@ -95,7 +98,7 @@ export function SessionPicker({ sessions, selectedId }: Props) {
                   aria-selected={info.id === selectedId}
                   tabIndex={info.id === tabbable ? 0 : -1}
                   data-row={info.id}
-                  className="picker-item"
+                  className={`picker-item${under ? ' under' : ''}`}
                   onClick={() => choose(info.id)}
                   onKeyDown={(event) => onItemKey(event, index)}
                 >

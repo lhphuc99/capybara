@@ -188,21 +188,28 @@ describe('setup guide', () => {
       'tsconfig.json': {},
       'app/page.tsx': '',
     });
-    expect(app(dir).next).toEqual({ version: '16.4.2', instrumentation: true, base: '', existing: undefined, appRouter: true });
+    expect(app(dir).next).toEqual({ version: '16.4.2', instrumentation: true, base: '', existing: undefined, appRouter: true, server: true, serverFile: undefined, serverSdk: false });
     const text = guide(dir);
     expect(text).toContain(
       "Create instrumentation-client.ts at the project root:\n\n```ts\nimport { init } from '@capybara-devtools/web';\n\nif (process.env.NODE_ENV === 'development') init({ appName: 'store' });\n```",
     );
     expect(text).not.toContain('Import it first');
     expect(text).toContain('**Redux Toolkit**: nothing to add.');
-    expect(text).toContain("in next.config: `async headers() { return [{ source: '/:path*', headers: [{ key: 'Document-Policy', value: 'js-profiling' }] }]; }`");
-    expect(text).toContain('server components and route handlers are not');
+    expect(text).toContain("wrapping the config in next.config: `import { withCapybara } from '@capybara-devtools/node/next-config'; export default withCapybara(nextConfig);`");
+    expect(text).toContain('@capybara-devtools/node');
+    expect(text).toContain("Create instrumentation.ts, next to it:\n\n```ts\nexport async function register() {\n  if (process.env.NODE_ENV === 'development' && process.env.NEXT_RUNTIME === 'nodejs') {\n    const capybara = await import('@capybara-devtools/node/next');\n    capybara.register({ appName: 'store' });");
+    expect(text).toContain('onRequestError(...args: [error: unknown, request: unknown, context: object])');
+    expect(text).toContain('Not recorded: the edge runtime');
 
     const src = project({ 'package.json': { dependencies: { next: '^15.3.0' } }, 'src/app/page.js': '' });
     expect(guide(src)).toContain('Create src/instrumentation-client.js (in src/, where the app keeps its code):');
+    expect(guide(src)).toContain('Create src/instrumentation.js (in src/ too):');
+    expect(guide(src)).toContain('onRequestError(...args) {');
 
-    const existing = project({ 'package.json': { dependencies: { next: 'latest' } }, 'app/page.tsx': '', 'instrumentation-client.ts': '' });
+    const existing = project({ 'package.json': { dependencies: { next: 'latest', '@capybara-devtools/node': '*' } }, 'app/page.tsx': '', 'instrumentation-client.ts': '', 'instrumentation.ts': '' });
     expect(guide(existing)).toContain('instrumentation-client.ts exists already. Add this import and the call at the top of its code:');
+    expect(guide(existing)).toContain('instrumentation.ts exists already. Add these to the functions it has');
+    expect(guide(existing)).not.toContain('And the one for the server:');
   });
 
   it('calls init() from the app itself in older Next.js versions, going by the installed one', () => {
@@ -219,6 +226,9 @@ describe('setup guide', () => {
 
     const pages = project({ 'package.json': { dependencies: { next: '14.2.0' } }, 'tsconfig.json': {}, 'pages/_app.tsx': '' });
     const pagesText = guide(pages);
+    expect(pagesText).toContain('recording the server takes Next.js 15');
+    expect(pagesText).toContain("in next.config: `async headers() { return [{ source: '/:path*', headers: [{ key: 'Document-Policy', value: 'js-profiling' }] }]; }`");
+    expect(pagesText).not.toContain('@capybara-devtools/node');
     expect(pagesText).toContain('Create capybara.ts:');
     expect(pagesText).toContain("Make this the first line of pages/_app.tsx, above every other import (create the file if the app has none):\n\n```ts\nimport '../capybara';\n```");
   });

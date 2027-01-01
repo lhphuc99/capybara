@@ -1,18 +1,18 @@
 import type { ServerResponse } from 'node:http';
-
-/** The metric of `Server-Timing` that carries the request's id to the page, whose SDK records the answer's headers. */
-export const LINK_METRIC = 'capy';
+import { SERVER_LINK_METRIC } from '@capybara-devtools/protocol';
 
 /**
- * Adds the id to the answer's `Server-Timing` as its headers go out, next to what the app puts there. Not before: a
- * framework that finds the header set leaves the app's own out, as Next.js does for a route handler.
+ * Tells when the answer's headers go out, and with an id, adds it to the `Server-Timing` next to what the app puts there. Not
+ * before: a framework that finds the header set leaves the app's own out, as Next.js does for a route handler.
  */
-export function tagResponse(response: ServerResponse, id: string): void {
-  const value = `${LINK_METRIC};desc="${id}"`;
+export function onHeaders(response: ServerResponse, id: string | undefined, sent: () => void): void {
   const original = response.writeHead;
   response.writeHead = function writeHead(this: ServerResponse, ...args: unknown[]) {
     try {
-      if (!this.headersSent) addTiming(this, args, value);
+      if (!this.headersSent) {
+        sent();
+        if (id) addTiming(this, args, `${SERVER_LINK_METRIC};desc="${id}"`);
+      }
     } catch {
       // the answer matters more than its tag
     }

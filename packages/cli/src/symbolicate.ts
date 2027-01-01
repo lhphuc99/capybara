@@ -1,6 +1,8 @@
 import { hostname, networkInterfaces } from 'node:os';
+import { isAbsolute } from 'node:path';
 import { isSpecial, type CapybaraEvent, type SerializedValue, type SessionInfo, type SpecialValue } from '@capybara-devtools/protocol';
 import { isLoopbackAddress } from './security.js';
+import { mapServerStacks, type ServerPlace } from './server-stacks.js';
 import { EMULATOR_HOSTS, mapWebStacks } from './source-maps.js';
 import { formatFrame, parseFrame, type Frame } from './stack-frames.js';
 
@@ -30,31 +32,55 @@ export function localWebOrigin(info: SessionInfo): string | undefined {
   }
 }
 
-/** Whether some logged error has a stack worth mapping: into a Metro bundle, or into the web app's own dev server. */
-export function needsSymbolication(events: readonly CapybaraEvent[], webOrigin?: string): boolean {
-  return errorStacks(events, (stack) => BUNDLE.test(stack) || (webOrigin !== undefined && stack.includes(webOrigin))).length > 0;
+/**
+ * Where a Node server on this computer runs, for its stacks to be mapped by the files they name. `local`: it connected
+ * from this computer, and not from a page, which could make such a claim too.
+ */
+export function localServer(info: SessionInfo, local: boolean): ServerPlace | undefined {
+  if (!local || info.platform !== 'node' || typeof info.root !== 'string' || !isAbsolute(info.root)) return undefined;
+  const names = localHosts();
+  const origin = (Array.isArray(info.serves) ? info.serves : []).find((one) => {
+    try {
+      const url = new URL(one);
+      return (url.protocol === 'http:' || url.protocol === 'https:') && isLocal(url.hostname, names);
+    } catch {
+      return false;
+    }
+  });
+  return { root: info.root, ...(origin && { origin: new URL(origin).origin }) };
+}
+
+/** A frame in a file, or in what webpack evaluated. */
+const SERVER_FRAME = /(?:file:\/\/|\/|[A-Za-z]:[\\/])[^\n]*:\d+:\d+\)?$/m;
+
+/** Whether some logged error has a stack worth mapping: into a Metro bundle, the web app's own dev server, or a server's files. */
+export function needsSymbolication(events: readonly CapybaraEvent[], webOrigin?: string, server?: ServerPlace): boolean {
+  return errorStacks(events, (stack) => BUNDLE.test(stack) || (webOrigin !== undefined && stack.includes(webOrigin)) || (server !== undefined && SERVER_FRAME.test(stack))).length > 0;
 }
 
 /**
  * Rewrites the stacks of logged errors, in place, to point at source files. React Native stacks point into the
  * bundle Metro served (`index.bundle?…:86171:28`); Metro's `/symbolicate`, which LogBox uses too, maps them. Only
  * a Metro on this machine is asked, since Capybara reaches it on localhost. Web stacks are mapped through the
- * source maps of the page's dev server (`webOrigin`). Frames nothing maps, and stacks not mapped in time, stay
+ * source maps of the page's dev server (`webOrigin`), a Node server's through the maps next to the files they name
+ * (`server`). Frames nothing maps, and stacks not mapped in time, stay
  * as they were.
  */
 export async function symbolicateEvents(
   events: readonly CapybaraEvent[],
-  options: { timeout?: number; signal?: AbortSignal; webOrigin?: string } = {},
+  options: { timeout?: number; signal?: AbortSignal; webOrigin?: string; server?: ServerPlace } = {},
 ): Promise<void> {
-  const { webOrigin } = options;
+  const { webOrigin, server } = options;
   const metro = errorStacks(events, (stack) => BUNDLE.test(stack));
   const web = webOrigin === undefined ? [] : errorStacks(events, (stack) => stack.includes(webOrigin));
-  if (metro.length === 0 && web.length === 0) return;
+  const own = server === undefined ? [] : errorStacks(events, (stack) => !BUNDLE.test(stack) && SERVER_FRAME.test(stack));
+  if (metro.length === 0 && web.length === 0 && own.length === 0) return;
   const timeout = AbortSignal.timeout(options.timeout ?? 5_000);
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   await Promise.all([
     metro.length > 0 ? symbolicateBundles(metro, signal) : undefined,
     webOrigin !== undefined && web.length > 0 ? mapWebStacks(web, webOrigin, signal).catch(() => {}) : undefined,
+    server !== undefined && own.length > 0 ? mapServerStacks(own, server, signal).catch(() => {}) : undefined,
   ]);
 }
 

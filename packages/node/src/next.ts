@@ -26,7 +26,7 @@ function ownLine(args: unknown[]): boolean {
  */
 export function register(options: NodeInitOptions = {}): CapybaraClient | undefined {
   if (process.env.NEXT_RUNTIME === 'edge') return undefined;
-  return init(options, { framework: nextFramework(), ownLine });
+  return init(options, { framework: nextFramework(), ownLine, opensFiles: true });
 }
 
 /** For its `onRequestError()`: an error thrown while a page rendered, in a route handler or in a server action. */

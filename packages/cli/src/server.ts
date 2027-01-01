@@ -44,7 +44,7 @@ import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddr
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
 import { createSiteMapper, siteIgnorePatterns, type SiteContext } from './sites.js';
 import { mapScriptPositions } from './source-maps.js';
-import { localWebOrigin, needsSymbolication, symbolicateEvents } from './symbolicate.js';
+import { localServer, localWebOrigin, needsSymbolication, symbolicateEvents } from './symbolicate.js';
 
 export { reverseAndroidPorts } from './adb.js';
 export { DEFAULT_METRO_PORTS, startMetroBridge, type MetroBridge, type MetroBridgeOptions } from './metro.js';
@@ -238,6 +238,8 @@ interface Session {
   lastSeen: number;
   /** The device's address, when the app connects from another one. */
   address?: string;
+  /** It connected from a web page, as the browser said. */
+  page?: boolean;
   /** Set while a batch waits for Metro to map its stacks; later batches and clears wait behind it. */
   queue?: Promise<void>;
   /**
@@ -415,9 +417,13 @@ export function createServer(options: ServerOptions): CapybaraServer {
     for (const viewer of viewers) if (viewer.readyState === WebSocket.OPEN) viewer.send(data);
   };
 
+  const serverOf = (s: Session) => localServer(s.info, s.address === undefined && s.page === false);
+  /** The dev server that opens its files in the editor. */
+  const editorOrigin = (s: Session) => localWebOrigin(s.info) ?? (s.info.opensFiles === true ? serverOf(s)?.origin : undefined);
+
   const meta = (s: Session): SessionMeta => ({
     info: withJoinedPlugins(s),
-    editable: localWebOrigin(s.info) !== undefined,
+    editable: editorOrigin(s) !== undefined,
     connected: s.socket !== null,
     lastSeen: s.lastSeen,
     eventCount:
@@ -505,13 +511,16 @@ export function createServer(options: ServerOptions): CapybaraServer {
   // Apps
   // ---------------------------------------------------------------------------
 
-  const attach = (info: SessionInfo, ws: WebSocket, address: string | undefined): Session => {
+  const attach = (info: SessionInfo, ws: WebSocket, address: string | undefined, page: boolean): Session => {
     let session = sessions.get(info.id);
     if (session) {
       if (session.socket && session.socket !== ws) session.socket.close();
       session.socket = ws;
       session.info = info;
       session.address = address;
+      session.page = page;
+      // A server tells of each address it is asked at as it learns of it.
+      session.siteContext = undefined;
     } else {
       session = {
         info,
@@ -524,6 +533,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         socket: ws,
         lastSeen: Date.now(),
         address,
+        page,
         sites: new Map(),
       };
       sessions.set(info.id, session);
@@ -655,12 +665,13 @@ export function createServer(options: ServerOptions): CapybaraServer {
     }
     if (fresh.length === 0) return;
     const webOrigin = localWebOrigin(session.info);
-    if (!session.queue && !needsSymbolication(fresh, webOrigin)) {
+    const server = serverOf(session);
+    if (!session.queue && !needsSymbolication(fresh, webOrigin, server)) {
       store(session, fresh);
       return;
     }
     inOrder(session, async () => {
-      await symbolicateEvents(fresh, { signal: closing.signal, webOrigin }).catch(() => {});
+      await symbolicateEvents(fresh, { signal: closing.signal, webOrigin, server }).catch(() => {});
       // The session may have been removed while Metro or the dev server was answering.
       if (sessions.get(session.info.id) === session && !closed) store(session, fresh);
     });
@@ -669,7 +680,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   /** Maps a new call site without holding back the events that name it: what it maps to is an event of its own. */
   const mapSite = (session: Session, site: CodeSitePayload) => {
     if (typeof site?.id !== 'number' || typeof site.stack !== 'string') return;
-    session.siteContext ??= { webOrigin: localWebOrigin(session.info), ignore: siteIgnorePatterns(session.info.siteIgnore) };
+    session.siteContext ??= { webOrigin: localWebOrigin(session.info), server: serverOf(session), ignore: siteIgnorePatterns(session.info.siteIgnore) };
     void siteMapper.map(site, session.siteContext).then(
       (payload) => {
         if (closed || sessions.get(session.info.id) !== session) return;
@@ -713,6 +724,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     watch(ws);
     let session: Session | undefined;
     const address = isLocalConnection(req.socket) ? undefined : unmapped(req.socket.remoteAddress);
+    const page = req.headers.origin !== undefined;
 
     ws.on('message', (raw) => {
       const message = parse<ClientToServer>(raw);
@@ -731,7 +743,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
           return;
         }
         const info = message.session;
-        session = attach(Number.isFinite(info.startedAt) ? info : { ...info, startedAt: Date.now() }, ws, address);
+        session = attach(Number.isFinite(info.startedAt) ? info : { ...info, startedAt: Date.now() }, ws, address, page);
         send(ws, { t: 'welcome', lastSeq: session.lastSeq });
         // Sent without rules too: a page that kept some from before its reload learns here which still hold.
         sendMocks(session);
@@ -961,8 +973,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
     if (!localViewers.get(viewer)) return fail('Only the computer Capybara runs on can open files in its editor');
     const session = sessions.get(message.sessionId);
     if (!session) return fail('This session is gone');
-    const origin = localWebOrigin(session.info);
-    if (!origin) return fail('Only pages served from this computer can have their source files opened');
+    const origin = editorOrigin(session);
+    if (!origin) return fail('Only pages served from this computer, and a Next.js server on it, can have their source files opened');
     try {
       await openInEditor(origin, message.file, message.line, message.column, AbortSignal.any([AbortSignal.timeout(EDIT_TIMEOUT_MS), closing.signal]));
       send(viewer, { t: 'result', id: message.id, ok: true });

@@ -1,4 +1,4 @@
-import { callSiteOf, isFlutterSession, isPubPackage, siteLabel, siteLines, siteSearchText, type LogLevel, type Matcher, type SiteFrame, type SiteInfo } from '@capybara-devtools/protocol';
+import { callSiteOf, handlerLabel, isFlutterSession, isPubPackage, originalOf, siteLabel, siteLines, siteSearchText, type LogLevel, type Matcher, type SiteFrame, type SiteInfo } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { Around, AroundFold } from '../components/Around';
@@ -16,7 +16,8 @@ import { keptSizes, useKeptFollow, useKeptScroll } from '../follow';
 import { ofSession, useKept } from '../keep';
 import { useListKeys } from '../listKeys';
 import { forgetTrail, reveal, seekRow, useRevealed, useSoughtRow } from '../reveal';
-import { formatLogMessage, formatTime, isExpandable, LOG_SOURCE_LABELS, logEntryText, makeMatcher } from '../format';
+import { formatLogMessage, formatTime, splitUrl, isExpandable, LOG_SOURCE_LABELS, logEntryText, makeMatcher } from '../format';
+import { isServerSession, useServers } from '../servers';
 import { open } from '../source/Source';
 import { canOpenFiles, clearSession, useStore, type LogEntry, type SessionState } from '../store';
 
@@ -43,9 +44,9 @@ function groupsOf(logs: readonly LogEntry[], index: number): LogEntry[] {
 }
 /** `toggled` holds the groups opened or closed by hand; console.groupCollapsed() starts closed. */
 const groupOpen = (entry: LogEntry, toggled: ReadonlySet<number>) => (entry.method === 'group') !== toggled.has(entry.seq);
-/** A group opens its entries, other entries their objects and where they were called from; a table shows its data already. */
+/** A group opens its entries, other entries their objects, where they were called from, and what a server logged them for; a table shows its data already. */
 const canExpand = (entry: LogEntry, site: SiteInfo | undefined) =>
-  isGroup(entry) || site !== undefined || (entry.method !== 'table' && entry.args.some(isExpandable));
+  isGroup(entry) || site !== undefined || entry.during !== undefined || entry.env !== undefined || (entry.method !== 'table' && entry.args.some(isExpandable));
 
 // Entries are immutable, so the text used for filtering is built once per entry.
 const searchTexts = new WeakMap<LogEntry, string>();
@@ -68,6 +69,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
   const list = ofSession(sessionId, 'logs');
   const [query, setQuery] = useKept('logs:query', '');
   const [hidden, setHidden] = useKept<ReadonlySet<LogLevel>>('logs:hidden', NONE);
+  const [withoutReplayed, setWithoutReplayed] = useKept('logs:without-replayed', false);
   const [expanded, setExpanded] = useKept<ReadonlySet<number>>(`${list}:expanded`, NONE);
   const [toggledGroups, setToggledGroups] = useKept<ReadonlySet<number>>(`${list}:groups`, NONE);
   // The entry another tab asked for, listed whatever the filter says: what there is to see of it is in its row.
@@ -82,6 +84,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
     for (const entry of logs) result[entry.level]++;
     return result;
   }, [logs]);
+  const replayed = useMemo(() => logs.filter((entry) => entry.env !== undefined).length, [logs]);
   const visible = useMemo(() => {
     const shown: LogEntry[] = [];
     // The entries after a closed group's line and deeper than it are in the group. A search shows every match.
@@ -93,10 +96,10 @@ export function LogsPanel({ session }: { session: SessionState }) {
         closedAt = undefined;
       }
       if (isGroup(entry) && !groupOpen(entry, toggledGroups)) closedAt = depth;
-      if (entry.seq === markedSeq || (!hidden.has(entry.level) && matches(entry, matcher, sites))) shown.push(entry);
+      if (entry.seq === markedSeq || (!hidden.has(entry.level) && !(withoutReplayed && entry.env !== undefined) && matches(entry, matcher, sites))) shown.push(entry);
     }
     return shown;
-  }, [logs, sites, hidden, matcher, toggledGroups, markedSeq]);
+  }, [logs, sites, hidden, withoutReplayed, matcher, toggledGroups, markedSeq]);
 
   const virtualizer = useVirtualizer({
     count: visible.length,
@@ -235,6 +238,17 @@ export function LogsPanel({ session }: { session: SessionState }) {
                   {label} <span className="n">{counts[level]}</span>
                 </button>
               ))}
+              {replayed > 0 && (
+                <button
+                  type="button"
+                  className="chip"
+                  aria-pressed={!withoutReplayed}
+                  title="What server components logged, which React repeats in the page"
+                  onClick={() => setWithoutReplayed(!withoutReplayed)}
+                >
+                  From the server <span className="n">{replayed}</span>
+                </button>
+              )}
             </div>
             <span className="spacer" />
             <span className="note">
@@ -267,7 +281,9 @@ export function LogsPanel({ session }: { session: SessionState }) {
             {logs.length === 0 ? (
               <EmptyMessage title="No logs yet">
                 <p>
-                  {isPubPackage(session.meta.info.sdk.name)
+                  {isServerSession(session)
+                    ? 'What the server’s code writes with the console shows up here, and its errors, each with the request it was for.'
+                    : isPubPackage(session.meta.info.sdk.name)
                     ? 'What the app prints with print or debugPrint, logs with Capybara.log, and its errors show up here. developer.log does not: send a logger\'s records on with Capybara.log.'
                     : isFlutterSession(session.meta.info)
                       ? 'What the app prints with print, debugPrint or developer.log shows up here, and so do Flutter errors.'
@@ -354,7 +370,7 @@ const LogRow = memo(function LogRow({
 }) {
   const group = isGroup(entry);
   const openable = canExpand(entry, site);
-  const source = LOG_SOURCE_LABELS[entry.source];
+  const source = entry.env ?? LOG_SOURCE_LABELS[entry.source];
   const label = siteLabel(site, entry.siteSkipped);
   const sessionId = useContext(SessionIdContext);
   const request = entry.request;
@@ -363,7 +379,11 @@ const LogRow = memo(function LogRow({
       <span className="log-time">{formatTime(entry.ts)}</span>
       {openable ? <span className={`caret${expanded ? ' open' : ''}`} /> : <span className="caret-space" />}
       <span className="log-message">{formatLogMessage(entry.args)}</span>
-      {source && <span className="log-source">{source}</span>}
+      {source && (
+        <span className={`log-source${entry.env ? ' env' : ''}`} title={entry.env && `Logged on the server (${entry.env}); React repeats it in the page`}>
+          {source}
+        </span>
+      )}
       {/* What the browser reported about a request: the request says more than where the page called it. */}
       {request && sessionId ? (
         <button
@@ -433,12 +453,45 @@ const LogRow = memo(function LogRow({
             <JsonTree key={index} value={arg} expandDepth={1} />
           ))}
           {site && <CalledFrom site={site} />}
+          {entry.during && sessionId && <AnsweredFor sessionId={sessionId} entry={entry} during={entry.during} />}
+          {entry.env && sessionId && <Original sessionId={sessionId} entry={entry} />}
           {sessionId && <AroundFold sessionId={sessionId} anchor={{ tab: 'logs', key: String(entry.seq) }} />}
         </div>
       )}
     </>
   );
 });
+
+/** On a server: the request it logged this while answering. */
+function AnsweredFor({ sessionId, entry, during }: { sessionId: string; entry: LogEntry; during: string }) {
+  const request = useStore((state) => state.sessions[sessionId]?.network.find((one) => one.id === during));
+  if (!request) return null;
+  const handler = handlerLabel(request);
+  return (
+    <p className="log-link">
+      While answering{' '}
+      <button type="button" className="link-button" onClick={() => reveal(sessionId, { tab: 'network', key: during }, { tab: 'logs', key: String(entry.seq) })}>
+        {request.method} {splitUrl(request.url).path || '/'}
+      </button>
+      {handler && <span className="note"> · {handler}</span>}
+    </p>
+  );
+}
+
+/** In a page: the same log in its server's session, which knows the request it was for and where it was written. */
+function Original({ sessionId, entry }: { sessionId: string; entry: LogEntry }) {
+  const servers = useServers();
+  const found = useMemo(() => originalOf(entry, servers), [entry, servers]);
+  if (!found) return null;
+  return (
+    <p className="log-link">
+      Logged on the server.{' '}
+      <button type="button" className="link-button" onClick={() => reveal(found.session, { tab: 'logs', key: String(found.log.seq) }, { tab: 'logs', key: String(entry.seq) }, sessionId)}>
+        Show it in the server’s logs →
+      </button>
+    </p>
+  );
+}
 
 /** Where a log was written, and the calls that led there: the app's frames open, the rest folded. */
 function CalledFrom({ site }: { site: SiteInfo }) {

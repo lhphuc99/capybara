@@ -1,6 +1,8 @@
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import type { PluginContext } from '@capybara-devtools/core';
 import { listen } from './channels.js';
+import { current } from './context.js';
+import type { Framework } from './incoming.js';
 import { headersOf, messageOf, newId, type NodeSettings } from './settings.js';
 
 /** Node tells of a request a server makes, not of its body. */
@@ -22,14 +24,14 @@ interface UndiciRequest {
 }
 
 /** Records the requests the server makes: fetch, and everything over `http.request`, as axios and got. */
-export function recordOutgoing(ctx: PluginContext, settings: NodeSettings, noted?: (id: string, method: string, url: string) => void): () => void {
+export function recordOutgoing(ctx: PluginContext, settings: NodeSettings, framework: Framework = {}): () => void {
   const requests = new WeakMap<object, Started>();
   const begin = (key: object, initiator: 'fetch' | 'http', method: string, url: string, headers: Record<string, string>) => {
-    if (isCapybara(url, settings) || settings.ignored(url)) return;
+    if (isCapybara(url, settings) || settings.ignored(url) || (!current() && framework.own?.(url))) return;
     const started = { id: newId(), start: performance.now() };
     requests.set(key, started);
     ctx.emit('network.request', { id: started.id, initiator, method, url, headers: settings.redact(headers) });
-    noted?.(started.id, method, url);
+    framework.made?.(started.id, method, url);
   };
   const answer = (key: object, status: number, statusText: string | undefined, headers: Record<string, string>) => {
     const started = requests.get(key);

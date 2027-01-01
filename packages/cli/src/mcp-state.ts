@@ -89,6 +89,7 @@ const LIBRARY_NAMES = 'Redux, Zustand, XState, MobX, Valtio, Jotai, TanStack Que
 export function noStoresText(session: SessionMeta): string {
   const { info } = session;
   const name = sessionHeader(session);
+  if (info.platform === 'node') return `${name} is a server, which has no stores. Its pages have: list_sessions.`;
   if (!reportsState(info)) {
     if (info.sdk.name === METRO_SDK) {
       return (

@@ -69,10 +69,12 @@ export interface SessionInfo {
    * or `/source/flags` for a regular expression. From `init({ callSites: { ignore } })`.
    */
   siteIgnore?: string[];
-  /** Servers: the origins they were asked at when they connected, e.g. `http://localhost:3000`. */
+  /** Servers: the origins they were asked at so far, e.g. `http://localhost:3000`. */
   serves?: string[];
   /** Servers: the folder they run in, which the files their stacks name are shown from. */
   root?: string;
+  /** Servers: their dev server opens source files in the editor, as Next.js's does. */
+  opensFiles?: boolean;
   pid?: number;
 }
 
@@ -1630,6 +1632,7 @@ export * from './perf-timeline.js';
 export * from './profile-model.js';
 export * from './render-why.js';
 export * from './request-status.js';
+export * from './server-link.js';
 export * from './session-model.js';
 export * from './sse.js';
 export * from './state-model.js';

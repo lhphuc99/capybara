@@ -34,16 +34,17 @@ const subscribe = (listener: () => void) => {
 };
 
 /**
- * Opens the tab of a row with the row selected and in view. `from` is the row the user was on, to come back to.
+ * Opens the tab of a row with the row selected and in view. `from` is the row the user was on, to come back to, in
+ * `fromSession` when that is another: a page leads to its server.
  * False when the session no longer has the row, which a toast says.
  */
-export function reveal(sessionId: string, ref: RowRef, from?: RowRef): boolean {
+export function reveal(sessionId: string, ref: RowRef, from?: RowRef, fromSession = sessionId): boolean {
   const session = sessionOf(sessionId);
   if (!session || (session.loaded && !hasRow(session, ref))) {
     showToast('No longer recorded', 'error');
     return false;
   }
-  if (from) trail = [...trail, { from: { sessionId, ref: from }, to: { sessionId, ref } }].slice(-MAX_TRAIL);
+  if (from) trail = [...trail, { from: { sessionId: fromSession, ref: from }, to: { sessionId, ref } }].slice(-MAX_TRAIL);
   selectSession(sessionId);
   wanted = { sessionId, ref };
   emit();

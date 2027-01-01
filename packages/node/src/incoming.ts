@@ -3,13 +3,15 @@ import type { PluginContext } from '@capybara-devtools/core';
 import type { RequestHandler } from '@capybara-devtools/protocol';
 import { listen } from './channels.js';
 import { enter } from './context.js';
-import { tagResponse } from './link.js';
+import { onHeaders } from './link.js';
 import { headersOf, newId, type NodeSettings } from './settings.js';
 
 /** What a framework can say of a request: as it comes, by its headers, and more once it is answered. */
 export interface Framework {
   begin?(request: IncomingMessage): { handler?: RequestHandler; linkId?: string };
   end?(request: IncomingMessage, id: string, ctx: PluginContext): { handler?: RequestHandler };
+  /** A request the server made, for no request it was asked, that is the framework's rather than the app's. */
+  own?(url: string): boolean;
   /** A request the server made. */
   made?(id: string, method: string, url: string): void;
 }
@@ -47,7 +49,8 @@ export function recordIncoming(ctx: PluginContext, settings: NodeSettings, serve
       ...(told?.linkId && { linkId: told.linkId }),
     });
     if (told?.handler) ctx.emit('network.server', { id, handler: told.handler });
-    if (settings.link) tagResponse(response, id);
+    let headersAt: number | undefined;
+    onHeaders(response, settings.link ? id : undefined, () => (headersAt = performance.now() - start));
     enter({ id });
     response.once('close', () => {
       try {
@@ -63,6 +66,7 @@ export function recordIncoming(ctx: PluginContext, settings: NodeSettings, serve
           status: response.statusCode,
           ...(response.statusMessage && { statusText: response.statusMessage }),
           headers: settings.redact(headersOf(response.getHeaders())),
+          ...(headersAt !== undefined && { headersAt }),
           duration,
         });
       } catch {

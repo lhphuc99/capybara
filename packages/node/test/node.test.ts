@@ -57,6 +57,17 @@ describe('init', () => {
     await until(() => capybara.of('log').length === 1, 'the log from before');
   });
 
+  it('tells of each address it is asked at, as one session', async () => {
+    start();
+    const [first, second] = [await serve((_, response) => void response.end('ok')), await serve((_, response) => void response.end('ok'))];
+    await fetch(first.url);
+    await until(() => capybara.sessions.length === 1, 'the session');
+    await fetch(second.url);
+    await until(() => capybara.sessions[0]!.serves!.length === 2, 'the second address');
+    expect(capybara.sessions).toHaveLength(1);
+    expect(capybara.sessions[0]!.serves).toEqual([first.url, second.url]);
+  });
+
   it('connects at once when eager', async () => {
     start({ eager: true });
     await until(() => capybara.sessions.length === 1, 'the session');

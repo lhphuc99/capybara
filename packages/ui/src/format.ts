@@ -70,7 +70,8 @@ export function splitUrl(url: string): { path: string; host: string } {
 }
 
 /** What a request is: what the browser loaded it as, when it told and that says more than what made it. */
-export function requestType(entry: Pick<NetworkEntry, 'resource' | 'initiator'>): string {
+export function requestType(entry: Pick<NetworkEntry, 'resource' | 'initiator' | 'incoming' | 'handler'>): string {
+  if (entry.incoming) return entry.handler && entry.handler.kind !== 'other' ? entry.handler.kind : 'request';
   return entry.resource && entry.resource !== 'other' ? entry.resource : entry.initiator;
 }
 
@@ -248,6 +249,8 @@ export function describeSession(info: SessionInfo): string {
     const device = /WebView/.test(browser) ? undefined : DEVICES.find(([pattern]) => pattern.test(agent))?.[1];
     return [device ? `${browser} on ${device}` : browser, info.url ? splitUrl(info.url).host : undefined].filter(Boolean).join(' · ');
   }
+  // What tells two servers apart, as two browsers are by theirs.
+  if (info.platform === 'node') return [info.runtime, info.serves?.map((origin) => splitUrl(origin).host).slice(0, 2).join(', ')].filter(Boolean).join(' · ');
   return [info.device?.model, info.device?.osVersion, info.device?.isEmulator ? 'emulator' : undefined, info.runtime]
     .filter(Boolean)
     .join(' · ');

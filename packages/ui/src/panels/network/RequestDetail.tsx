@@ -2,9 +2,10 @@ import type { ReactNode } from 'react';
 import { Around } from '../../components/Around';
 import { CopyButton } from '../../components/CopyButton';
 import { formatDuration, formatTime, requestType, responseErrors, toCurl } from '../../format';
-import type { BodyPreview } from '@capybara-devtools/protocol';
+import { ownServerSide, type BodyPreview, type ServerSide } from '@capybara-devtools/protocol';
 import { ofSession, useKept } from '../../keep';
 import { isMockable, useMocks } from '../../mocks';
+import { isServerSession, useServerSide } from '../../servers';
 import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { LazyBody, PreflightSection, RedirectsSection } from './BrowserSections';
 import { CookiesTab } from './CookiesTab';
@@ -14,10 +15,11 @@ import { InitiatorTab } from './InitiatorTab';
 import { MockLine } from './MockMarks';
 import { MockMenu } from './MockMenu';
 import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
+import { ServerTab } from './ServerTab';
 import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
 
-type DetailTab = 'events' | 'headers' | 'cookies' | 'request' | 'response' | 'timing' | 'initiator' | 'around';
+type DetailTab = 'events' | 'headers' | 'cookies' | 'request' | 'response' | 'server' | 'timing' | 'initiator' | 'around';
 
 const TAB_LABELS: Record<DetailTab, string> = {
   events: 'Events',
@@ -25,6 +27,7 @@ const TAB_LABELS: Record<DetailTab, string> = {
   cookies: 'Cookies',
   request: 'Request',
   response: 'Response',
+  server: 'Server',
   timing: 'Timing',
   initiator: 'Initiator',
   around: 'Around',
@@ -34,14 +37,17 @@ const TAB_LABELS: Record<DetailTab, string> = {
  * An EventSource has events and no body; a beacon has no response; a body that streamed has events first. An image
  * React Native's native code loaded has no initiator in the app's code.
  */
-function tabsOf(entry: NetworkEntry): DetailTab[] {
+function tabsOf(entry: NetworkEntry, side: ServerSide | undefined, server: boolean): DetailTab[] {
+  const served: DetailTab[] = side ? ['server'] : [];
+  // Node tells of a server's requests without their bodies, or where in the code they were made.
+  if (server) return entry.incoming ? ['server', 'headers', 'around'] : ['headers', ...served, 'around'];
   // Only the browser tells which cookies went with a request: pages read through Chrome.
   const headers: DetailTab[] = entry.cookies?.length || entry.setCookies?.length ? ['headers', 'cookies'] : ['headers'];
   if (entry.initiator === 'eventsource') return ['events', ...headers, 'initiator', 'around'];
   if (entry.observed === 'events') return ['headers', 'response', 'around'];
   if (entry.oneWay) return [...headers, 'request', 'initiator', 'around'];
   const streamed = entry.stream !== undefined || entry.responseBody?.kind === 'stream';
-  return [...(streamed ? (['events'] as const) : []), ...headers, 'request', 'response', 'timing', 'initiator', 'around'];
+  return [...(streamed ? (['events'] as const) : []), ...headers, 'request', 'response', ...served, 'timing', 'initiator', 'around'];
 }
 
 export function RequestDetail({
@@ -55,8 +61,11 @@ export function RequestDetail({
   onClose: () => void;
   resize: ReactNode;
 }) {
-  const tabs = tabsOf(entry);
-  const [chosen, setTab] = useKept<DetailTab>(ofSession(session.meta.info.id, `network:tab:${entry.id}`), () => (tabs.includes('events') ? 'events' : entry.oneWay ? 'request' : 'response'));
+  const found = useServerSide(entry);
+  const side = found ?? ownServerSide(entry, session);
+  const ofServer = isServerSession(session);
+  const tabs = tabsOf(entry, side, ofServer);
+  const [chosen, setTab] = useKept<DetailTab>(ofSession(session.meta.info.id, `network:tab:${entry.id}`), () => (tabs.includes('events') ? 'events' : entry.oneWay ? 'request' : ofServer ? tabs[0]! : 'response'));
   const tab = tabs.includes(chosen) ? chosen : tabs[0]!;
   const serverVersion = useStore((s) => s.server?.version);
   const mockable = isMockable(entry, useMocks(session));
@@ -68,7 +77,7 @@ export function RequestDetail({
         <div className="subtabs" role="tablist">
           {tabs.map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-              {TAB_LABELS[id]}
+              {id === 'server' && ofServer && entry.incoming ? 'Work' : TAB_LABELS[id]}
             </button>
           ))}
         </div>
@@ -117,6 +126,7 @@ export function RequestDetail({
               )}
             </>
           ))}
+        {tab === 'server' && side && <ServerTab entry={entry} side={side} sessionId={session.meta.info.id} />}
         {tab === 'timing' && <TimingTab entry={entry} session={session} />}
         {tab === 'initiator' && <InitiatorTab entry={entry} session={session} />}
         {tab === 'around' && <Around sessionId={session.meta.info.id} anchor={{ tab: 'network', key: entry.id }} />}
@@ -167,6 +177,7 @@ function HeadersTab({ entry }: { entry: NetworkEntry }) {
     ['Duration', entry.throttled ? `${formatDuration(entry.duration)}, slowed down by Capybara’s network throttling` : formatDuration(entry.duration)],
     // What the Initiator tab tells is where in the code; this is what kind of request it was.
     ['Type', requestType(entry)],
+    ...(entry.cache ? [['Data cache', `${entry.cache.status}${entry.cache.reason ? ` (${entry.cache.reason})` : ''}`] as [string, string]] : []),
     ...(entry.priority ? [['Priority', entry.priority] as [string, string]] : []),
   ];
   const params = queryRows(entry.url);

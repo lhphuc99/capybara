@@ -70,6 +70,8 @@ export interface CapybaraClient {
   log(level: LogLevel, ...args: unknown[]): void;
   /** Connects a `lazy` client, or one that disconnected. */
   connect(): void;
+  /** Tells Capybara of `session` again, after a change to it. */
+  announce(): void;
   /** Closes the connection and goes on recording. */
   disconnect(): void;
   /** Restores patched globals and closes the connection. */
@@ -274,6 +276,9 @@ export function createClient(options: ClientOptions): CapybaraClient {
     },
     connect: () => {
       if (!stopped) connection.start();
+    },
+    announce() {
+      if (connection.isOpen) send({ t: 'hello', protocol: PROTOCOL_VERSION, session });
     },
     disconnect() {
       ready = false;

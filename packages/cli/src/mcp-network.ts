@@ -4,6 +4,7 @@ import {
   corsReason,
   formatBytes,
   graphqlSocketLabel,
+  handlerLabel,
   operationErrors,
   operationLabel,
   STREAM_PROTOCOL_TITLES,
@@ -34,7 +35,7 @@ export interface NetworkQuery {
   /** Those a mock rule was for. */
   mocked?: boolean;
   /** `stream`: responses whose body streamed, and EventSources. What the browser loaded it as, for pages read through Chrome. */
-  type?: NetworkEntry['initiator'] | NetworkResource | 'stream';
+  type?: NetworkEntry['initiator'] | NetworkResource | 'stream' | 'incoming';
   minDuration?: number;
   after?: number;
   before?: number;
@@ -69,6 +70,7 @@ function contentText(entry: NetworkEntry, redact: Redactor): string {
 
 function isOfType(entry: NetworkEntry, type: NonNullable<NetworkQuery['type']>): boolean {
   if (type === 'stream') return isStream(entry);
+  if (type === 'incoming') return entry.incoming === true;
   return entry.initiator === type || entry.resource === type;
 }
 
@@ -146,6 +148,9 @@ const MOCKED = { respond: 'answered by a mock', modify: 'changed by a mock', del
 /** What the browser added to a request: the redirects it followed, the preflight it sent; and what a mock did to it. */
 function requestTags(entry: NetworkEntry): string {
   const tags: string[] = [];
+  if (entry.incoming) tags.push(`asked of this server${handlerLabel(entry) ? `: ${handlerLabel(entry)}` : ''}`);
+  if (entry.during) tags.push(`made for ${entry.during}`);
+  if (entry.cache) tags.push(`data cache: ${entry.cache.status}`);
   const hops = entry.redirects?.length ?? 0;
   if (hops > 0) tags.push(`${hops} redirect${hops === 1 ? '' : 's'}`);
   if (entry.preflight) tags.push(preflightFailed(entry) ? 'preflight failed' : 'preflight');
@@ -258,6 +263,8 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
         ? 'pending'
         : `${entry.status}${entry.statusText ? ` ${entry.statusText}` : ''}${entry.streaming ? ', body still arriving' : ''}`;
   lines.push(`Status: ${status} · ${duration(entry.duration)} · ${entry.initiator} · started ${clock(entry.ts)} · request id ${entry.id}`);
+  if (entry.during) lines.push(`Made while answering request ${entry.during}.`);
+  if (entry.cache) lines.push(`Next.js's data cache: ${entry.cache.status}${entry.cache.reason ? ` (${entry.cache.reason})` : ''}${entry.cache.status === 'hit' ? ', so it was not sent' : ''}.`);
   if (entry.throttled) lines.push('Slowed down by Capybara: the network throttling set with set_performance_conditions (or in the UI) added to its time.');
   if (entry.mock) {
     const { action, label, rule, why } = entry.mock;

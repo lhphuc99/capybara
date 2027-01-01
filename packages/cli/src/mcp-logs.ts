@@ -53,7 +53,8 @@ export function logText(entry: LogEntry, redact: Redactor, full: boolean, site?:
   const source = SOURCE_LABELS[entry.source];
   // Entries in console.group() calls are indented under the group's line, as browsers show them.
   const lead = `${'  '.repeat(entry.depth ?? 0)}${entry.method === 'group' || entry.method === 'groupCollapsed' ? '▸ ' : ''}`;
-  const request = entry.request ? ` [request ${entry.request}]` : '';
+  const about = entry.request ?? entry.during;
+  const request = `${about ? ` [request ${about}]` : ''}${entry.env ? ` [on the server: ${entry.env}]` : ''}`;
   const head = `#${entry.seq} ${clock(entry.ts)} ${entry.level.toUpperCase().padEnd(5)} ${lead}${source ? `(${source}) ` : ''}${formatLogMessage(args)}${request}${siteSuffix(site, entry.siteSkipped, redact)}`;
   const details = full
     ? [...args.filter((arg) => isExpandable(arg) || (isSpecial(arg) && arg.$t === 'string')).map((arg) => valueText(arg)), calledFromLines(site, redact).join('\n')]
