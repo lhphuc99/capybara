@@ -7,6 +7,7 @@ import {
   isPerfNetworkPreset,
   MAX_BODY_SIZE,
   PERF_MAX_CPU_RATE,
+  type MockBook,
   type PerfAction,
   type PerfConditions,
   type PerfControlName,
@@ -18,6 +19,7 @@ import type { RemoteObject } from './cdp.js';
 import { parsePerfReport, PERF_BINDING } from './chrome-collector.js';
 import { conditionCalls, CONTROL_PROBES, FULL_SPEED, sameConditions, type ConditionCall, type Conditions } from './chrome-conditions.js';
 import { ChromeConsole } from './chrome-console.js';
+import { ChromeMock, originOf, type PausedRequest } from './chrome-mock.js';
 import { ChromeMonitor } from './chrome-monitor.js';
 import { ChromeNetwork } from './chrome-network.js';
 import { ChromeStorage } from './chrome-storage.js';
@@ -51,11 +53,16 @@ export interface PageHost {
   collector(): string;
   /** What slows a session's page down and watches it, for viewers to reach; undefined once the page load ended. */
   setPerfControl(sessionId: string, control: PerfControl | undefined): void;
+  /** Gives `apply` the mock rules of the session's app, now and as they change, until it is undefined. */
+  setMockControl(sessionId: string, apply: ((book: MockBook) => void) | undefined): void;
   /** Shown in the UI and the terminal. */
   hint(message: string): void;
   /** Printed in the terminal only. */
   log(line: string): void;
 }
+
+/** Not Chrome's: what a mock rule did to a request, which waits its turn among the browser's own events of it. */
+const MOCK_EVENT = 'Capybara.mock';
 
 /** Requests are Chrome's own relay's; the Metro one only reads logs here. */
 const NO_REQUESTS = new Map<string, Request>();
@@ -249,6 +256,9 @@ export class PageWatcher {
   /** What the browser has of the controls, found once: one it lacks is left out, with why. */
   private controls: Promise<{ controls: PerfControlName[]; notes: string[] }> | undefined;
   private readonly monitor: ChromeMonitor;
+  /** The rules of the page's app stay through its reloads, whose first requests go out before it has a session again. */
+  private readonly mock: ChromeMock;
+  private mockOrigin: string | undefined;
 
   constructor(
     readonly targetId: string,
@@ -261,6 +271,14 @@ export class PageWatcher {
       call: (method, params) => this.host.call(method, params ?? {}, { sessionId: this.sessionId }),
       emit: (payload) => this.doc?.emit?.('perf.samples', payload),
     });
+    this.mock = new ChromeMock({
+      call: (method, params, session) => this.host.call(method, params, { sessionId: session }),
+      leave: (paused) => this.host.ignore(paused.request.url) || (paused.resourceType === 'Document' && paused.frameId === this.targetId && originOf(paused.request.url) !== this.mockOrigin),
+      mark: (networkId, mock) => {
+        if (networkId) this.onRequest({ method: MOCK_EVENT, params: { requestId: networkId, mock }, sessionId: this.sessionId });
+      },
+    });
+    this.mock.attach(sessionId, 'page');
     this.ready = this.setUp(url, waiting);
   }
 
@@ -338,12 +356,16 @@ export class PageWatcher {
     if (event.method === 'Network.requestWillBeSent' || event.method === 'Network.webSocketCreated') this.order.set(event, ++this.counter);
     const fromPage = event.sessionId === this.sessionId;
     switch (event.method) {
+      case 'Fetch.requestPaused':
+        void this.mock.onPaused(event.params as PausedRequest, event.sessionId ?? this.sessionId);
+        return;
       case 'Target.attachedToTarget':
         this.attachChild(event.params as AttachedToTarget);
         return;
       case 'Target.detachedFromTarget': {
         const { sessionId } = event.params as { sessionId: string };
         if (!this.children.delete(sessionId)) return;
+        this.mock.detach(sessionId);
         // After the events it sent before it went.
         const network = this.doc?.network;
         if (network) this.queue = this.queue.then(() => network.sessionClosed(sessionId));
@@ -390,6 +412,11 @@ export class PageWatcher {
         this.pending = { loaderId: params.loaderId, events: [] };
       }
     }
+    this.onRequest(event);
+  }
+
+  /** In line: with a page load still waiting for its commit, or for its session, when that is whose request it is. */
+  private onRequest(event: CdpEvent): void {
     const requestId = (event.params as { requestId?: string }).requestId;
     if (this.pending && requestId === this.pending.loaderId) {
       if (this.pending.events.length < MAX_HELD_EVENTS) this.pending.events.push(event);
@@ -419,6 +446,7 @@ export class PageWatcher {
     }
     // Before it runs, so its first requests are slowed down as the page's are.
     steps.push(...this.sendConditions(sessionId, conditionCalls(targetInfo.type, this.conditions, FULL_SPEED, { exempt: this.exempt })));
+    steps.push(...this.mock.attach(sessionId, targetInfo.type));
     // Last in the batch and not awaited: a stopped service worker answers nothing until it runs on (spike 07).
     if (waitingForDebugger) steps.push(call('Runtime.runIfWaitingForDebugger', {}, on));
     for (const step of steps) step.catch((error: unknown) => debug(`Setting up a ${targetInfo.type} of a tab failed`, error));
@@ -438,6 +466,8 @@ export class PageWatcher {
       periods: this.slowed ? [publicConditions(this.conditions, this.conditionsSince)] : [],
     };
     this.doc = doc;
+    // Another site's page: the rules were not for it.
+    if (originOf(url) !== this.mockOrigin) void this.mock.set({ rules: [] });
     if (!this.explicit && !this.host.isLocal(url)) {
       doc.state = 'skipped';
       for (const event of held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
@@ -538,7 +568,7 @@ export class PageWatcher {
       url: doc.url,
       ...(probe?.userAgent && { userAgent: probe.userAgent }),
       runtime: `${this.host.browserName()} · no SDK`,
-      plugins: ['console', 'errors', 'network', 'performance', 'storage', 'app'],
+      plugins: ['console', 'errors', 'network', 'mock', 'performance', 'storage', 'app'],
       ...(doc.late && { attachedLate: true }),
     };
     doc.state = 'reading';
@@ -575,7 +605,7 @@ export class PageWatcher {
       ...(probe && { entryTypes: probe.entryTypes }),
       ...(probe?.hidden && { background: true as const }),
     };
-    this.control(doc, info.id);
+    this.control(doc, info.id, true);
     this.emitEnv(doc, found);
     // Loaded before Capybara came: the collector the page did not get at its start measures what is still buffered.
     if (doc.late) {
@@ -598,9 +628,10 @@ export class PageWatcher {
     // The SDK reads the page's stores but its HttpOnly cookies: those are the bridge's to answer for.
     const join = () =>
       this.host.join(sdk, {
-        plugins: ['browser'],
+        // An SDK that leaves its requests to the bridge leaves their mocking to it too.
+        plugins: yields ? ['browser', 'mock'] : ['browser'],
         onCommand: (plugin, method, params, from) =>
-          plugin === 'browser' && doc.storage ? doc.storage.command(method, params, from) : Promise.reject(new Error(`Unknown command ${plugin}.${method}`)),
+          plugin === 'mock' && method === 'status' ? Promise.resolve(this.mock.book()) : plugin === 'browser' && doc.storage ? doc.storage.command(method, params, from) : Promise.reject(new Error(`Unknown command ${plugin}.${method}`)),
         ...(!yields && { note: OLD_SDK_NOTE }),
       });
     let sink = join();
@@ -678,7 +709,7 @@ export class PageWatcher {
       site,
       requestFor: (url) => network.requestFor(url),
     });
-    this.control(doc, sdk);
+    this.control(doc, sdk, yields);
     void this.announce(doc);
     const held = doc.held;
     doc.held = [];
@@ -709,6 +740,7 @@ export class PageWatcher {
 
   private command(doc: Doc, plugin: string, method: string, params: unknown, local: boolean): Promise<unknown> {
     if (plugin === 'storage' && doc.storage) return doc.storage.command(method, params, { local });
+    if (plugin === 'mock' && method === 'status') return Promise.resolve(this.mock.book());
     if (plugin === 'network' && method === 'body') {
       const id = (params as { id?: unknown } | undefined)?.id;
       if (typeof id !== 'string' || !doc.network) return Promise.reject(new Error('No such request'));
@@ -733,6 +765,11 @@ export class PageWatcher {
     const release = (objects: RemoteObject[]) => this.host.release(sessionId, objects);
     if (event.method.startsWith('DOMStorage.') || event.method.startsWith('Storage.')) {
       doc.storage?.onEvent(event.method, event.params);
+      return;
+    }
+    if (event.method === MOCK_EVENT) {
+      const { requestId, mock } = event.params as { requestId: string; mock: Parameters<ChromeNetwork['mark']>[1] };
+      doc.network?.mark(requestId, mock);
       return;
     }
     if (doc.state === 'sdk' && doc.network) {
@@ -792,7 +829,10 @@ export class PageWatcher {
     for (const event of doc.held) releaseEvent(event, (objects) => this.host.release(event.sessionId ?? this.sessionId, objects));
     doc.held = [];
     clearInterval(doc.renew);
-    if (doc.controlFor) this.host.setPerfControl(doc.controlFor, undefined);
+    if (doc.controlFor) {
+      this.host.setPerfControl(doc.controlFor, undefined);
+      this.host.setMockControl(doc.controlFor, undefined);
+    }
     doc.network?.dispose();
     doc.storage?.dispose();
     const wasRead = doc.state === 'reading' || doc.state === 'sdk';
@@ -815,6 +855,7 @@ export class PageWatcher {
     // The SDK records the page's requests again at once, not only once the lease runs out.
     if (this.doc?.renew) void this.evaluate(RELEASE);
     this.monitor.stop();
+    void this.mock.stop();
     this.finish();
     this.ended = true;
   }
@@ -823,9 +864,15 @@ export class PageWatcher {
   // Conditions and the Performance monitor
   // ---------------------------------------------------------------------------
 
-  /** Viewers reach this page load's controls through its session. */
-  private control(doc: Doc, sessionId: string): void {
+  /** Viewers reach this page load's controls through its session; `mocks` when its requests are the bridge's to answer. */
+  private control(doc: Doc, sessionId: string, mocks: boolean): void {
     doc.controlFor = sessionId;
+    this.mockOrigin = originOf(doc.url);
+    if (mocks) {
+      this.host.setMockControl(sessionId, (book) => {
+        if (doc === this.doc && !this.ended) void this.mock.set(book);
+      });
+    }
     this.host.setPerfControl(sessionId, {
       act: (action) => (doc === this.doc && !this.ended ? this.act(action) : Promise.reject(new Error('The page has gone'))),
     });

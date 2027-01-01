@@ -234,6 +234,7 @@ if (!noChrome) {
     onHint: (hint) => server.hint(hint),
     onLog: (line) => console.log(`  ${line}\n`),
     setPerfControl: (sessionId, control) => server.setPerfControl(sessionId, control),
+    setMockControl: (sessionId, apply) => server.setMockControl(sessionId, apply),
   });
   server.setChrome(chromeBridge);
 }

@@ -1,4 +1,4 @@
-import { CLIENT_PATH, type ChromeAction, type ChromeBrowserStatus, type ChromeTab } from '@capybara-devtools/protocol';
+import { CLIENT_PATH, type ChromeAction, type ChromeBrowserStatus, type ChromeTab, type MockBook } from '@capybara-devtools/protocol';
 import type { RemoteObject } from './cdp.js';
 import { forwardSocket, hasAdb, listAndroidTargets } from './chrome-android.js';
 import { collectorSource } from './chrome-collector.js';
@@ -29,6 +29,7 @@ export interface ChromeBridgeOptions {
   onLog?: (line: string) => void;
   /** What slows a session's page down and watches it, for viewers to reach through the server (`t: 'perf'`). */
   setPerfControl(sessionId: string, control: PerfControl | undefined): void;
+  setMockControl(sessionId: string, apply: ((book: MockBook) => void) | undefined): void;
   /** web-vitals' IIFE build, for an app that bundles Capybara without its node_modules; the one installed with it by default. */
   webVitals?: string;
   /** adb, for Android devices; looked up on the PATH when left out. Nothing runs it until asked. */
@@ -243,6 +244,7 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     changed,
     collector: () => collectorSource(options.webVitals),
     setPerfControl: (sessionId: string, control: PerfControl | undefined) => options.setPerfControl(sessionId, control),
+    setMockControl: (sessionId: string, apply: ((book: MockBook) => void) | undefined) => options.setMockControl(sessionId, apply),
     hint: (message: string) => options.onHint?.(message),
     log: (line: string) => options.onLog?.(line),
   };

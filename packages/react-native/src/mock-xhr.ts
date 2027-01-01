@@ -11,7 +11,47 @@ const BODILESS = new Set([204, 205, 304]);
 export function mockAnswers(): MockAnswers | undefined {
   const proto = (globalThis as unknown as { XMLHttpRequest?: { prototype: Record<string, unknown> } }).XMLHttpRequest?.prototype;
   const methods = ['__didReceiveResponse', '__didReceiveData', '__didCompleteResponse'];
-  return proto && methods.every((name) => typeof proto[name] === 'function') ? { fetch: answerFetch, xhr: answerNativeXhr } : undefined;
+  return proto && methods.every((name) => typeof proto[name] === 'function') ? { fetch: answerExpoFetch, xhr: answerNativeXhr } : undefined;
+}
+
+// Expo has both, React Native's types neither.
+declare const ReadableStream: (new (source: { start(controller: { enqueue(chunk: Uint8Array): void; close(): void }): Promise<void> }) => unknown) | undefined;
+
+/**
+ * Only Expo's own fetch comes here: React Native's runs on XHR. Its errors are worded by its native side, and its
+ * responses can be read as a stream, which React Native's Response, all there is to build one with, cannot.
+ */
+async function answerExpoFetch(...args: Parameters<MockAnswers['fetch']>): Promise<Response> {
+  const [rule, call] = args;
+  let response: Response;
+  let real: Response | undefined;
+  try {
+    response = await answerFetch(rule, { ...call, send: async () => (real = await call.send()) }, args[2], args[3]);
+  } catch (error) {
+    if (error instanceof TypeError && error.message === 'Network request failed') throw new Error('fetch failed: Could not connect to the server.');
+    if ((error as { name?: string } | null)?.name === 'AbortError') throw new Error('fetch failed: Fetch request has been canceled');
+    throw error;
+  }
+  if (response === real || (response as { body?: unknown }).body !== undefined) return response;
+  const copy = response.clone();
+  const bytes = async (from: Response) => new Uint8Array(await from.arrayBuffer());
+  let stream: unknown;
+  Object.defineProperties(response, {
+    body: {
+      get: () =>
+        (stream ??=
+          typeof ReadableStream === 'function'
+            ? new ReadableStream({
+                async start(controller) {
+                  controller.enqueue(await bytes(copy));
+                  controller.close();
+                },
+              })
+            : null),
+    },
+    bytes: { value: () => bytes(response) },
+  });
+  return response;
 }
 
 interface NativeXhr {

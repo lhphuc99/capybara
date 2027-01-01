@@ -198,6 +198,8 @@ export interface MockRules {
   set(book: MockBook): void;
   /** The rule for a request that is being made now, used up by it when it has `times`. */
   take(request: { url: string; method: string }): MockRule | undefined;
+  /** The rule `take` would give, without using it up. */
+  peek(request: { url: string; method: string }): MockRule | undefined;
   /** Whether any rule can still match. */
   active(): boolean;
   /** The rules with what was used of them here. */
@@ -228,6 +230,7 @@ export function mockRules(): MockRules {
       }
       return rule;
     },
+    peek: (request) => matchRule(on, request),
     active: () => on.length > 0,
     book: () => ({
       ...book,

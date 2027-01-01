@@ -15,6 +15,7 @@ import {
   type NetworkExtraPayload,
   type NetworkHop,
   type NetworkInitiator,
+  type NetworkMockPayload,
   type NetworkPreflightPayload,
   type NetworkResource,
   type NetworkSetCookie,
@@ -308,6 +309,8 @@ export class ChromeNetwork {
   /** Bodies read only when asked: the request, its target, and its content type. */
   private readonly lazy = new Map<string, { sessionId: string; contentType?: string; size?: number }>();
   private readonly urls = new Map<string, string>();
+  /** Mock rules applied to requests not told of yet: a request is paused before or after the browser tells of it. */
+  private readonly mocks = new Map<string, Array<Omit<NetworkMockPayload, 'id'>>>();
   private disposed = false;
 
   constructor(private readonly host: NetworkHost) {}
@@ -405,6 +408,17 @@ export class ChromeNetwork {
     return responseBody(result, lazy.contentType) ?? { kind: 'text', text: '', size: 0, contentType: lazy.contentType };
   }
 
+  /** A mock rule changed what a request gets, or could not. */
+  mark(id: string, mock: Omit<NetworkMockPayload, 'id'>): void {
+    const chain = this.chains.get(id);
+    if (this.disposed || chain?.ignored) return;
+    if (chain?.sent) this.emit('network.mock', { id: chain.entry, ...mock });
+    else {
+      this.mocks.set(id, [...(this.mocks.get(id) ?? []), mock]);
+      if (this.mocks.size > MAX_ORPHANS) this.mocks.delete(this.mocks.keys().next().value!);
+    }
+  }
+
   /** The latest request with this URL, for a browser message that names it. */
   requestFor(url: string): string | undefined {
     return this.urls.get(url);
@@ -446,6 +460,7 @@ export class ChromeNetwork {
     this.orphans.clear();
     this.lazy.clear();
     this.urls.clear();
+    this.mocks.clear();
   }
 
   private async requestWillBeSent(params: RequestWillBeSent, sessionId: string, bridged: boolean): Promise<void> {
@@ -507,6 +522,8 @@ export class ChromeNetwork {
       Math.round(chain.clock + timestamp * 1000),
     );
     chain.sent = true;
+    for (const mock of this.mocks.get(requestId) ?? []) this.mark(requestId, mock);
+    this.mocks.delete(requestId);
     this.urls.delete(url);
     this.urls.set(url, requestId);
     if (this.urls.size > MAX_URLS) this.urls.delete(this.urls.keys().next().value!);
