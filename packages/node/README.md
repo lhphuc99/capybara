@@ -1,6 +1,6 @@
 # @capybara-devtools/node
 
-Node.js SDK for [Capybara](https://github.com/lhphuc99/capybara#readme): sends a development server's logs, errors and requests to the Capybara UI on your computer, each with the request it was for, next to those of the pages it serves. Made for Next.js, and for any server on Node's `http`: Express, Fastify, Hono, Vite's SSR.
+Node.js SDK for [Capybara](https://github.com/lhphuc99/capybara#readme): sends a development server's logs, errors and requests to the Capybara UI on your computer, each with the request it was for, next to those of the pages it serves. Made for Next.js, and for any server on Node's `http`, as Express and Hono are.
 
 ```bash
 npm install @capybara-devtools/node

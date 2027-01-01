@@ -1,7 +1,7 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, around, mocks, chrome, logs, storage, state, performance,
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, around, mocks, server, chrome, logs, storage, state, performance,
 //   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -11,6 +11,7 @@ import WebSocket from 'ws';
 import { delay, launchChrome, until } from './chrome.mjs';
 import { checkout } from './demo-checkout.mjs';
 import { apps } from './demo-data.mjs';
+import { shopPage, shopServer } from './demo-server.mjs';
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const serverModule = path('../../packages/cli/dist/server.js');
@@ -120,6 +121,18 @@ const scenes = {
       await page.click('.tabs [role=tab]', 'Network');
       await page.click('.toolbar .btn', 'Mocks');
       await page.waitFor('.mock-rule');
+    },
+  },
+  // A server action, from the page's request: what the server did meanwhile.
+  server: {
+    app: shopPage,
+    behind: shopServer,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Network');
+      await page.click('.net-row', '/checkout');
+      await page.click('.subtabs [role=tab]', 'Server');
+      await page.waitFor('.server-side .around-item');
     },
   },
   // A page without the SDK, read through Capybara's Chrome: every kind of request, and a request's cookies.
@@ -318,6 +331,7 @@ try {
         const { port } = await server.start();
         // The top bar shows Open in Chrome… only while Capybara has a Chrome of its own; this one opens nothing.
         if (scene.chrome) server.setChrome({ status: () => ({ state: 'open', browsers: [{ id: 'b1', kind: 'own', name: 'Chrome 158', tabs: 1 }] }), act: async () => null, subscribe: () => () => {} });
+        const behind = scene.behind && (await connectApp(port, scene.behind));
         const app = await connectApp(port, scene.app);
         await mapSites(server, scene.app);
         if (scene.mocks) await setMocks(port, app, scene);
@@ -344,6 +358,7 @@ try {
         } finally {
           page.close();
           app.close();
+          behind?.close();
           await server.close();
         }
       }

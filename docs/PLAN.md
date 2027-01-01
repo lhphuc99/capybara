@@ -4,7 +4,7 @@
 
 ## Mục tiêu
 
-Tool debug dùng chung cho React Native và web (React, phía client của Next.js): xem **log**, **network**, **storage** của app đang chạy trong một UI riêng trên máy dev.
+Tool debug dùng chung cho React Native và web (React, Next.js cả phía client và server): xem **log**, **network**, **storage** của app đang chạy trong một UI riêng trên máy dev.
 
 **Cập nhật hướng kết nối React Native:** CLI và desktop tự tìm app qua Metro/CDP ở cổng 8081/8082, không cần SDK cho log, network và storage có thể dò được. Storage qua CDP xem và sửa được (sửa có từ 0.5.1): AsyncStorage, MMKV export và instance private bắt qua runtime hook. MMKV ở đây là package `react-native-mmkv`, không phải MMKV lõi của Tencent (lõi đang ở 2.x). Nhắm tới react-native-mmkv 3.x/4.x và MMKV trên web; bản 2.x cần kiến trúc cũ nên nằm ngoài phạm vi. 3.x bắt khi app dùng lại instance, 4.x bắt khi app tạo instance sau lúc hook được gắn. Instance private 4.x đã tồn tại vẫn có thể không tìm được. Chế độ không SDK cần RN 0.85 trở lên: proxy Metro bản cũ hơn đá debugger đang mở khi có debugger mới nối vào. Chỉ attach target hỗ trợ nhiều debugger. SDK vẫn dùng cho web và để tab Storage tự cập nhật khi app ghi. App đã có SDK được bỏ qua để tránh trùng phiên. Metro port khác cấu hình bằng CLI `--metro-port`; `--no-metro` tắt discovery; app desktop chỉnh cả hai trong menu Settings (từ 0.5.1). Hướng dẫn và giới hạn hiện tại ở [README](../README.md#react-native--expo--no-sdk-needed).
 
@@ -49,6 +49,7 @@ App (RN / web)                                 Máy dev
 | `packages/protocol` | Kiểu message, event và hằng số (port, path), dùng chung cho mọi package. |
 | `packages/core` | Runtime phía app: ring buffer, gửi theo batch, kết nối lại, serialize an toàn, plugin console/network/storage/state. |
 | `packages/web` | `init()` cho browser: lỗi của window, localStorage/sessionStorage/cookie. |
+| `packages/node` | SDK cho server dev chạy Node: request đến và đi, log, lỗi, mỗi thứ biết thuộc request nào; `./next` cho Next.js, `./register` cho `node --import`. |
 | `packages/react-native` | `init()` cho RN: tự tìm IP máy dev từ URL bundle của Metro, `ErrorUtils`, adapter AsyncStorage/MMKV. |
 | `packages/cli` | `npx capybara-devtools`: HTTP + WebSocket server, lưu event theo phiên, chuyển lệnh UI → app, tự `adb reverse`. |
 | `packages/ui` | UI React (Vite) với tab Logs / Network / Storage / State. Bản build được copy vào CLI và app desktop. |
@@ -207,6 +208,15 @@ App (RN / web)                                 Máy dev
   - Trang có SDK đọc qua Chrome: bridge áp, SDK nhường như nhường network.
   - MCP: `mock_request` mặc định `times` 1 để luật của AI không nằm lại; `remove_mock` không id chỉ gỡ luật của AI.
 
+- **Server Node và Next.js (W6)**: gói `@capybara-devtools/node` và cách nối trang với server. Plan, script và số đo ở `plans/261209-web-debugging/reports/36-run.md` (chỉ ở máy).
+  - **Nghe kênh chẩn đoán của Node** (`diagnostics_channel`: `http.server.request.start`, `undici:request:*`, `http.client.*`) thay vì bọc `fetch`: Next.js vá `fetch` lại sau mỗi lần sửa file server, kênh thì vẫn còn. Cái giá là không có body. Chỉ bọc `console` và `writeHead`.
+  - **Ngữ cảnh** bằng `AsyncLocalStorage.enterWith` ngay trong kênh bắt đầu request, trước handler cùng lượt; request bị bỏ qua cũng đặt ngữ cảnh rỗng để kết nối keep-alive không giữ ngữ cảnh cũ.
+  - **Id nối** nằm trong `Server-Timing`, thêm lúc `writeHead` cạnh giá trị của app (đặt sớm thì route handler của Next mất giá trị của nó). Trình duyệt đọc được ở response và ở `PerformanceNavigationTiming`. Dự phòng: `x-nextjs-request-id`, rồi địa chỉ và thời gian nếu chỉ một request khớp, có ghi rõ. Id trỏ tới request đã xoá thì không thay bằng request khác.
+  - **Nguồn nội bộ của Next** (`NextInternalRequestMeta`, `fetchMetrics`, manifest của server action) mỗi thứ đọc riêng, hỏng thì chỉ mất chi tiết đó. Manifest có khoá mã hoá: chỉ đọc tên và file của action.
+  - **Kết nối khi có request đầu**, ngắt khi mọi server đã đóng, mọi timer `unref`: `--import` lan sang mọi tiến trình con mà không giữ tiến trình nào. Thêm địa chỉ mới thì gửi lại `hello` trên cùng socket.
+  - **Map stack từ đĩa** (`packages/cli/src/disk-source-maps.ts`): chỉ khi phiên nối từ máy này và không mang header `Origin` (trang web không giả được), chỉ file script và map nằm trong thư mục server chạy sau khi theo symlink, tối đa 20 MB. Chunk webpack của Next hỏi dev server vì chạy bằng `eval`.
+  - **UI**: trang được chọn thay server dù server nối trước, trừ khi người dùng đã tự chọn; phiên server chỉ có tab Logs và Network.
+
 ## Lộ trình
 
 **M1 — MVP (repo này)**: các mục ở cột trái bảng phạm vi.
@@ -230,6 +240,11 @@ App (RN / web)                                 Máy dev
 
 **Đã xong và đã chạy thử**
 
+- Server Next.js và Node, mốc W6 (01/01/2027, chưa phát hành): gói `@capybara-devtools/node`, tab Server, phiên của server, map stack từ đĩa, MCP, hướng dẫn cài. Thiết kế ở Quyết định kỹ thuật; log ở `plans/261209-web-debugging/reports/32-logs`. Chrome 159, macOS 27.2, M3 Pro, Next.js 16.4.2, Node 22.13:
+  - Next dev, Turbopack và webpack, mỗi bên 24/24: trang, RSC, server action theo tên và file, route handler, cache, lỗi và log chỉ về `app/…:dòng`, ba lần sửa file server. Chuyển route, 50 request cùng lúc, mở bằng IP LAN, sửa `next.config.ts` 6/6 (thêm Node 21.1 6/6); `--import` 2/2; không có Capybara 2/2; `next build` không còn mã của gói 3/3.
+  - Server `http` thường 16/16 trên Node 22.13 và 22.23; Express (TypeScript đã biên dịch) và Hono sau một trang Vite 7/7; giao diện bằng chuột thật 15/15; 0.11.1 với SDK mới và ngược lại 3/3.
+  - Chi phí: route handler 1,52 → 1,58 ms, trang có ba fetch 94,8 → 94,9 ms (trung vị), bộ nhớ không khác.
+  - Claude Code chỉ có tool Capybara: cài được phần server vào một app Next mới, qua typecheck, cả hai phiên nối được 4/4; tìm đúng fetch làm trang chậm 2/2.
 - Mock request, mốc W5 (01/01/2027, chưa phát hành): SDK web và React Native, trang qua Chrome, UI, ba tool MCP. Thiết kế ở Quyết định kỹ thuật; log ở `plans/261209-web-debugging/reports/{26,31}-logs`. Chrome 159, Safari 27.2, macOS 27.2, M3 Pro:
   - So với server thật, từng event và giá trị app đọc được: Chrome 57/57, Safari 59/59, không tính vài nét riêng của trình duyệt (ghi trong log). React Native trong Expo Go iOS: `fetch` của React Native 20/20.
   - Trang không SDK qua Chrome 16/16 (ảnh, script, khác origin có preflight, redirect, stream, tải lại, Capybara bị kill); UI bằng chuột thật 9/9; app mẫu 6/6, Next.js 3/3, một app thật không đăng nhập 8/8; bấm `b` rồi `capybara stop` 5/5 (trang về câu trả lời thật sau 5,1 giây).
@@ -464,6 +479,7 @@ App (RN / web)                                 Máy dev
 
 **Chưa kiểm tra**
 
+- W6: Windows và Linux, Node 20 và 24, Pages Router, runtime edge, Nuxt và SvelteKit, Fastify, server chạy nhiều tiến trình, `next dev` chạy lâu nhiều giờ.
 - W5: Firefox, React Native trần ngoài Expo Go và trên Android, Android WebView sau khi viết (spike đã thấy domain `Fetch` chạy), trang có service worker, app thật đã đăng nhập.
 - W4: Expo Go trên Android với SDK (máy ảo không còn Expo Go; cùng mã SDK đã chạy trên iOS), Flutter, VoiceOver, app thật đã đăng nhập, máy ngủ thật giữa phiên (chỉ có test), Firefox.
 - W3b: Windows và Linux (dò trình duyệt, đường dẫn profile, adb), Edge và Brave (máy thử không cài), Android máy thật (mới máy ảo), app thật khi đã đăng nhập và có backend (mới thử một app không đăng nhập, backend không chạy: 18/18 request tới server có header thật), Web Vitals và tương tác trong iframe (không đo), trang chặn trình duyệt bị điều khiển (`navigator.webdriver`). Cách B không làm.

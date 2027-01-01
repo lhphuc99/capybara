@@ -127,7 +127,7 @@ describe('a request of a page', () => {
     await click('.subtabs .tab', 'Server');
     expect(texts('.server-head')[0]).toContain('Server action reserveon /shopapp/actions.ts');
     expect(texts('.server-time')[0]).toContain('The server answered after 49 ms of the 55 ms the page waited; the other 6 ms');
-    expect(texts('.server-side .around-item')).toEqual(['+1 mslogReserving→', '+2 msrequestGET stock.test/tea200 after 40 ms, cache hit→']);
+    expect(texts('.server-side .around-item')).toEqual(['+1 mslogReserving→', '+2 msrequestGET stock.test/teacache hit, 200 after 40 ms→']);
 
     await click('.net-row', 'elsewhere');
     expect(texts('.subtabs .tab')).not.toContain('Server');

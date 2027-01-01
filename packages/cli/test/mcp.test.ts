@@ -1277,7 +1277,7 @@ describe('capybara mcp', () => {
       const { text } = await call('get_request', { session: 'page-1', id: 'p1' });
       expect(text).toContain('On the server (session next-1, request id s1): server action reserve on /cart, in app/actions.ts.');
       expect(text).toContain('It answered after 57 ms of the 64 ms the page waited.');
-      expect(text).toMatch(/\+2 ms {2}log {2}Reserving .*\(log 6\)\n {2}\+3 ms {2}request {2}✗ GET stock\.test\/gone.* · 404 after 40 ms, cache skip {2}\(id s2\)/);
+      expect(text).toMatch(/\+2 ms {2}log {2}Reserving .*\(log 6\)\n {2}\+3 ms {2}request {2}✗ GET stock\.test\/gone.* · 404 after 40 ms {2}\(id s2\)/);
       expect(text).toContain('at reserve (app/actions.ts:11:3)');
       expect(text).not.toContain('sk-live-1234567890abcdef');
 

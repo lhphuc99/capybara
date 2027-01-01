@@ -569,7 +569,7 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
   if (project.unsure) {
     lines.push(
       '',
-      'package.json names no web or React Native framework, so this may not be the app. If it is a Node.js server (Express, Fastify, Hono), leave the steps below out: install @capybara-devtools/node and start the server in development with `node --import @capybara-devtools/node/register server.js`.',
+      'package.json names no web or React Native framework, so this may not be the app. If it is a Node.js server (Express, Hono), leave the steps below out: install @capybara-devtools/node and start the server in development with `node --import @capybara-devtools/node/register server.js`.',
     );
   }
 

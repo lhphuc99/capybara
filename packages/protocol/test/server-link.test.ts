@@ -206,7 +206,7 @@ describe('momentOf with the server', () => {
       ['server', 'request', 'GET stock/a', true],
       ['page', 'response', 'POST /shop', true],
     ]);
-    expect(moment.items[5]).toMatchObject({ note: '404 after 30 ms, cache skip', tone: 'error', ref: { key: 'out' } });
+    expect(moment.items[5]).toMatchObject({ note: '404 after 30 ms', tone: 'error', ref: { key: 'out' } });
     expect(momentOf(page, { tab: 'network', key: 'p' }, { servers: [node], tabs: ['logs'] })!.items.filter((item) => item.server).map((item) => item.ref.tab)).toEqual(['logs', 'logs']);
   });
 

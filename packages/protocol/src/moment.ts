@@ -195,11 +195,11 @@ function requestItems(reader: Reader, entry: NetworkEntry): Draft[] {
 
   const took = `after ${ms(entry.headersAt ?? entry.duration ?? 0)}`;
   const cut = entry.cut?.reason === 'failed' ? entry.cut : undefined;
-  const parts: string[] = [];
+  // First, as the line may be cut; most requests a server makes skip its cache, which goes without saying.
+  const parts: string[] = entry.cache && entry.cache.status !== 'skip' ? [`cache ${entry.cache.status}`] : [];
   if (entry.state === 'failed') parts.push(`${entry.failure?.aborted ? 'aborted' : entry.failure?.timeout ? 'timed out' : reader.redact.tokens(entry.error ?? 'failed')} ${took}`);
   else if (source) parts.push(`open ${took}`);
   else parts.push(`${entry.loaded ? 'loaded' : `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim()} ${took}`);
-  if (entry.cache) parts.push(`cache ${entry.cache.status}`);
   const handler = handlerLabel(entry);
   if (handler) parts.push(handler);
   const [error] = responseErrors(entry);
