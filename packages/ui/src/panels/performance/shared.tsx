@@ -1,3 +1,4 @@
+import { epochOf } from '@capybara-devtools/protocol';
 import type {
   Matcher,
   PerfBaseline,
@@ -7,6 +8,7 @@ import type {
   PerfInteractionEntry,
   PerfNavigationView,
   PerfResourceEntry,
+  PerfRowList,
   PerfShiftEntry,
   PerfSlice,
   PerfTimingEntry,
@@ -15,6 +17,8 @@ import { useRef, type CSSProperties, type ReactNode } from 'react';
 import { ResizeHandle, usePaneWidth } from '../../components/ResizeHandle';
 import { perfCommand } from '../../connection';
 import { formatTime } from '../../format';
+import { ofSession } from '../../keep';
+import type { SessionState } from '../../store';
 import { showToast } from '../../toast';
 
 export type View = 'overview' | 'timeline' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'renders';
@@ -22,6 +26,7 @@ export type View = 'overview' | 'timeline' | 'interactions' | 'shifts' | 'frames
 /** What every part of the tab reads: the session, the navigation shown and its entries. */
 export interface PerfContext {
   sessionId: string;
+  session: SessionState;
   connected: boolean;
   slice: PerfSlice;
   /** The navigation shown; missing until the first one arrives. */
@@ -47,18 +52,28 @@ export interface PerfContext {
   wholePage?: boolean;
   /** The page's address, which tells whether the baseline was taken on the same page. */
   pageUrl?: string;
+  /** Opens a view, with a row of it selected and in view. */
   open(view: View, key?: string): void;
+  /** The row selected was asked for from elsewhere, so its list says so when it leaves it out. */
+  jumped: boolean;
+  /** What may hide that row from its list. */
+  hiding(key: string): string[];
+  /** Lifts all of that and brings the row into view. */
+  unhide(key: string): void;
 }
 
 export function filtered<T>(list: readonly T[], matcher: Matcher | null, text: (item: T) => string): readonly T[] {
   return matcher ? list.filter((item) => matcher.test(text(item))) : list;
 }
 
-/** The wall-clock time of a page time, when the page said when it began. */
-export function clockOf(ctx: PerfContext, start: number): string | undefined {
-  const origin = ctx.env?.timeOrigin;
-  return origin === undefined ? undefined : formatTime(origin + start);
+/** The wall-clock time of an entry, when the page said when its clock began. */
+export function clockOf(ctx: PerfContext, entry: { start: number; origin?: number }): string | undefined {
+  const at = epochOf(ctx.slice, entry);
+  return at === undefined ? undefined : formatTime(at);
 }
+
+/** Names a list of the tab, to find it as it was left and to jump to its rows. */
+export const listName = (ctx: PerfContext, list: PerfRowList | 'components') => ofSession(ctx.sessionId, `performance:${list}`);
 
 export function supports(ctx: PerfContext, entryType: string): boolean {
   const types = ctx.env?.entryTypes;

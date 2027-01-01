@@ -1,5 +1,6 @@
 import type { SerializedValue, StatePath } from '@capybara-devtools/protocol';
 import { useCallback, useMemo } from 'react';
+import { Around } from '../../components/Around';
 import { CopyButton } from '../../components/CopyButton';
 import { DiffView } from '../../components/DiffView';
 import { JsonTree } from '../../components/JsonTree';
@@ -8,12 +9,12 @@ import { formatTime, isSpecial, valueText } from '../../format';
 import { changedPaths, diffText, recordLabel, type StateRecord, type StoreView } from '../../state';
 import { ROOT, useAppValue, type AppValue, type StateRead } from './appValue';
 
-export type RecordTab = 'diff' | 'action' | 'state';
+export type RecordTab = 'diff' | 'action' | 'state' | 'around';
 
 /** Up to this many providers of a context under one name, the SDK keeps each one's value in the state. */
 const KEYED_PROVIDERS = 20;
 
-const RECORD_TABS: Record<RecordTab, string> = { diff: 'Diff', action: 'Action', state: 'State' };
+const RECORD_TABS: Record<RecordTab, string> = { diff: 'Diff', action: 'Action', state: 'State', around: 'Around' };
 
 export function RecordDetail({
   sessionId,
@@ -69,7 +70,7 @@ export function RecordDetail({
       </div>
       <div className="state-tabs">
         <div className="subtabs" role="tablist">
-          {(record ? (['diff', 'action', 'state'] as const) : (['state'] as const)).map((id) => (
+          {(record ? (['diff', 'action', 'state', 'around'] as const) : (['state'] as const)).map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={shown === id} onClick={() => onTab(id)}>
               {RECORD_TABS[id]}
             </button>
@@ -79,6 +80,7 @@ export function RecordDetail({
       <div className="detail-body">
         {shown === 'diff' && record && <DiffView record={record} />}
         {shown === 'action' && record && <ActionView record={record} context={store.info.library === 'context'} />}
+        {shown === 'around' && record && <Around sessionId={sessionId} anchor={{ tab: 'state', list: storeId, key: String(record.seq) }} />}
         {shown === 'state' && (
           <CurrentState store={store} record={record} picked={picked} connected={connected} current={current} highlight={highlight} />
         )}

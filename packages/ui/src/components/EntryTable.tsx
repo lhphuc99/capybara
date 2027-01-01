@@ -1,8 +1,10 @@
 import type { StateEntrySummary } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { memo, useMemo, useRef, type KeyboardEvent } from 'react';
+import { memo, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { formatTime } from '../format';
+import { useKeptScroll } from '../follow';
 import { useListKeys } from '../listKeys';
+import { useSoughtRow } from '../reveal';
 import { entryPills, type Pill } from '../state';
 
 const ROW_HEIGHT = 28;
@@ -11,6 +13,10 @@ const SECTION_HEIGHT = 26;
 type Row = { kind: 'entry'; entry: StateEntrySummary; index: number } | { kind: 'section'; title: string };
 
 interface Props {
+  /** Names the list, to find it as it was left and to jump to its rows. */
+  name: string;
+  /** Above the rows, e.g. that one is hidden. */
+  notice?: ReactNode;
   /** The entries to list, already filtered, in cache order. */
   entries: StateEntrySummary[];
   /** Entries before filtering, to tell an empty cache from a filter that matches nothing. */
@@ -21,7 +27,7 @@ interface Props {
 }
 
 /** A cache's queries (or keys), then its mutations. */
-export function EntryTable({ entries, total, keyTitle, selectedKey, onSelect }: Props) {
+export function EntryTable({ name, notice, entries, total, keyTitle, selectedKey, onSelect }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
   // Entries in the order they are listed, and the row of each, which sections sit between.
   const { rows, order, rowOf } = useMemo(() => {
@@ -48,6 +54,8 @@ export function EntryTable({ entries, total, keyTitle, selectedKey, onSelect }: 
     useFlushSync: false,
   });
 
+  const keepScroll = useKeptScroll(name, bodyRef, virtualizer);
+  useSoughtRow(name, bodyRef, order, (index) => virtualizer.scrollToIndex(rowOf[index]!, { align: 'center' }));
   const onRowKey = useListKeys({
     listRef: bodyRef,
     keys: order,
@@ -64,10 +72,11 @@ export function EntryTable({ entries, total, keyTitle, selectedKey, onSelect }: 
         <span className="num">Obs</span>
         <span className="num">Updated</span>
       </div>
+      {notice}
       {entries.length === 0 ? (
         <div className="empty small">{total === 0 ? 'The cache is empty.' : 'No entries match the filter.'}</div>
       ) : (
-        <div className="entry-body" ref={bodyRef} role="listbox" aria-label={keyTitle}>
+        <div className="entry-body" ref={bodyRef} role="listbox" aria-label={keyTitle} onScroll={keepScroll}>
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {virtualizer.getVirtualItems().map((item) => {
               const row = rows[item.index]!;

@@ -861,6 +861,299 @@ code {
   border-bottom: 1px solid var(--border);
 }
 
+/* ------------------------------------------------- what happened around a row */
+
+.around {
+  container-type: inline-size;
+  color: var(--text);
+  font: 12px/19px var(--font-sans);
+}
+
+.around-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+}
+
+.around-head b,
+.around-toggle b {
+  color: var(--text-muted);
+  font: 600 11px/18px var(--font-sans);
+}
+
+.around-reach {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.around-reach button {
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.around-reach button:hover {
+  background: var(--bg-hover);
+}
+
+.around-reach button[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--accent);
+  font-weight: 550;
+}
+
+.around-head .chip {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.around-copy {
+  font-size: 11.5px;
+}
+
+.around-copy svg {
+  display: none;
+}
+
+/* Each tab's own colour, on its chip and on the lines that lead to it. */
+.around .of-logs {
+  --tab-color: var(--text-muted);
+}
+
+.around .of-network {
+  --tab-color: var(--chart-3);
+}
+
+.around .of-state {
+  --tab-color: var(--debug);
+}
+
+.around .of-performance {
+  --tab-color: var(--chart-4);
+}
+
+.around-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tab-color);
+}
+
+.around-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.around-item {
+  display: grid;
+  grid-template-columns: 58px 7px minmax(66px, max-content) minmax(0, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding-right: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.around-item:last-child {
+  border-bottom: 0;
+}
+
+.around-item > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.around-item.leads {
+  cursor: pointer;
+}
+
+.around-item.leads:hover {
+  background: var(--bg-hover);
+}
+
+.around-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.around-when {
+  color: var(--text-faint);
+  font: 11.5px var(--font-mono);
+  text-align: right;
+}
+
+.around-label {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.around-what {
+  font: 12px var(--font-mono);
+}
+
+.around-note {
+  color: var(--text-muted);
+}
+
+.around-go {
+  color: var(--accent);
+  font-size: 11.5px;
+}
+
+.around-item.tone-error .around-what,
+.around-item.tone-error .around-note {
+  color: var(--error);
+}
+
+.around-item.tone-warn .around-what {
+  color: var(--warn);
+}
+
+.around-item.anchor {
+  background: var(--bg-selected);
+}
+
+.around-item.anchor .around-when {
+  color: var(--accent);
+  font: 600 11.5px var(--font-sans);
+}
+
+/* It began while the anchor was under way. */
+.around-item.during {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* A narrow pane, or a phone: what it is and its note go under its title. */
+@container (max-width: 460px) {
+  .around-item {
+    grid-template-columns: 54px 7px max-content minmax(0, 1fr) auto;
+    gap: 1px 8px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .around-what {
+    grid-row: 1;
+    grid-column: 3 / 5;
+  }
+
+  .around-go {
+    grid-row: 1;
+    grid-column: 5;
+  }
+
+  .around-label {
+    grid-row: 2;
+    grid-column: 3;
+  }
+
+  .around-note {
+    grid-row: 2;
+    grid-column: 4 / -1;
+  }
+}
+
+.around-more {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.around-more + .around-list {
+  margin-top: 4px;
+}
+
+.around-fold {
+  margin: 10px 0 16px;
+}
+
+.log-details .around-fold {
+  margin-bottom: 0;
+}
+
+.around-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-bottom: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  font: 12px/18px var(--font-sans);
+  text-align: left;
+}
+
+.around-toggle:hover b {
+  color: var(--text);
+}
+
+/* Shown with the copy button, on the lines that have nothing to open. */
+.log-around {
+  grid-column: 5;
+  height: 19px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font: 11.5px/19px var(--font-sans);
+  opacity: 0;
+}
+
+.log-site + .log-around {
+  grid-column: 4;
+}
+
+.log-line:hover > .log-around,
+.log-around:focus-visible,
+.log-around[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.back-chip {
+  color: var(--accent);
+}
+
+/* Above a list that leaves out the row it was asked to show. */
+.hidden-notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 3px 12px;
+  border-bottom: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font: 12px/18px var(--font-sans);
+}
+
+.hidden-notice .btn {
+  flex: none;
+  color: var(--text);
+}
+
+/* The entry another tab jumped to. */
+.log-row.marked {
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+
 .log-line {
   position: relative;
   display: grid;
@@ -1382,6 +1675,17 @@ fieldset.chips {
   min-height: 0;
   overflow: auto;
   padding: 12px 14px;
+}
+
+/* Seven tabs and the buttons fill a pane of the default width: the copy button keeps its icon, not a row more. */
+.detail-head.crowded {
+  container-type: inline-size;
+}
+
+@container (max-width: 640px) {
+  .crowded .copy-curl {
+    display: none;
+  }
 }
 
 .section + .section {
@@ -2700,6 +3004,10 @@ button.f-open:focus-visible {
 
 /* The tabs get a row of their own, so the app picker keeps room for the app's name. */
 @media (max-width: 720px) {
+  .back-label {
+    display: none;
+  }
+
   .app:has(.topbar .tabs) {
     --topbar-height: 84px;
   }
@@ -4761,6 +5069,67 @@ button.pf-loc-open:hover {
 
 .pf-tl-box.dim {
   opacity: 0.2;
+}
+
+/* A request that failed, told by the Network tab. */
+.pf-tl-box.failed {
+  background: var(--error);
+  color: var(--bg);
+}
+
+/* What another tab recorded: a mark with its name beside it, as it has no length of its own. */
+.pf-tl-event {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 13px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--text-muted);
+  font: 500 10.5px/13px var(--font-sans);
+  white-space: nowrap;
+}
+
+.pf-tl-event > i {
+  flex: none;
+  width: 3px;
+  height: 13px;
+  border-radius: 1px;
+  background: var(--debug);
+}
+
+.pf-tl-event.of-errors > i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--error);
+}
+
+.pf-tl-event > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-tl-event.merged {
+  background: var(--debug);
+}
+
+.pf-tl-event.of-errors.merged {
+  background: var(--error);
+}
+
+.pf-tl-event.dim {
+  opacity: 0.2;
+}
+
+.pf-tl-event.chosen,
+.pf-tl-event:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
 }
 
 /* Several entries drawn as one: selecting it zooms in on them. */

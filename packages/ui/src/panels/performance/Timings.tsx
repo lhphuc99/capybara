@@ -1,4 +1,4 @@
-import { overlapping, type PerfTimingEntry } from '@capybara-devtools/protocol';
+import { overlapping, perfRowKey, type PerfTimingEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { JsonTree } from '../../components/JsonTree';
@@ -10,7 +10,7 @@ import { DetailHead, KeyValues, Split, clockOf, filtered, type PerfContext } fro
 
 export type TimingFilter = 'all' | 'mark' | 'measure';
 
-export const timingKey = (entry: PerfTimingEntry) => String(entry.seq);
+export const timingKey = perfRowKey.timings;
 
 export function TimingsView({
   ctx,
@@ -34,6 +34,8 @@ export function TimingsView({
 
   const list = (
     <PerfList
+      ctx={ctx}
+      list="timings"
       items={items}
       rowKey={timingKey}
       columns="pf-tm"
@@ -86,7 +88,7 @@ export function TimingsView({
 }
 
 function TimingDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfTimingEntry; onClose: () => void }) {
-  const clock = clockOf(ctx, entry.start);
+  const clock = clockOf(ctx, entry);
   const commits = useMemo(
     () => (entry.duration ? overlapping(ctx.slice, entry.start, entry.start + entry.duration).commits : []),
     [ctx.slice, entry],

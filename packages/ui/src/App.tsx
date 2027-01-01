@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { PanelTab } from '@capybara-devtools/protocol';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AppearanceMenu } from './components/AppearanceMenu';
 import { AttachFlutterButton } from './components/AttachFlutter';
 import { ChromeButton } from './components/Chrome';
@@ -19,9 +20,10 @@ import { StoragePanel } from './panels/StoragePanel';
 import { perfBadge } from './perf';
 import { stateBadge } from './state';
 import { readPref, writePref } from './prefs';
+import { forgetTrail, goBack, useWantedTab } from './reveal';
 import { useStore, type SessionState } from './store';
 
-type Tab = 'logs' | 'network' | 'storage' | 'state' | 'performance';
+type Tab = PanelTab;
 const TAB_KEY = 'capybara:tab';
 /** Pressed outside a text field, 1 to 5 open the tabs in this order. */
 const TABS: Tab[] = ['logs', 'network', 'storage', 'state', 'performance'];
@@ -44,17 +46,23 @@ export function App() {
   const selectedId = useStore((s) => s.selectedId);
   const [tab, setTab] = useState<Tab>(initialTab);
   const session = selectedId ? sessions[selectedId] : undefined;
-  const reveal = useStore((s) => s.reveal);
 
   useEffect(() => writePref(TAB_KEY, tab), [tab]);
-  useEffect(() => {
-    if (reveal) setTab('network');
-  }, [reveal]);
+  useWantedTab(setTab);
+  const openTab = useCallback((next: Tab) => {
+    forgetTrail();
+    setTab(next);
+  }, []);
 
-  // `/` and Cmd/Ctrl+F go to the filter of the tab shown; 1 to 5 switch tabs.
+  // `/` and Cmd/Ctrl+F go to the filter of the tab shown; 1 to 5 switch tabs; Alt+← returns from a jump.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey) return;
+      if (event.defaultPrevented) return;
+      if (event.altKey) {
+        const plain = !event.metaKey && !event.ctrlKey && !event.shiftKey;
+        if (event.key === 'ArrowLeft' && plain && !typing(event.target) && goBack(tab)) event.preventDefault();
+        return;
+      }
       const find = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f';
       if (!find && (typing(event.target) || event.metaKey || event.ctrlKey)) return;
       if (find || event.key === '/') {
@@ -68,12 +76,12 @@ export function App() {
       const next = TABS[Number(event.key) - 1];
       if (next && /^[1-5]$/.test(event.key) && session) {
         event.preventDefault();
-        setTab(next);
+        openTab(next);
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [session]);
+  }, [session, tab, openTab]);
 
   const logs = session?.logs;
   const network = session?.network;
@@ -94,19 +102,19 @@ export function App() {
         <SessionPicker sessions={sessions} selectedId={selectedId} />
         {session && (
           <div className="tabs" role="tablist" aria-label="Panels">
-            <TabButton active={tab === 'logs'} shortcut="1" onClick={() => setTab('logs')}>
+            <TabButton active={tab === 'logs'} shortcut="1" onClick={() => openTab('logs')}>
               Logs <Count total={session.logs.length} alerts={errorCount} />
             </TabButton>
-            <TabButton active={tab === 'network'} shortcut="2" onClick={() => setTab('network')}>
+            <TabButton active={tab === 'network'} shortcut="2" onClick={() => openTab('network')}>
               Network <Count total={session.network.length} alerts={failedCount} />
             </TabButton>
-            <TabButton active={tab === 'storage'} shortcut="3" onClick={() => setTab('storage')}>
+            <TabButton active={tab === 'storage'} shortcut="3" onClick={() => openTab('storage')}>
               Storage
             </TabButton>
-            <TabButton active={tab === 'state'} shortcut="4" onClick={() => setTab('state')}>
+            <TabButton active={tab === 'state'} shortcut="4" onClick={() => openTab('state')}>
               State <Count total={stateCount.stores} alerts={stateCount.errors} />
             </TabButton>
-            <TabButton active={tab === 'performance'} shortcut="5" onClick={() => setTab('performance')}>
+            <TabButton active={tab === 'performance'} shortcut="5" onClick={() => openTab('performance')}>
               Performance <Count total={perfCount.total} alerts={perfCount.alerts} />
             </TabButton>
           </div>
@@ -116,7 +124,7 @@ export function App() {
           <ConditionsChip
             session={session}
             onOpen={() => {
-              setTab('performance');
+              openTab('performance');
               setConditionsBar(true);
             }}
           />
@@ -134,15 +142,15 @@ export function App() {
         ) : !session.loaded ? (
           <div className="empty">Loading…</div>
         ) : tab === 'logs' ? (
-          <LogsPanel session={session} />
+          <LogsPanel key={session.meta.info.id} session={session} />
         ) : tab === 'network' ? (
-          <NetworkPanel session={session} />
+          <NetworkPanel key={session.meta.info.id} session={session} />
         ) : tab === 'storage' ? (
           <StoragePanel session={session} />
         ) : tab === 'state' ? (
           <StatePanel session={session} />
         ) : (
-          <PerformancePanel session={session} />
+          <PerformancePanel key={session.meta.info.id} session={session} />
         )}
       </main>
       <Toaster />

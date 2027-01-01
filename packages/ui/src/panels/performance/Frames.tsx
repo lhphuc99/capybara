@@ -1,5 +1,6 @@
-import { describeScript, overlapping, type PerfFrameEntry, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { describeScript, overlapping, perfRowKey, type PerfFrameEntry, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
+import { AroundFold } from '../../components/Around';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { fileOf, formatAt, formatMs, frameParts, frameSearchText, largestPart, readableName, scriptLabel, targetLabel } from '../../perf';
 import { BigBar, Duration, Legend } from './charts';
@@ -10,7 +11,7 @@ import { FunctionsSection } from './Functions';
 
 export type FrameOrder = 'longest' | 'time';
 
-export const frameKey = (entry: PerfFrameEntry) => String(entry.seq);
+export const frameKey = perfRowKey.frames;
 
 /** The interaction a frame held up or ran for, if any. */
 export function interactionDuring(frame: PerfFrameEntry, interactions: readonly PerfInteractionEntry[]): PerfInteractionEntry | undefined {
@@ -72,6 +73,8 @@ export function FramesView({
 
   const list = (
     <PerfList
+      ctx={ctx}
+      list="frames"
       items={items}
       rowKey={frameKey}
       columns="pf-fr"
@@ -123,7 +126,7 @@ function FrameDetail({ ctx, frame, onClose }: { ctx: PerfContext; frame: PerfFra
   const parts = frameParts(frame);
   const commits = useMemo(() => overlapping(ctx.slice, frame.start, frame.start + frame.duration).commits, [ctx.slice, frame]);
   const interaction = interactionDuring(frame, ctx.lists.interactions);
-  const clock = clockOf(ctx, frame.start);
+  const clock = clockOf(ctx, frame);
   const largest = largestPart(parts);
   const frames = useMemo(() => [frame], [frame]);
   const scripts = useScripts(ctx, frames);
@@ -162,6 +165,7 @@ function FrameDetail({ ctx, frame, onClose }: { ctx: PerfContext; frame: PerfFra
         <FunctionsSection ctx={ctx} from={frame.start} to={frame.start + frame.duration} />
         <ScriptsSection ctx={ctx} scripts={scripts} handler={readableName(interaction?.target?.handler, ctx.env?.build === 'production')} title="Scripts in the frame" />
         {commits.length > 0 && <ComponentsSection commits={commits} title="React rendered" />}
+        <AroundFold sessionId={ctx.sessionId} anchor={{ tab: 'performance', list: 'frames', key: frameKey(frame) }} />
         <section className="section">
           <h3>Frame</h3>
           <KeyValues

@@ -1,5 +1,6 @@
 import type { StateEntryOp, StateEntrySummary, StatePath } from '@capybara-devtools/protocol';
 import { Fragment, useCallback, useState } from 'react';
+import { Around } from '../../components/Around';
 import { Pills } from '../../components/EntryTable';
 import { JsonTree } from '../../components/JsonTree';
 import { stateCommand } from '../../connection';
@@ -8,7 +9,7 @@ import { entryFreshness, entryPills, type StoreView } from '../../state';
 import { showToast } from '../../toast';
 import { ROOT, useAppValue, type AppValue, type EntryRead } from './appValue';
 
-export type EntryTab = 'data' | 'query';
+export type EntryTab = 'data' | 'query' | 'around';
 
 const OP_LABELS: Record<StateEntryOp, string> = {
   refetch: 'Refetch',
@@ -111,9 +112,9 @@ export function EntryDetail({
       )}
       <div className="state-tabs">
         <div className="subtabs" role="tablist">
-          {(['data', 'query'] as const).map((id) => (
+          {(['data', 'query', 'around'] as const).map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => onTab(id)}>
-              {id === 'data' ? 'Data' : store.info.library === 'tanstack-query' ? 'Query' : 'Entry'}
+              {id === 'data' ? 'Data' : id === 'around' ? 'Around' : store.info.library === 'tanstack-query' ? 'Query' : 'Entry'}
             </button>
           ))}
         </div>
@@ -125,6 +126,8 @@ export function EntryDetail({
             <EntryData data={data} connected={connected} disposed={disposed} />
             <Facts rows={entryFacts(entry, false)} />
           </>
+        ) : tab === 'around' ? (
+          <Around sessionId={sessionId} anchor={{ tab: 'state', list: storeId, key: entry.key }} />
         ) : (
           <Facts rows={entryFacts(entry, true)} />
         )}

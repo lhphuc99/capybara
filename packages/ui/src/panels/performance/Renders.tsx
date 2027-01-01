@@ -1,4 +1,4 @@
-import { topComponents, type ComponentTotals, type PerfCommitEntry, type PerfRenderWhy, type PropChangeKind } from '@capybara-devtools/protocol';
+import { perfRowKey, topComponents, type ComponentTotals, type PerfCommitEntry, type PerfRenderWhy, type PropChangeKind } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { commitSearchText, formatAt, formatMs, targetLabel } from '../../perf';
@@ -9,7 +9,7 @@ import { DetailHead, KeyValues, Split, clockOf, filtered, type PerfContext } fro
 
 export type RenderMode = 'commits' | 'components';
 
-export const commitKey = (entry: PerfCommitEntry) => `${entry.seq}:${entry.start}`;
+export const commitKey = perfRowKey.renders;
 export const componentKey = (entry: ComponentTotals) => entry.name;
 
 /** Why there are no render times, when React was seen but did not give them. */
@@ -65,6 +65,8 @@ export function RendersView({
     const selected = selectedKey === null ? undefined : components.find((entry) => componentKey(entry) === selectedKey);
     const list = (
       <PerfList
+        ctx={ctx}
+      list="components"
         items={components}
         rowKey={componentKey}
         columns="pf-co"
@@ -105,6 +107,8 @@ export function RendersView({
   const selected = selectedKey === null ? undefined : all.find((entry) => commitKey(entry) === selectedKey);
   const list = (
     <PerfList
+      ctx={ctx}
+      list="renders"
       items={commits}
       rowKey={commitKey}
       columns="pf-cm"
@@ -140,7 +144,7 @@ export function RendersView({
 }
 
 function CommitDetail({ ctx, commit, onClose }: { ctx: PerfContext; commit: PerfCommitEntry; onClose: () => void }) {
-  const clock = clockOf(ctx, commit.start);
+  const clock = clockOf(ctx, commit);
   const interaction = useMemo(() => {
     const end = commit.start + commit.duration;
     return ctx.lists.interactions.find((entry) => entry.start <= end && entry.start + entry.duration >= commit.start);

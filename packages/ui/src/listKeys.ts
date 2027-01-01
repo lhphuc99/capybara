@@ -3,6 +3,20 @@ import { useCallback, useLayoutEffect, useRef, type KeyboardEvent, type RefObjec
 /** A ref that focuses its element once it renders, e.g. the field a click on Edit opened. */
 export const focusOnMount = (element: HTMLElement | null) => element?.focus();
 
+/** Frames a virtualized list may take to render a row it scrolls to: a far one comes two or three after the scroll. */
+const FOCUS_FRAMES = 20;
+
+/** Gives a row focus by its `data-row`, once it is rendered. */
+export function focusRow(listRef: RefObject<HTMLElement | null>, key: string, preventScroll = true): void {
+  let frames = 0;
+  const look = () => {
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(key)}"]`);
+    if (row) row.focus({ preventScroll });
+    else if (++frames < FOCUS_FRAMES) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+
 /** The row an arrow, Page Up/Down, Home or End key moves to from `index`; undefined for other keys. */
 export function movedIndex(key: string, index: number, count: number, page = 10): number | undefined {
   if (count === 0) return undefined;
@@ -61,10 +75,6 @@ export function useListKeys<K extends string | number>(options: ListKeys<K>): (e
     const target = keys[next]!;
     onMove(target);
     scrollToIndex?.(next);
-    // A virtualized row renders only once scrolled into view.
-    requestAnimationFrame(() => {
-      const row = listRef.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(String(target))}"]`);
-      row?.focus({ preventScroll: scrollToIndex !== undefined });
-    });
+    focusRow(listRef, String(target), scrollToIndex !== undefined);
   }, []);
 }

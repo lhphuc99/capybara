@@ -1,8 +1,9 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { memo, useMemo, useRef, type KeyboardEvent } from 'react';
-import { useFollow } from '../follow';
+import { memo, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useKeptFollow, useKeptScroll } from '../follow';
 import { formatTime } from '../format';
 import { useListKeys } from '../listKeys';
+import { useSoughtRow } from '../reveal';
 import { recordLabel, type StateRecord } from '../state';
 
 const ROW_HEIGHT = 28;
@@ -11,6 +12,10 @@ const MARKER_HEIGHT = 26;
 type Row = { kind: 'record' | 'skipped' | 'missed'; record: StateRecord; index: number };
 
 interface Props {
+  /** Names the list, to find it as it was left and to jump to its rows. */
+  name: string;
+  /** Above the rows, e.g. that one is hidden. */
+  notice?: ReactNode;
   /** The records to list, already filtered. */
   records: StateRecord[];
   /** Records before filtering, to tell an empty store from a filter that matches nothing. */
@@ -22,7 +27,7 @@ interface Props {
 }
 
 /** A store's changes, oldest first, staying on the newest until the user scrolls up. */
-export function StateTimeline({ records, total, actions, selectedSeq, onSelect }: Props) {
+export function StateTimeline({ name, notice, records, total, actions, selectedSeq, onSelect }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
   // The rows include markers between the records; `rowOf` is the row of each record.
   const { rows, rowOf } = useMemo(() => {
@@ -46,9 +51,15 @@ export function StateTimeline({ records, total, actions, selectedSeq, onSelect }
     useFlushSync: false,
   });
 
-  const { onScroll, onWheel } = useFollow(bodyRef, virtualizer.getTotalSize(), ROW_HEIGHT);
+  const { follow, onScroll, onWheel } = useKeptFollow(name, bodyRef, virtualizer.getTotalSize(), ROW_HEIGHT);
+  const keepScroll = useKeptScroll(name, bodyRef, virtualizer, follow);
+  const scrolled = () => {
+    onScroll();
+    keepScroll();
+  };
   const noun = actions ? 'action' : 'change';
   const seqs = useMemo(() => records.map((record) => record.seq), [records]);
+  useSoughtRow(name, bodyRef, seqs, (index) => virtualizer.scrollToIndex(rowOf[index]!, { align: 'center' }));
   const onRowKey = useListKeys({
     listRef: bodyRef,
     keys: seqs,
@@ -64,10 +75,11 @@ export function StateTimeline({ records, total, actions, selectedSeq, onSelect }
         <span>{actions ? 'Action' : 'Paths'}</span>
         <span className="num">Changes</span>
       </div>
+      {notice}
       {records.length === 0 ? (
         <div className="empty small">{total === 0 ? `No ${noun}s recorded yet.` : `No ${noun}s match the filter.`}</div>
       ) : (
-        <div className="entry-body" ref={bodyRef} role="listbox" aria-label={`${noun[0]!.toUpperCase()}${noun.slice(1)}s`} onScroll={onScroll} onWheel={onWheel}>
+        <div className="entry-body" ref={bodyRef} role="listbox" aria-label={`${noun[0]!.toUpperCase()}${noun.slice(1)}s`} onScroll={scrolled} onWheel={onWheel}>
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {virtualizer.getVirtualItems().map((item) => {
               const { kind, record, index } = rows[item.index]!;

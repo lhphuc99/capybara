@@ -1,11 +1,14 @@
 import { isFlutterSession, type StateEntrySummary } from '@capybara-devtools/protocol';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { BackChip } from '../components/BackChip';
 import { EntryTable } from '../components/EntryTable';
+import { HiddenNotice } from '../components/HiddenNotice';
 import { ColumnHandle, ResizeHandle, useColumnWidth, usePaneWidth } from '../components/ResizeHandle';
 import { SearchInput } from '../components/SearchInput';
 import { StateTimeline } from '../components/StateTimeline';
 import { stateCommand } from '../connection';
 import { makeMatcher } from '../format';
+import { ofSession, useKept } from '../keep';
 import { readJsonPref, readPref, writePref } from '../prefs';
 import {
   entryFilters,
@@ -21,6 +24,7 @@ import {
   type StoreGroup,
   type StoreView,
 } from '../state';
+import { forgetTrail, seekRow, useRevealed } from '../reveal';
 import { clearStateTimeline, loadStateEntries, mergeStateStores, type SessionState } from '../store';
 import { EntryDetail, type EntryTab } from './state/EntryDetail';
 import { NoStores } from './state/NoStores';
@@ -46,12 +50,15 @@ function StateBrowser({ session }: { session: SessionState }) {
   const sessionId = info.id;
   const tracked = info.plugins?.includes('state') ?? false;
   const [choice, setChoice] = useState<StoreChoice | null>(readChoice);
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<EntryFilter>('all');
-  const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [recordTab, setRecordTab] = useState<RecordTab>('diff');
-  const [entryTab, setEntryTab] = useState<EntryTab>('data');
+  const list = ofSession(sessionId, 'state');
+  const [query, setQuery] = useKept(`${list}:query`, '');
+  const [filter, setFilter] = useKept<EntryFilter>(`${list}:filter`, 'all');
+  const [selectedSeq, setSelectedSeq] = useKept<number | null>(`${list}:seq`, null);
+  const [selectedKey, setSelectedKey] = useKept<string | null>(`${list}:key`, null);
+  // What another tab asked for, which the list may leave out.
+  const [jumped, setJumped] = useKept<string | null>(`${list}:jumped`, null);
+  const [recordTab, setRecordTab] = useKept<RecordTab>('state:record-tab', 'diff');
+  const [entryTab, setEntryTab] = useKept<EntryTab>('state:entry-tab', 'data');
   const [totals, setTotals] = useState<Record<string, number>>({});
   // The panel still shows what it has, which may be missing stores or entries the app was asked for.
   const [storesError, setStoresError] = useState<string | null>(null);
@@ -115,7 +122,7 @@ function StateBrowser({ session }: { session: SessionState }) {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [setSelectedSeq, setSelectedKey]);
 
   const matcher = useMemo(() => makeMatcher(query), [query]);
   const records = store?.records;
@@ -133,13 +140,47 @@ function StateBrowser({ session }: { session: SessionState }) {
     () => entries.filter((entry) => entryMatches(entry, activeFilter) && (!matcher || matcher.test(`${entry.label}\n${entry.key}`))),
     [entries, activeFilter, matcher],
   );
-  const onSelectRecord = useCallback((seq: number) => setSelectedSeq((current) => (current === seq ? null : seq)), []);
-  const onSelectEntry = useCallback((key: string) => setSelectedKey((current) => (current === key ? null : key)), []);
+  const onSelectRecord = useCallback(
+    (seq: number) => {
+      forgetTrail();
+      setJumped(null);
+      setSelectedSeq((current) => (current === seq ? null : seq));
+    },
+    [setSelectedSeq, setJumped],
+  );
+  const onSelectEntry = useCallback(
+    (key: string) => {
+      forgetTrail();
+      setJumped(null);
+      setSelectedKey((current) => (current === key ? null : key));
+    },
+    [setSelectedKey, setJumped],
+  );
 
   const toggleLibraryContexts = (show: boolean) => {
     setLibraryContexts(show);
     saveLibraryContexts(show);
   };
+
+  useRevealed('state', sessionId, ({ list: storeId, key }, back) => {
+    const wanted = storeId === undefined ? undefined : session.state.stores[storeId];
+    if (!wanted) return;
+    // A store of a library's context is listed only when those are shown.
+    if (!groups.some((group) => group.stores.includes(wanted)) && wanted.info.vendor !== undefined) toggleLibraryContexts(true);
+    const next = { sessionId, id: wanted.info.id, library: wanted.info.library, label: wanted.info.label };
+    setChoice(next);
+    saveChoice(next);
+    // The filter was for the store shown before.
+    if (wanted !== store) {
+      setQuery('');
+      setFilter('all');
+    }
+    if (!back) setJumped(key);
+    const entry = wanted.entries.has(key);
+    setSelectedKey(entry ? key : null);
+    setSelectedSeq(entry ? null : Number(key));
+    seekRow(`${list}:${wanted.info.id}`, key, back);
+  });
 
   const storesCallout = storesError && <p className="callout error inline">Could not ask the app for its stores: {storesError}</p>;
   if (!store) {
@@ -156,6 +197,8 @@ function StateBrowser({ session }: { session: SessionState }) {
     setChoice(next);
     saveChoice(next);
     if (view.info.id === store.info.id) return;
+    forgetTrail();
+    setJumped(null);
     setQuery('');
     setFilter('all');
     setSelectedSeq(null);
@@ -163,8 +206,25 @@ function StateBrowser({ session }: { session: SessionState }) {
   };
 
   // With nothing picked, the newest record is shown, and follows as new ones arrive.
-  const shownRecord = (selectedSeq !== null && visibleRecords.find((record) => record.seq === selectedSeq)) || visibleRecords.at(-1);
+  const picked = selectedSeq === null ? undefined : store.records.find((record) => record.seq === selectedSeq);
+  const shownRecord = picked && (jumped === String(picked.seq) || visibleRecords.includes(picked)) ? picked : visibleRecords.at(-1);
   const selectedEntry = selectedKey === null ? undefined : store.entries.get(selectedKey);
+  const missing = entryStore
+    ? selectedEntry !== undefined && jumped === selectedEntry.key && !visibleEntries.includes(selectedEntry)
+    : picked !== undefined && shownRecord === picked && !visibleRecords.includes(picked);
+  const hiddenBy = missing ? [...(matcher ? [`the filter “${query}”`] : []), ...(entryStore && activeFilter !== 'all' ? [`the ${FILTER_LABELS[activeFilter]} filter`] : [])] : [];
+  const notice = (
+    <HiddenNotice
+      by={hiddenBy}
+      onShow={() => {
+        setQuery('');
+        setFilter('all');
+        seekRow(`${list}:${store.info.id}`, jumped!);
+      }}
+    >
+      {entryStore ? 'The entry shown here is hidden by' : `The ${store.info.actions ? 'action' : 'change'} shown here is hidden by`}
+    </HiddenNotice>
+  );
   const search = (
     <SearchInput
       value={query}
@@ -186,6 +246,7 @@ function StateBrowser({ session }: { session: SessionState }) {
     <section className="panel">
       {entryStore ? (
         <div className="toolbar">
+          <BackChip tab="state" />
           {search}
           <div className="chips">
             {filters.map((id) => (
@@ -205,6 +266,7 @@ function StateBrowser({ session }: { session: SessionState }) {
         </div>
       ) : (
         <div className="toolbar">
+          <BackChip tab="state" />
           {search}
           <span className="spacer" />
           <span className="note">
@@ -253,6 +315,8 @@ function StateBrowser({ session }: { session: SessionState }) {
         {entryStore ? (
           <EntryTable
             key={store.info.id}
+            name={`${list}:${store.info.id}`}
+            notice={notice}
             entries={visibleEntries}
             total={entries.length}
             keyTitle={store.info.library === 'tanstack-query' ? 'Query key' : 'Key'}
@@ -262,6 +326,8 @@ function StateBrowser({ session }: { session: SessionState }) {
         ) : (
           <StateTimeline
             key={store.info.id}
+            name={`${list}:${store.info.id}`}
+            notice={notice}
             records={visibleRecords}
             total={store.records.length}
             actions={store.info.actions}

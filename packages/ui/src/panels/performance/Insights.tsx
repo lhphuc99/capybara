@@ -16,6 +16,7 @@ import { formatBytes } from '../../format';
 import { frameKey } from './Frames';
 import { interactionKey } from './Interactions';
 import { usePlaces } from '../../source/locate';
+import { commitKey } from './Renders';
 import { resourceKey } from './Resources';
 import { shiftKey } from './Shifts';
 import { HighlightButton, type PerfContext, type View } from './shared';
@@ -36,7 +37,7 @@ function stakeText({ metric, ms, score, bytes }: PerfInsight['stake']): string {
   return '';
 }
 
-function keyOf(evidence: PerfInsightEvidence): string | undefined {
+function keyOf(evidence: PerfInsightEvidence): string {
   switch (evidence.view) {
     case 'interactions':
       return interactionKey(evidence.entry);
@@ -46,8 +47,8 @@ function keyOf(evidence: PerfInsightEvidence): string | undefined {
       return shiftKey(evidence.entry);
     case 'resources':
       return resourceKey(evidence.entry);
-    default:
-      return undefined;
+    case 'renders':
+      return commitKey(evidence.entry);
   }
 }
 

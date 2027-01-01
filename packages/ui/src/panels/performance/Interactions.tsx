@@ -1,5 +1,6 @@
-import { baselineInteraction, describeScript, interactionUnderOther, measuredUnder, overlapping, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { baselineInteraction, describeScript, interactionUnderOther, measuredUnder, overlapping, perfRowKey, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
+import { AroundFold } from '../../components/Around';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { formatClock } from '../../format';
 import {
@@ -38,7 +39,7 @@ export function interactionMatches(entry: PerfInteractionEntry, filter: Interact
   return true;
 }
 
-export const interactionKey = (entry: PerfInteractionEntry) => String(entry.id);
+export const interactionKey = perfRowKey.interactions;
 
 /** The scale of the phase bars: past the poor threshold, and past the slowest interaction shown. */
 export function phaseMax(entries: readonly PerfInteractionEntry[]): number {
@@ -98,6 +99,8 @@ export function InteractionsView({
 
   const list = (
     <PerfList
+      ctx={ctx}
+      list="interactions"
       items={items}
       rowKey={interactionKey}
       columns="pf-ix"
@@ -174,7 +177,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
   const commits = around.commits;
   const parts = interactionParts(entry);
   const target = entry.target;
-  const clock = clockOf(ctx, entry.start);
+  const clock = clockOf(ctx, entry);
   const scripts = useScripts(ctx, frames);
   const production = ctx.env?.build === 'production';
   const handler = readableName(target?.handler, production);
@@ -277,6 +280,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
           <p className="note">React render times need a development build of React.</p>
         )}
         <ScriptsSection ctx={ctx} scripts={scripts} handler={handler} title={frames.length > 1 ? 'Scripts in the long frames' : 'Scripts in the long frame'} />
+        <AroundFold sessionId={ctx.sessionId} anchor={{ tab: 'performance', list: 'interactions', key: interactionKey(entry) }} />
         <section className="section">
           <h3>Event</h3>
           <KeyValues
