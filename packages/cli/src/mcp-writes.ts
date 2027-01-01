@@ -37,7 +37,7 @@ export interface WriteToolContext {
   ) => Promise<{ store: StoreEntry; result: { summary: StateEntrySummary } }>;
 }
 
-export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, reload_app reloads a page or an app that runs the SDK, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on. set_performance_baseline changes nothing in the app: it keeps what a page measures now, so that get_performance says how each number changed after a fix; take it before changing code that is slow, and after the change reload_app reloads the page to measure it again. set_performance_conditions slows a page read through Chrome down (CPU, network, cache) as a slower phone or connection would, through reloads until it is turned off; get_performance marks what was measured under it.`;
+export const WRITE_INSTRUCTIONS = `Some tools change things: set_storage, remove_storage and clear_storage edit the app's storage, act_on_query refetches, invalidates or resets TanStack Query and SWR entries, reload_app reloads a page or an app that runs the SDK, and clear_session and remove_session clear what Capybara recorded. Use them only when the user asks, e.g. to try the app with a made-up user or a feature flag turned on. set_performance_baseline changes nothing in the app: it keeps what a page measures now, so that get_performance says how each number changed after a fix; take it before changing code that is slow, and after the change reload_app reloads the page to measure it again. set_performance_conditions slows a page read through Chrome down (CPU, network, cache) as a slower phone or connection would, through reloads until it is turned off; get_performance marks what was measured under it. record_performance records such a page (a trace, a CPU profile, coverage, a heap snapshot) when its own measurements do not say which code is slow, unused or leaking.`;
 
 const session = z.string().optional().describe('Session id from list_sessions. Defaults to the newest connected app, one on this computer first.');
 const adapter = z.string().describe('Store id from get_storage, e.g. localStorage or async-storage.');
@@ -304,7 +304,7 @@ export function registerWriteTools(server: McpServer, context: WriteToolContext)
         if (action.kind === 'conditions' && Object.keys(action).length === 1) throw new Error('Give cpu, network or disable_cache to change, or reset.');
         const conditions = await connection.perf<PerfConditions>(meta.info.id, action).catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
-          if (/cannot slow this app down/.test(message)) {
+          if (/(?:cannot|neither) slow this app down/.test(message)) {
             throw new Error(`${sessionHeader(meta)} is not read through Chrome, so Capybara cannot slow it down. Only pages opened in Capybara's Chrome (capybara --chrome <url>, or Open in Chrome in the UI) can be.`);
           }
           throw error;

@@ -12,7 +12,11 @@ import {
   type MockOp,
   type MockRule,
   type NetworkDiagnosis,
+  RECORDINGS_PATH,
+  type HeapAnswer,
   type PerfAction,
+  type PerfRecordingPayload,
+  type RecordingView,
   type PerfBaseline,
   type ScriptPosition,
   type ServerInfo,
@@ -26,12 +30,15 @@ import {
   type ViewerToServer,
 } from '@capybara-devtools/protocol';
 import { WebSocket } from 'ws';
+import { fetchView } from './recording-view.js';
 
 const TIMEOUT_MS = 10_000;
 /** Longer than the server waits for the app, so its "The app did not answer" comes first, as in the UI. */
 const COMMAND_WAIT_MS = COMMAND_TIMEOUT_MS + 5_000;
 /** The server may wait 8 s for each request a diagnosis sends again. */
 const DIAGNOSE_TIMEOUT_MS = 60_000;
+/** A snapshot is read for as long as its size takes. */
+const HEAP_TIMEOUT_MS = 120_000;
 
 /**
  * Reads a running Capybara server the way its UI does, through the viewer socket. It connects on
@@ -54,6 +61,7 @@ export class ViewerConnection {
   private readonly done = new Map<string, Array<{ resolve: () => void; reject: (error: Error) => void }>>();
   /** Told of every session the server reports, new or changed. */
   private readonly sessionWatchers = new Set<(session: SessionMeta) => void>();
+  private readonly recordingWatchers = new Set<(recording: PerfRecordingPayload, sessionId: string) => void>();
   private counter = 0;
 
   constructor(
@@ -161,6 +169,40 @@ export class ViewerConnection {
   /** Slows a page read through Chrome down, or lets it run at full speed, as the UI's controls do. */
   perf<T>(sessionId: string, action: PerfAction): Promise<T> {
     return this.request((id) => ({ t: 'perf', id, sessionId, action }), TIMEOUT_MS);
+  }
+
+  /** Records a page, and resolves once that is over; or to the size of a heap too large to be written unasked. */
+  async record(sessionId: string, action: Extract<PerfAction, { kind: 'record' }>, timeout: number): Promise<{ recording: PerfRecordingPayload; sessionId: string } | { heap: number }> {
+    // A reload moves it to another session, so what is told of it is heard whoever it is of.
+    const answer = await this.perf<{ id: string } | { heap: number }>(sessionId, action);
+    if ('heap' in answer) return answer;
+    return new Promise((resolve, reject) => {
+      const done = (settle: () => void) => {
+        clearTimeout(timer);
+        this.recordingWatchers.delete(watcher);
+        settle();
+      };
+      const watcher = (recording: PerfRecordingPayload, of: string) => {
+        if (recording.id !== answer.id) return;
+        if (recording.state === 'done') done(() => resolve({ recording, sessionId: of }));
+        else if (recording.state === 'failed') done(() => reject(new Error(`The recording failed: ${recording.error ?? 'no reason given'}`)));
+      };
+      const timer = setTimeout(() => done(() => reject(new Error('The recording did not end in time. get_performance with section recordings says what became of it.'))), timeout);
+      this.recordingWatchers.add(watcher);
+    });
+  }
+
+  readHeap(sessionId: string, action: Omit<Extract<PerfAction, { kind: 'heap' }>, 'kind'>): Promise<HeapAnswer> {
+    return this.request((id) => ({ t: 'perf', id, sessionId, action: { kind: 'heap', ...action } }), HEAP_TIMEOUT_MS);
+  }
+
+  /** Where a recording's file is, for whoever is on Capybara's computer. */
+  recordingUrl(id: string): string {
+    return `http://${this.host.includes(':') ? `[${this.host}]` : this.host}:${this.port}${RECORDINGS_PATH}${id}`;
+  }
+
+  recordingView(id: string): Promise<RecordingView> {
+    return fetchView(`${this.recordingUrl(id)}/view`);
   }
 
   /** What the app measured when its baseline was taken, if one was. */
@@ -327,6 +369,11 @@ export class ViewerConnection {
         break;
       case 'cleared':
         this.notify(`cleared ${message.sessionId}`);
+        break;
+      case 'events':
+        for (const event of message.events) {
+          if (event.kind === 'perf.recording') for (const watcher of [...this.recordingWatchers]) watcher(event.payload, message.sessionId);
+        }
         break;
       case 'history': {
         const events = this.parts.get(message.sessionId) ?? [];

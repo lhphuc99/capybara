@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { isIPv4 } from 'node:net';
 import { networkInterfaces } from 'node:os';
+import { join } from 'node:path';
 import {
   CLIENT_PATH,
   COMMAND_TIMEOUT_MS,
@@ -8,6 +9,7 @@ import {
   PERF_MAX_LOCATE,
   PERF_MAX_PROFILE_BYTES,
   PROTOCOL_VERSION,
+  RECORDINGS_PATH,
   VIEWER_PATH,
   applySessionEvents,
   baselineOf,
@@ -29,6 +31,8 @@ import {
   type MockBook,
   type PerfAction,
   type PerfBaseline,
+  type PerfRecordingPayload,
+  type ScriptPosition,
   type ServerInfo,
   type ServerToClient,
   type ServerToViewer,
@@ -37,9 +41,13 @@ import {
   type ViewerToServer,
 } from '@capybara-devtools/protocol';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import type { RecordingHost } from './chrome-record.js';
+import { capybaraDataDir } from './data-dir.js';
+import { createHeapAnalyzer } from './heap-analysis.js';
 import { checkUrl, diagnoseRequest, urlFromHere } from './diagnose.js';
 import { openInEditor } from './editor.js';
 import { createMocks } from './mocks.js';
+import { createRecordingStore, type StoredRecording } from './recordings.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
 import { createSiteMapper, siteIgnorePatterns, type SiteContext } from './sites.js';
@@ -95,6 +103,8 @@ export interface ServerOptions {
   maxMessageBytes?: number;
   /** `perf.profile` kept per session, by count and by their size as JSON. Default 200 and 6 MiB. */
   maxPerfProfiles?: number;
+  /** Where recordings are kept while Capybara runs. Default: a folder of Capybara's data. */
+  recordingsDir?: string;
   maxPerfProfileBytes?: number;
   /** Milliseconds to wait for an app to answer a command. Default 10s. */
   commandTimeout?: number;
@@ -136,6 +146,8 @@ export interface RecordedSession {
   seq?: number;
   lastSeen: number;
   address?: string;
+  /** The files of its recordings, which the next server then has. */
+  recordings?: StoredRecording[];
   /** The page's workers, so that one that reconnects sends only what is missing. */
   threads?: Array<{ id: string; sitesFrom: number; shift: number; lastSeq: number }>;
 }
@@ -194,6 +206,8 @@ export interface CapybaraServer {
   join(sessionId: string, options?: JoinOptions): SessionSink | undefined;
   /** What reads pages through Chrome, so viewers on this computer can open pages and choose tabs. Undefined when it is off. */
   setChrome(control: ChromeControl | undefined): void;
+  /** Where recordings are kept, and how a session is told of its own. */
+  readonly recordings: RecordingHost;
   /** What slows a session's page down and watches it; undefined once it no longer can, as when the page went. */
   setPerfControl(sessionId: string, control: PerfControl | undefined): void;
   /** What applies an app's mock rules to a session from outside its page: called now and whenever they change, until it is undefined. */
@@ -226,6 +240,8 @@ interface Session {
     profileBytes: number;
     /** What stays through a clear, by `pinKey`, oldest first. */
     pins: Map<string, CapybaraEvent>;
+    /** The latest `perf.recording` of each recording, by its id. */
+    recordings: Map<string, EventOf<'perf.recording'>>;
   };
   /** `ws.message`, `network.chunk` and `sse.events`, with their size as JSON. */
   messages: { events: CapybaraEvent[]; bytes: number };
@@ -365,6 +381,19 @@ export function createServer(options: ServerOptions): CapybaraServer {
     }
     for (const session of sessions.values()) if (perfAppKey(session.info) === app) sendMocks(session);
   }, options.kept?.mocks);
+  const recordings = createRecordingStore({
+    dir: options.recordingsDir ?? join(capybaraDataDir(), 'recordings'),
+    kept: options.sessions?.flatMap((session) => session.recordings ?? []),
+    onEvicted: ({ id, sessionId }) => {
+      const known = sessions.get(sessionId)?.perf.recordings.get(id);
+      if (known) tellRecording(sessionId, { ...known.payload, gone: true });
+    },
+  });
+  const heaps = createHeapAnalyzer();
+  const tellRecording = (sessionId: string, payload: PerfRecordingPayload) => {
+    const session = sessions.get(sessionId);
+    if (session) add(session, [{ seq: 0, ts: Date.now(), kind: 'perf.recording', payload } as CapybaraEvent]);
+  };
   const hinted = new Set<string>();
   // Whoever tried probably sits at this computer too, and may not know about --remote-ui.
   const refused = (req: http.IncomingMessage) => {
@@ -386,6 +415,12 @@ export function createServer(options: ServerOptions): CapybaraServer {
     if (!mayView(req)) {
       refused(req);
       refuseRemote(res);
+      return;
+    }
+    if (req.url?.startsWith(RECORDINGS_PATH)) {
+      // They hold what the page held, tokens included: with the UI open to other devices too, files stay here.
+      if (isLocalConnection(req.socket)) recordings.serve(req, res);
+      else res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }).end('Recordings open only on the computer Capybara runs on.');
       return;
     }
     serveStatic(req, res, options.uiDir);
@@ -458,6 +493,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       s.perf.samples.length +
       s.perf.profiles.length +
       s.perf.pins.size +
+      s.perf.recordings.size +
       s.sites.size,
     ...(s.address && { address: s.address }),
     ...([...s.threads.values()].some(live) && { workers: [...s.threads.values()].filter(live).length }),
@@ -472,6 +508,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       ...s.state.stores.values(),
       ...s.state.events,
       ...s.perf.pins.values(),
+      ...s.perf.recordings.values(),
       ...s.perf.events,
       ...s.perf.samples,
       ...s.perf.profiles,
@@ -520,6 +557,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     for (const s of idle) {
       if (sessions.size <= maxSessions) break;
       sessions.delete(s.info.id);
+      void recordings.removeSession(s.info.id);
       broadcast({ t: 'session.removed', sessionId: s.info.id });
     }
   };
@@ -551,7 +589,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         info,
         events: [],
         state: { events: [], stores: new Map() },
-        perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map() },
+        perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map(), recordings: new Map() },
         messages: { events: [], bytes: 0 },
         lastSeq: 0,
         seq: 0,
@@ -649,6 +687,12 @@ export function createServer(options: ServerOptions): CapybaraServer {
   };
 
   const keepPerf = (session: Session, event: CapybaraEvent) => {
+    if (event.kind === 'perf.recording') {
+      const { recordings: known } = session.perf;
+      if (event.payload.state === 'removed') known.delete(event.payload.id);
+      else known.set(event.payload.id, event);
+      return;
+    }
     const key = pinKey(event);
     if (key) {
       const { pins } = session.perf;
@@ -736,7 +780,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       info: recorded.info,
       events: [],
       state: { events: [], stores: new Map() },
-      perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map() },
+      perf: { events: [], samples: [], profiles: [], profileBytes: 0, pins: new Map(), recordings: new Map() },
       messages: { events: [], bytes: 0 },
       lastSeq: recorded.lastSeq,
       // Servers before 0.9 stored the app's own seq.
@@ -769,8 +813,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
     for (const event of events as CapybaraEvent[]) {
       if (event && typeof event.seq === 'number' && typeof event.kind === 'string' && event.seq > source.lastSeq) {
         source.lastSeq = event.seq;
-        // Only the server maps call sites, and tells of workers.
-        if (event.kind === 'code.site.mapped' || event.kind === 'thread.start' || event.kind === 'thread.end') continue;
+        // Only the server maps call sites, and tells of workers and recordings.
+        if (SERVER_KINDS.has(event.kind)) continue;
         if (thread) {
           const own = fromThread(thread, event);
           fresh.push(cutSite(own));
@@ -973,9 +1017,29 @@ export function createServer(options: ServerOptions): CapybaraServer {
   // Slowing a page down changes the person's browser; watching it only reads numbers.
   const perfAction = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'perf' }>) => {
     const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
-    if (message.action?.kind !== 'monitor' && !localViewers.get(viewer)) return fail('Only the computer Capybara runs on can slow a page down');
+    if (message.action?.kind !== 'monitor' && !localViewers.get(viewer)) return fail('Only the computer Capybara runs on can slow a page down or record it');
+    if (message.action.kind === 'forget') {
+      const recording = sessions.get(message.sessionId)?.perf.recordings.get(message.action.id)?.payload;
+      if (!recording || recording.state === 'recording' || recording.state === 'saving') return fail('There is no such recording to delete');
+      heaps.forget(recordings.path(recording.id) ?? '');
+      await recordings.remove(recording.id);
+      tellRecording(message.sessionId, { ...recording, state: 'removed' });
+      return send(viewer, { t: 'result', id: message.id, ok: true });
+    }
+    if (message.action.kind === 'heap') {
+      const { id, before, holders } = message.action;
+      const fileOf = (one: string) => (recordings.get(one)?.kind === 'heap' ? recordings.path(one) : undefined);
+      const file = fileOf(id);
+      const earlier = before === undefined ? undefined : fileOf(before);
+      if (!file || (before !== undefined && !earlier)) return fail('This snapshot is gone');
+      try {
+        return send(viewer, { t: 'result', id: message.id, ok: true, result: await heaps.read(file, { before: earlier, ...(typeof holders === 'string' && { holders }) }) });
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+    }
     const control = perfControls.get(message.sessionId);
-    if (!control) return fail(sessions.get(message.sessionId)?.socket ? 'Capybara cannot slow this app down' : 'The app is not connected');
+    if (!control) return fail(sessions.get(message.sessionId)?.socket ? 'Capybara can neither slow this app down nor record it' : 'The app is not connected');
     try {
       const result = await control.act(message.action);
       send(viewer, { t: 'result', id: message.id, ok: true, result });
@@ -1029,18 +1093,20 @@ export function createServer(options: ServerOptions): CapybaraServer {
     }
   };
 
+  /** Places of a session's scripts in its source files, null for those a map does not come for in time. */
+  const locateIn = async (session: Session | undefined, positions: ScriptPosition[]) => {
+    if (!session) throw new Error('This session is gone');
+    const origin = localWebOrigin(session.info);
+    if (!origin) throw new Error('Only pages served from this computer can be mapped to their source files');
+    const signal = AbortSignal.any([AbortSignal.timeout(LOCATE_TIMEOUT_MS), closing.signal]);
+    return mapScriptPositions(positions.slice(0, PERF_MAX_LOCATE), origin, signal);
+  };
+
   const locate = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'locate' }>) => {
     const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
-    const session = sessions.get(message.sessionId);
-    if (!session) return fail('This session is gone');
-    const origin = localWebOrigin(session.info);
-    if (!origin) return fail('Only pages served from this computer can be mapped to their source files');
-    if (!Array.isArray(message.positions)) return fail('No positions given');
+    if (sessions.has(message.sessionId) && !Array.isArray(message.positions)) return fail('No positions given');
     try {
-      // Positions a map does not come for in time stay unmapped (null), like stack frames.
-      const signal = AbortSignal.any([AbortSignal.timeout(LOCATE_TIMEOUT_MS), closing.signal]);
-      const result = await mapScriptPositions(message.positions.slice(0, PERF_MAX_LOCATE), origin, signal);
-      send(viewer, { t: 'result', id: message.id, ok: true, result });
+      send(viewer, { t: 'result', id: message.id, ok: true, result: await locateIn(sessions.get(message.sessionId), message.positions) });
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error));
     }
@@ -1215,6 +1281,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
           const session = sessions.get(message.sessionId);
           if (!session || session.socket) break;
           sessions.delete(message.sessionId);
+          void recordings.removeSession(message.sessionId);
           broadcast({ t: 'session.removed', sessionId: message.sessionId });
           break;
         }
@@ -1258,8 +1325,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
         else httpServer.listen(options.port);
       }),
 
-    close: () =>
-      new Promise((resolve) => {
+    close: async () => {
+      await new Promise<void>((resolve) => {
         closed = true;
         closing.abort();
         chrome?.unsubscribe();
@@ -1271,7 +1338,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
         wss.close();
         httpServer.close(() => resolve());
         httpServer.closeAllConnections();
-      }),
+      });
+      await recordings.close();
+    },
 
     hint,
 
@@ -1289,6 +1358,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
       flutterAttach = next;
       broadcastServer();
     },
+
+    recordings: { store: recordings, tell: tellRecording, locate: (sessionId, positions) => locateIn(sessions.get(sessionId), positions).catch(() => positions.map(() => null)) },
 
     setPerfControl(sessionId, control) {
       if (control) perfControls.set(sessionId, control);
@@ -1310,8 +1381,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
       broadcastServer();
     },
 
-    recorded: () =>
-      [...sessions.values()].map((s) => ({
+    recorded: () => {
+      const files = recordings.handOver();
+      return [...sessions.values()].map((s) => ({
         info: s.info,
         events: history(s),
         lastSeq: s.lastSeq,
@@ -1319,7 +1391,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
         lastSeen: s.lastSeen,
         ...(s.address && { address: s.address }),
         ...(s.threads.size > 0 && { threads: [...s.threads].map(([id, { sitesFrom, shift, lastSeq }]) => ({ id, sitesFrom, shift, lastSeq })) }),
-      })),
+        ...(s.perf.recordings.size > 0 && { recordings: files.filter((file) => file.sessionId === s.info.id) }),
+      }));
+    },
 
     kept: () => ({ baselines: Object.fromEntries(baselines), mocks: mocks.all() }),
 
@@ -1387,6 +1461,9 @@ function isJoin(join: unknown): join is NonNullable<Extract<ClientToServer, { t:
   const { sessionId, thread, shift } = (join ?? {}) as Partial<NonNullable<Extract<ClientToServer, { t: 'hello' }>['join']>>;
   return typeof sessionId === 'string' && typeof thread?.id === 'string' && typeof thread.name === 'string' && typeof thread.url === 'string' && Number.isFinite(shift);
 }
+
+/** What no app may say of itself. */
+const SERVER_KINDS = new Set<EventKind>(['code.site.mapped', 'thread.start', 'thread.end', 'perf.recording']);
 
 /** In the order viewers list them. */
 const CLEAR_SCOPES: readonly ClearScope[] = ['logs', 'network', 'state', 'perf'];

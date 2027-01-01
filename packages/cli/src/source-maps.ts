@@ -17,14 +17,18 @@ const CACHE_SIZE = 50;
 const SCRIPT = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 
 /** A script's map, with where each of its lines starts, so an offset into it (a long frame's script) finds its line. */
-interface Loaded {
+export interface LoadedScript {
   map: TraceMap;
   lines: Uint32Array;
+  /** Where its code ends: a dev server puts the whole map after it, several times its size. */
+  end: number;
   /** The script as served, to find a function in (`FunctionText`); left out past `MAX_FIND_CHARS`. */
   text?: string;
   /** The sources the map's ignore list names, made once for the map. */
   ignored?: Set<string>;
 }
+
+type Loaded = LoadedScript;
 
 /** A frame's place in its source file, as a call site needs it. */
 export interface MappedPlace {
@@ -217,6 +221,11 @@ function fetchable(url: string, origin: string): boolean {
   }
 }
 
+/** A script of the page's dev server with its map; undefined for any other, and for one without a map. */
+export async function scriptOf(url: string, origin: string, signal: AbortSignal): Promise<LoadedScript | undefined> {
+  return fetchable(url, origin) ? mapOf(url, origin, signal) : undefined;
+}
+
 function mapOf(url: string, origin: string, signal: AbortSignal): Promise<Loaded | undefined> {
   const now = Date.now();
   const cached = maps.get(url);
@@ -247,13 +256,16 @@ async function loadMap(url: string, origin: string, signal: AbortSignal): Promis
   const reference = [...script.text.matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] ?? script.header;
   if (!reference) return undefined;
   const lines = lineStarts(script.text);
+  const comment = Math.max(script.text.lastIndexOf('//# sourceMappingURL='), script.text.lastIndexOf('//@ sourceMappingURL='));
+  // One followed by more code is a string of the script's.
+  const end = comment >= 0 && !script.text.slice(comment).trimEnd().includes('\n') ? comment : script.text.length;
   const text = script.text.length <= MAX_FIND_CHARS ? script.text : undefined;
-  if (reference.startsWith('data:')) return { map: new AnyMap(decodeDataUrl(reference), resolvable(url)), lines, text };
+  if (reference.startsWith('data:')) return { map: new AnyMap(decodeDataUrl(reference), resolvable(url)), lines, end, text };
   const mapUrl = new URL(reference, url);
   // A map elsewhere would be a request Capybara makes for the page; it stays on the page's dev server.
   if (mapUrl.origin !== origin) return undefined;
   const map = await fetchText(reachable(mapUrl.href), signal);
-  return map === undefined ? undefined : { map: new AnyMap(map.text, resolvable(mapUrl.href)), lines, text };
+  return map === undefined ? undefined : { map: new AnyMap(map.text, resolvable(mapUrl.href)), lines, end, text };
 }
 
 /**

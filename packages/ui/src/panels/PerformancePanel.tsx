@@ -16,6 +16,7 @@ import { FramesView, type FrameOrder } from './performance/Frames';
 import { InteractionsView, interactionMatches, type InteractionFilter, type InteractionOrder } from './performance/Interactions';
 import { Overview } from './performance/Overview';
 import { commitKey, RendersView, type RenderMode } from './performance/Renders';
+import { RecordingsView } from './performance/Recordings';
 import { RESOURCE_FILTERS, ResourcesView, resourceMatches, type ResourceFilter, type ResourceOrder } from './performance/Resources';
 import { ShiftsView, type ShiftFilter } from './performance/Shifts';
 import { TimelineView } from './performance/Timeline';
@@ -33,6 +34,7 @@ const VIEWS: Array<{ id: View; label: string }> = [
   { id: 'resources', label: 'Resources' },
   { id: 'timings', label: 'Timings' },
   { id: 'renders', label: 'Renders' },
+  { id: 'recordings', label: 'Recordings' },
 ];
 
 const PLACEHOLDERS: Record<View, string> = {
@@ -44,6 +46,7 @@ const PLACEHOLDERS: Record<View, string> = {
   resources: 'Filter by URL or type',
   timings: 'Filter by name',
   renders: 'Filter by component',
+  recordings: 'Filter by function, class or file',
 };
 
 function initialView(): View {
@@ -150,7 +153,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
   const show = (next: View, key?: string, back = false) => {
     setView(next);
     setSelection(key === undefined ? null : { view: next, key, ...(!back && { jumped: true as const }) });
-    if (key === undefined || next === 'overview' || next === 'timeline') return;
+    if (key === undefined || next === 'overview' || next === 'timeline' || next === 'recordings') return;
     // The Renders view lists commits or components, by other keys.
     const components = next === 'renders' && !slice.commits.some((commit) => commitKey(commit) === key);
     if (next === 'renders') set('renders', components ? 'components' : 'commits');
@@ -162,7 +165,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
     const chip = CHIPS[view as keyof typeof CHIPS];
     const label = chip && (chip.labels as Partial<Record<string, string>>)[filters[chip.filter]];
     if (label) by.push({ by: `the ${label} filter`, undo: () => set(chip.filter, 'all') });
-    const row = perfRow(slice, { tab: 'performance', list: view, key });
+    const row = view === 'recordings' ? undefined : perfRow(slice, { tab: 'performance', list: view, key });
     if (row?.list === 'resources' && row.entry.dev && !filters.devModules) by.push({ by: 'dev-server modules being off', undo: () => set('devModules', true) });
     return by;
   };
@@ -203,6 +206,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
     resources: filters.devModules ? lists.resources.length : lists.resources.filter((entry) => !entry.dev).length,
     timings: lists.timings.length,
     renders: lists.commits.length,
+    recordings: slice.recordings.length,
   };
   const navigations = navigationsNewestFirst(slice);
   const recorded =
@@ -349,6 +353,8 @@ function PerformanceTab({ session }: { session: SessionState }) {
         />
       ) : view === 'timings' ? (
         <TimingsView ctx={ctx} filter={filters.timings} selectedKey={selectedKey} onSelect={select} />
+      ) : view === 'recordings' ? (
+        <RecordingsView ctx={ctx} selectedKey={selectedKey} onSelect={select} />
       ) : (
         <RendersView ctx={ctx} mode={filters.renders} selectedKey={selectedKey} onSelect={select} />
       )}

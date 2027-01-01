@@ -150,6 +150,38 @@ describe('Chrome bridge', () => {
     expect(sessions()[0]!.info).toMatchObject({ url: 'http://localhost:5173/cart', attachedLate: true });
   });
 
+  it('waits for the SDK of a page it came to while that was still loading, rather than read it as one without', async () => {
+    const { fake, sessions, joined } = await setup();
+    fake.handlers['Page.getFrameTree'] = (_params, sessionId) => ({ frameTree: { frame: { id: fake.targetOf.get(sessionId ?? ''), url: 'http://localhost:5173/cart', loaderId: 'L7' } } });
+    fake.probes.set('T1', { loading: true });
+    const { sessionId } = fake.attachPage('http://localhost:5173/cart');
+    await until(() => fake.callsOf('Runtime.evaluate', sessionId).some((call) => String(call.params.expression).includes('entryTypes')));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sessions()).toHaveLength(0);
+    fake.probes.set('T1', { sdk: 'sdk-1' });
+    fake.emit('Page.loadEventFired', { timestamp: 9 }, sessionId);
+    await until(() => joined.length > 0);
+    expect(joined[0]!.id).toBe('sdk-1');
+    expect(sessions()).toHaveLength(0);
+  });
+
+  it('looks again at a page that loaded while it was being asked, whose SDK started meanwhile', async () => {
+    const { fake, sessions, joined } = await setup();
+    fake.handlers['Page.getFrameTree'] = (_params, sessionId) => ({ frameTree: { frame: { id: fake.targetOf.get(sessionId ?? ''), url: 'http://localhost:5173/cart', loaderId: 'L7' } } });
+    fake.probes.set('T1', { loading: true });
+    // What the browser can do is asked once, and takes longer than the page does to load.
+    fake.handlers['Performance.getMetrics'] = async (_params, sessionId) => {
+      fake.probes.set('T1', { sdk: 'sdk-1' });
+      fake.emit('Page.loadEventFired', { timestamp: 9 }, sessionId);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { metrics: [] };
+    };
+    fake.attachPage('http://localhost:5173/cart');
+    await until(() => joined.length > 0);
+    expect(joined[0]!.id).toBe('sdk-1');
+    expect(sessions()).toHaveLength(0);
+  });
+
   it('opens a page in the blank tab a new window starts with, then in new tabs, navigating once the tab is set up', async () => {
     const { fake, bridge } = await setup();
     const blank = fake.attachPage('about:blank', { waiting: false });
@@ -254,6 +286,7 @@ describe('Chrome bridge', () => {
     const { fake, joined, sessions } = await setup();
     const { sessionId } = fake.attachPage('about:blank');
     await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+    fake.probes.set('T1', { loading: true });
     fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
     fake.domOnly(sessionId);
     const probes = () => fake.callsOf('Runtime.evaluate', sessionId).filter((call) => String(call.params.expression).includes('entryTypes')).length;

@@ -290,6 +290,7 @@ describe('capybara mcp', () => {
     const { tools } = await client.listTools();
     const reads = [
       'diagnose_request',
+      'get_heap_summary',
       'get_logs',
       'get_moment',
       'get_network',
@@ -307,7 +308,7 @@ describe('capybara mcp', () => {
     ];
     const writes = ['act_on_query', 'clear_session', 'clear_storage', 'mock_request', 'reload_app', 'remove_session', 'remove_storage', 'set_storage'];
     // Keeps something in Capybara, and takes nothing away from the app or its records.
-    const keeps = ['remove_mock', 'set_performance_baseline', 'set_performance_conditions'];
+    const keeps = ['record_performance', 'remove_mock', 'set_performance_baseline', 'set_performance_conditions'];
     expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBe(reads.includes(tool.name));

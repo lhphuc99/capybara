@@ -642,6 +642,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
       case 'perf.resources':
       case 'perf.timing':
       case 'perf.task':
+      case 'perf.recording':
       case 'perf.render':
       case 'perf.samples':
       case 'perf.profile':

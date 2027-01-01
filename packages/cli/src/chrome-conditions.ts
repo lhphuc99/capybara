@@ -39,6 +39,10 @@ export const CONTROL_PROBES: Array<{ control: PerfControlName; method: string }>
   { control: 'network', method: 'Network.emulateNetworkConditionsByRule' },
   { control: 'cache', method: 'Network.setCacheDisabled' },
   { control: 'overlays', method: 'Overlay.setShowFPSCounter' },
+  { control: 'trace', method: 'Tracing.getCategories' },
+  { control: 'profile', method: 'Profiler.setSamplingInterval' },
+  { control: 'heap', method: 'HeapProfiler.getObjectByHeapObjectId' },
+  { control: 'coverage', method: 'Profiler.takePreciseCoverage' },
 ];
 
 /**

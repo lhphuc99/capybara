@@ -851,7 +851,7 @@ describe('access control', () => {
     const device = connect('/viewer', { origin: `http://127.0.0.1:${port}` }, { localAddress: lan });
     await device.opened;
     device.send({ t: 'perf', id: 'd1', sessionId: 'page-1', action: { kind: 'conditions', cpu: 4 } });
-    expect(await device.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'd1', ok: false, error: 'Only the computer Capybara runs on can slow a page down' });
+    expect(await device.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'd1', ok: false, error: 'Only the computer Capybara runs on can slow a page down or record it' });
     device.send({ t: 'perf', id: 'd2', sessionId: 'page-1', action: { kind: 'monitor', ttl: 15_000 } });
     expect(await device.next((m) => m.t === 'result' && m.id === 'd2')).toEqual({ t: 'result', id: 'd2', ok: true, result: { until: 1 } });
     mine.send({ t: 'perf', id: 'm1', sessionId: 'page-1', action: { kind: 'conditions', cpu: 4 } });

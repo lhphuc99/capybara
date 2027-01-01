@@ -35,6 +35,7 @@ import { frameworkName, type PerfTaskEntry } from '@capybara-devtools/protocol';
 import { taskLabel, threadName } from '../../threads';
 import { commitKey } from './Renders';
 import { resourceKey, resourceName } from './Resources';
+import { Shots } from './Recordings';
 import { shiftKey } from './Shifts';
 import { supports, type PerfContext, type View } from './shared';
 import { timingKey } from './Timings';
@@ -283,6 +284,8 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
     if (lane.kind === 'shifts' && !supports(ctx, 'layout-shift')) return 'This browser does not report layout shifts';
     return undefined;
   };
+  // Of the traces of the time shown, the last one that took any.
+  const pictured = ctx.slice.recordings.filter((one) => !one.gone && one.trace?.shots?.some((at) => at >= from && at <= to)).slice(-1);
   const choose = (lane: TimelineLane, item: TimelineItem) => {
     if (item.entry) return setPicked({ kind: lane.kind, entry: item.entry });
     if (item.count < 2) return;
@@ -315,6 +318,12 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
         </span>
       </div>
       <div className="pf-lanes pf-tl-lanes" onPointerDown={onPointerDown} onPointerMove={(event) => drag && setDrag({ ...drag, end: share(event.clientX) })} onPointerUp={onPointerUp} onPointerLeave={() => setDrag(null)}>
+        {pictured.map((one) => [
+          <span key={`${one.id}-label`} className="pf-lane-label">
+            Pictures
+          </span>,
+          <Shots key={one.id} id={one.id} shots={one.trace!.shots!} start={0} shown={{ from, to }} />,
+        ])}
         <span className="pf-lane-label">Milestones</span>
         <div className="pf-lane pf-tl-marks" ref={laneRef}>
           {marks.filter((mark) => labelled.has(mark)).map((mark) => (

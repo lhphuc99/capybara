@@ -13,6 +13,7 @@ import {
   type PerfControlName,
   type PerfEnvPayload,
   type PerfOverlay,
+  type RecordingKind,
   type SessionInfo,
 } from '@capybara-devtools/protocol';
 import type { RemoteObject } from './cdp.js';
@@ -22,6 +23,7 @@ import { ChromeConsole } from './chrome-console.js';
 import { ChromeMock, originOf, type PausedRequest } from './chrome-mock.js';
 import { ChromeMonitor } from './chrome-monitor.js';
 import { ChromeNetwork } from './chrome-network.js';
+import { PageRecorder, type RecordingHost } from './chrome-record.js';
 import { ChromeStorage } from './chrome-storage.js';
 import { debug } from './debug.js';
 import { CdpError, METHOD_NOT_FOUND, type CdpCall, type CdpEvent, type EvaluateResult } from './metro-debugger.js';
@@ -55,6 +57,8 @@ export interface PageHost {
   setPerfControl(sessionId: string, control: PerfControl | undefined): void;
   /** Gives `apply` the mock rules of the session's app, now and as they change, until it is undefined. */
   setMockControl(sessionId: string, apply: ((book: MockBook) => void) | undefined): void;
+  /** Where recordings go; the page cannot be recorded without it. */
+  recordings?: RecordingHost;
   /** Shown in the UI and the terminal. */
   hint(message: string): void;
   /** Printed in the terminal only. */
@@ -138,7 +142,15 @@ const CONTROL_NAMES: Record<PerfControlName, string> = {
   cache: 'disable its cache',
   overlays: 'draw overlays',
   monitor: 'read its Performance monitor',
+  trace: 'record a trace of it',
+  profile: 'profile its JavaScript',
+  heap: 'take a snapshot of its heap',
+  coverage: 'tell which of its code runs',
 };
+
+/** Controls that write a file, which takes a place to keep it. */
+const RECORDED = new Set<PerfControlName>(['trace', 'profile', 'heap', 'coverage']);
+const RECORDED_BY: Record<RecordingKind, PerfControlName> = { trace: 'trace', cpu: 'profile', heap: 'heap', coverage: 'coverage' };
 
 const OVERLAY_NAMES = new Set<PerfOverlay>(['paint', 'layout-shifts', 'fps']);
 
@@ -147,6 +159,7 @@ const PROBE = `JSON.stringify({
     var client = globalThis.${CLIENT_GLOBAL};
     return client && typeof client === 'object' && client.session && typeof client.session.id === 'string' ? client.session.id : null;
   })(),
+  loading: document.readyState !== 'complete',
   title: document.title,
   userAgent: navigator.userAgent,
   timeOrigin: typeof performance.timeOrigin === 'number' ? performance.timeOrigin : null,
@@ -169,6 +182,8 @@ const PROBE = `JSON.stringify({
 
 interface Probe {
   sdk: string | null;
+  /** Its scripts may still be to come, and the SDK with them. */
+  loading?: boolean;
   title: string;
   userAgent: string;
   timeOrigin: number | null;
@@ -264,6 +279,7 @@ export class PageWatcher {
   /** What the browser has of the controls, found once: one it lacks is left out, with why. */
   private controls: Promise<{ controls: PerfControlName[]; notes: string[] }> | undefined;
   private readonly monitor: ChromeMonitor;
+  private readonly recorder: PageRecorder | undefined;
   /** The rules of the page's app stay through its reloads, whose first requests go out before it has a session again. */
   private readonly mock: ChromeMock;
   private mockOrigin: string | undefined;
@@ -279,6 +295,19 @@ export class PageWatcher {
       call: (method, params) => this.host.call(method, params ?? {}, { sessionId: this.sessionId }),
       emit: (payload) => this.doc?.emit?.('perf.samples', payload),
     });
+    const { recordings } = host;
+    this.recorder =
+      recordings &&
+      new PageRecorder({
+        ...recordings,
+        frame: targetId,
+        call: (method, params, timeout) => this.host.call(method, params ?? {}, { sessionId: this.sessionId, ...(timeout !== undefined && { timeout }) }),
+        browserName: () => this.host.browserName(),
+        conditions: () => conditionsLabel(publicConditions(this.conditions, 0)),
+        monitoring: () => this.monitor.watching,
+        origin: () => (this.doc && this.host.isLocal(this.doc.url) ? originOf(this.doc.url) : undefined),
+        keepsDom: () => this.conditions.overlays.length > 0,
+      });
     this.mock = new ChromeMock({
       call: (method, params, session) => this.host.call(method, params, { sessionId: session }),
       leave: (paused) => this.host.ignore(paused.request.url) || (paused.resourceType === 'Document' && paused.frameId === this.targetId && originOf(paused.request.url) !== this.mockOrigin),
@@ -363,6 +392,7 @@ export class PageWatcher {
     if (this.ended) return;
     if (event.method === 'Network.requestWillBeSent' || event.method === 'Network.webSocketCreated') this.order.set(event, ++this.counter);
     const fromPage = event.sessionId === this.sessionId;
+    if (fromPage && this.recorder?.onEvent(event.method, event.params)) return;
     switch (event.method) {
       case 'Fetch.requestPaused':
         void this.mock.onPaused(event.params as PausedRequest, event.sessionId ?? this.sessionId);
@@ -556,8 +586,12 @@ export class PageWatcher {
       this.probeControls(),
     ]);
     if (doc.state !== 'deciding' || doc !== this.doc || this.ended) return;
-    // No SDK yet: one in async scripts would only start before the load event. A page that had loaded before Capybara came is decided at once.
-    if (!probe?.sdk && !doc.loaded && !doc.late && Date.now() - doc.startedAt < DECIDE_MAX_MS) {
+    // It loaded while the answer was on its way, and its SDK may have started since.
+    if (!probe?.sdk && probe?.loading && doc.loaded) return this.decide(doc);
+    // No SDK yet: one in async scripts would only start before the load event. A page that had loaded before Capybara
+    // came is decided at once; one Capybara came to while it loaded is not.
+    const loading = doc.late ? probe?.loading === true && !doc.loaded : !doc.loaded;
+    if (!probe?.sdk && loading && Date.now() - doc.startedAt < DECIDE_MAX_MS) {
       this.decideLater(doc);
       return;
     }
@@ -863,6 +897,7 @@ export class PageWatcher {
     // The SDK records the page's requests again at once, not only once the lease runs out.
     if (this.doc?.renew) void this.evaluate(RELEASE);
     this.monitor.stop();
+    this.recorder?.end();
     void this.mock.stop();
     this.finish();
     this.ended = true;
@@ -882,11 +917,12 @@ export class PageWatcher {
       });
     }
     this.host.setPerfControl(sessionId, {
-      act: (action) => (doc === this.doc && !this.ended ? this.act(action) : Promise.reject(new Error('The page has gone'))),
+      act: (action) => (doc === this.doc && !this.ended ? this.act(action, sessionId) : Promise.reject(new Error('The page has gone'))),
     });
+    this.recorder?.adopt(sessionId);
   }
 
-  private async act(action: PerfAction): Promise<unknown> {
+  private async act(action: PerfAction, session: string): Promise<unknown> {
     const { controls } = await this.probeControls();
     const lacking = (control: PerfControlName) => {
       if (!controls.includes(control)) throw new Error(`${this.host.browserName()} cannot ${CONTROL_NAMES[control]}`);
@@ -895,6 +931,13 @@ export class PageWatcher {
       case 'monitor':
         lacking('monitor');
         return { until: this.monitor.lease(action.ttl) };
+      case 'record': {
+        if (!this.recorder || !Object.hasOwn(RECORDED_BY, action.what)) throw new Error('Unknown recording');
+        lacking(RECORDED_BY[action.what]);
+        return this.recorder.record(session, action);
+      }
+      case 'stop':
+        return this.recorder?.stop(action.id);
       case 'reset':
         return this.setConditions(FULL_SPEED);
       case 'conditions': {
@@ -1016,7 +1059,7 @@ export class PageWatcher {
           (error: unknown) => !(error instanceof CdpError && error.code === METHOD_NOT_FOUND),
         );
       const found = await Promise.all([
-        ...CONTROL_PROBES.map(async ({ control, method }) => ({ control, there: await there(method) })),
+        ...CONTROL_PROBES.filter(({ control }) => this.recorder || !RECORDED.has(control)).map(async ({ control, method }) => ({ control, there: await there(method) })),
         there('Performance.getMetrics').then((answer) => ({ control: 'monitor' as const, there: answer })),
       ]);
       const missing = found.filter((one) => !one.there).map((one) => one.control);

@@ -21,7 +21,7 @@ import { ofSession } from '../../keep';
 import type { SessionState } from '../../store';
 import { showToast } from '../../toast';
 
-export type View = 'overview' | 'timeline' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'renders';
+export type View = 'overview' | 'timeline' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'renders' | 'recordings';
 
 /** What every part of the tab reads: the session, the navigation shown and its entries. */
 export interface PerfContext {

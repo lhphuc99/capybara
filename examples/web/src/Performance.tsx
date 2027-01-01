@@ -44,6 +44,15 @@ const ProductList = memo(function ProductList({ version, fast, filter }: { versi
   );
 });
 
+/** Rows taken off the page that a list forgets to let go: a heap snapshot before and after shows them, and what holds them. */
+class LeakedRow {
+  constructor(
+    readonly element: HTMLElement,
+    readonly label: string,
+  ) {}
+}
+const leaked: LeakedRow[] = [];
+
 /**
  * What the page is opened with, e.g. `?perf=lcp,lazy`: `lcp` a large image the mock API sends late, the largest paint;
  * the others each make one thing the Performance tab says to fix.
@@ -151,6 +160,11 @@ export function Performance() {
     setNote('A timer ran 120 ms of work.');
   }
 
+  function leakRows() {
+    for (let i = 0; i < 1_000; i++) leaked.push(new LeakedRow(document.createElement('li'), `Row ${i}`));
+    setNote(`${leaked.length.toLocaleString('en-US')} rows are kept that no page shows.`);
+  }
+
   function markAndMeasure() {
     performance.mark('example:checkout-start');
     busy(30);
@@ -177,6 +191,9 @@ export function Performance() {
         </button>
         <button type="button" onClick={markAndMeasure}>
           Mark and measure
+        </button>
+        <button type="button" onClick={leakRows}>
+          Leak 1,000 rows
         </button>
         <label className="perf-toggle">
           <input type="checkbox" checked={fast} onChange={(event) => setFast(event.target.checked)} /> Fast version

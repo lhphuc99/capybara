@@ -45,11 +45,19 @@ app.on('before-quit', (event) => {
   clearTimeout(takeoverTimer);
   metroBridge?.stop();
   flutterBridge?.stop();
-  // Its Chrome goes with it. The app waits for that, 2 s at most: quitting at once dropped the close unsent.
-  if (!chromeBridge) return;
+  // Its Chrome and the recordings go with it. The app waits for that, 2 s at most for Chrome: quitting at once dropped
+  // the close unsent, and left the files.
+  if (tidied || !own) return;
   event.preventDefault();
-  void closeChrome().finally(() => app.quit());
+  void tidyUp().finally(() => app.quit());
 });
+
+let tidied = false;
+async function tidyUp(): Promise<void> {
+  tidied = true;
+  await closeChrome();
+  await own?.server.recordings.store.close();
+}
 
 /** Stops reading pages and closes Capybara's Chrome, once the close is sent. */
 async function closeChrome(): Promise<void> {
@@ -131,7 +139,7 @@ async function main() {
   }
   showWindow();
   // Quitting to install would otherwise wait in before-quit, and the update not restart the app.
-  setBeforeInstall(closeChrome);
+  setBeforeInstall(tidyUp);
   if (app.isPackaged && checkUpdates) startUpdateChecks(() => mainWindow);
 }
 
@@ -214,6 +222,7 @@ function restartChrome() {
     join: (sessionId, options) => server.join(sessionId, options),
     setPerfControl: (sessionId, control) => server.setPerfControl(sessionId, control),
     setMockControl: (sessionId, apply) => server.setMockControl(sessionId, apply),
+    recordings: server.recordings,
     webVitals: join(app.getAppPath(), 'dist', 'web-vitals.attribution.iife.js'),
     adb: findAdb(),
     addresses: lanAddresses,

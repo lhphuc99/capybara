@@ -1,6 +1,7 @@
 import {
   COMMAND_TIMEOUT_MS,
   DEFAULT_PORT,
+  RECORDINGS_PATH,
   VIEWER_PATH,
   type AppCommands,
   type NetworkCommands,
@@ -191,6 +192,16 @@ export function editSource(sessionId: string, position: SourcePosition): Promise
 /** Slows the session's page down, or watches it, through Capybara's DevTools connection to it; rejects with why it could not. */
 export function perfAction<T = unknown>(sessionId: string, action: PerfAction): Promise<T> {
   return request((id) => ({ t: 'perf', id, sessionId, action }), 10_000);
+}
+
+/** Where the server gives a recording: its file, or a part of it, as `/view`. */
+export function recordingUrl(id: string, part = ''): string {
+  return `${viewerUrl().replace(/^ws/, 'http').slice(0, -VIEWER_PATH.length)}${RECORDINGS_PATH}${id}${part}`;
+}
+
+/** A heap snapshot is read for as long as its size takes. */
+export function readHeap<T>(sessionId: string, action: Omit<Extract<PerfAction, { kind: 'heap' }>, 'kind'>): Promise<T> {
+  return request((id) => ({ t: 'perf', id, sessionId, action: { kind: 'heap', ...action } }), 120_000);
 }
 
 /** Changes the mock rules of the session's app; rejects with why it could not. `set` answers with the rule as it was kept. */
