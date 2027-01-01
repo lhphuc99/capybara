@@ -41,6 +41,7 @@ export function sessionLine(session: SessionMeta, note?: string): string {
     info.runtime,
     session.connected ? 'connected' : 'disconnected',
     session.address && `from ${session.address} on the network`,
+    session.workers !== undefined && `${session.workers} ${session.workers === 1 ? 'worker' : 'workers'}`,
     `${session.eventCount} events`,
     `started ${clock(info.startedAt)}`,
     note,

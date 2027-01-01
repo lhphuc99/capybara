@@ -1,4 +1,4 @@
-import { callSiteOf, handlerLabel, isFlutterSession, isPubPackage, originalOf, siteLabel, siteLines, siteSearchText, type LogLevel, type Matcher, type SiteFrame, type SiteInfo } from '@capybara-devtools/protocol';
+import { callSiteOf, handlerLabel, isFlutterSession, isPubPackage, originalOf, siteLabel, siteLines, siteSearchText, type LogLevel, type Matcher, type SiteFrame, type SiteInfo, type ThreadView } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { Around, AroundFold } from '../components/Around';
@@ -18,6 +18,7 @@ import { useListKeys } from '../listKeys';
 import { forgetTrail, reveal, seekRow, useRevealed, useSoughtRow } from '../reveal';
 import { formatLogMessage, formatTime, splitUrl, isExpandable, LOG_SOURCE_LABELS, logEntryText, makeMatcher } from '../format';
 import { isServerSession, useServers } from '../servers';
+import { PAGE_THREAD, threadName, threadNames, threadTitle } from '../threads';
 import { open } from '../source/Source';
 import { canOpenFiles, clearSession, useStore, type LogEntry, type SessionState } from '../store';
 
@@ -69,6 +70,10 @@ export function LogsPanel({ session }: { session: SessionState }) {
   const list = ofSession(sessionId, 'logs');
   const [query, setQuery] = useKept('logs:query', '');
   const [hidden, setHidden] = useKept<ReadonlySet<LogLevel>>('logs:hidden', NONE);
+  const { threads } = session;
+  const names = useMemo(() => threadNames(threads), [threads]);
+  const [hiddenThreads, setHiddenThreads] = useKept<ReadonlySet<string>>(`${list}:hidden-threads`, NONE);
+  const inShown = useCallback((entry: LogEntry) => hiddenThreads.size === 0 || !hiddenThreads.has(threadName(threads, entry.thread) ?? PAGE_THREAD), [hiddenThreads, threads]);
   const [withoutReplayed, setWithoutReplayed] = useKept('logs:without-replayed', false);
   const [expanded, setExpanded] = useKept<ReadonlySet<number>>(`${list}:expanded`, NONE);
   const [toggledGroups, setToggledGroups] = useKept<ReadonlySet<number>>(`${list}:groups`, NONE);
@@ -96,10 +101,10 @@ export function LogsPanel({ session }: { session: SessionState }) {
         closedAt = undefined;
       }
       if (isGroup(entry) && !groupOpen(entry, toggledGroups)) closedAt = depth;
-      if (entry.seq === markedSeq || (!hidden.has(entry.level) && !(withoutReplayed && entry.env !== undefined) && matches(entry, matcher, sites))) shown.push(entry);
+      if (entry.seq === markedSeq || (!hidden.has(entry.level) && inShown(entry) && !(withoutReplayed && entry.env !== undefined) && matches(entry, matcher, sites))) shown.push(entry);
     }
     return shown;
-  }, [logs, sites, hidden, withoutReplayed, matcher, toggledGroups, markedSeq]);
+  }, [logs, sites, hidden, inShown, withoutReplayed, matcher, toggledGroups, markedSeq]);
 
   const virtualizer = useVirtualizer({
     count: visible.length,
@@ -238,6 +243,23 @@ export function LogsPanel({ session }: { session: SessionState }) {
                   {label} <span className="n">{counts[level]}</span>
                 </button>
               ))}
+              {names.length > 0 &&
+                [PAGE_THREAD, ...names].map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    className="chip chip-thread"
+                    aria-pressed={!hiddenThreads.has(name)}
+                    title={name === PAGE_THREAD ? 'What the page itself logged' : `What the worker ${name} logged`}
+                    onClick={() => {
+                      const next = new Set(hiddenThreads);
+                      if (!next.delete(name)) next.add(name);
+                      setHiddenThreads(next);
+                    }}
+                  >
+                    {name}
+                  </button>
+                ))}
               {replayed > 0 && (
                 <button
                   type="button"
@@ -321,6 +343,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
                         <LogRow
                           entry={entry}
                           site={siteOf(entry)}
+                          thread={entry.thread === undefined ? undefined : (threads[entry.thread] ?? null)}
                           index={item.index}
                           expanded={isGroup(entry) ? groupOpen(entry, toggledGroups) : expanded.has(entry.seq)}
                           tabbable={entry.seq === tabbable}
@@ -350,6 +373,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
 const LogRow = memo(function LogRow({
   entry,
   site,
+  thread,
   index,
   expanded,
   tabbable,
@@ -360,6 +384,8 @@ const LogRow = memo(function LogRow({
   entry: LogEntry;
   /** Where it was logged from; a new object only when the server maps it, so rows stay memoized. */
   site: SiteInfo | undefined;
+  /** The worker that logged it; null for one nothing is known of. */
+  thread: ThreadView | null | undefined;
   index: number;
   expanded: boolean;
   tabbable: boolean;
@@ -378,7 +404,16 @@ const LogRow = memo(function LogRow({
     <>
       <span className="log-time">{formatTime(entry.ts)}</span>
       {openable ? <span className={`caret${expanded ? ' open' : ''}`} /> : <span className="caret-space" />}
-      <span className="log-message">{formatLogMessage(entry.args)}</span>
+      <span className="log-message">
+        {thread !== undefined && (
+          <>
+            <span className="thread-tag" title={threadTitle(thread ?? undefined)}>
+              {thread?.name ?? 'worker'}
+            </span>{' '}
+          </>
+        )}
+        {formatLogMessage(entry.args)}
+      </span>
       {source && (
         <span className={`log-source${entry.env ? ' env' : ''}`} title={entry.env && `Logged on the server (${entry.env}); React repeats it in the page`}>
           {source}

@@ -802,6 +802,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
             ...(entry.secureConnectionStart > 0 && { tls: round(entry.connectEnd - entry.secureConnectionStart) }),
             waiting: round(entry.responseStart - entry.requestStart),
             download: round(entry.responseEnd - entry.responseStart),
+            ...(entry.workerStart > 0 && { worker: round(Math.max(0, entry.fetchStart - Math.max(entry.workerStart, entry.startTime))) }),
           }),
           ...(typeof entry.transferSize === 'number' && { transfer: entry.transferSize }),
           ...(typeof entry.decodedBodySize === 'number' && entry.decodedBodySize > 0 && { size: entry.decodedBodySize }),

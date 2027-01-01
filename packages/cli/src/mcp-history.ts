@@ -34,9 +34,9 @@ export function readSession(events: CapybaraEvent[]): SessionModel {
 }
 
 /** Rebuilds logs, requests and sockets from a session's events, with the UI's reducer, and where they were made. */
-export function readEvents(events: CapybaraEvent[]): { logs: LogEntry[]; requests: NetworkEntry[]; sites: Map<number, SiteInfo> } {
-  const { logs, network, sites } = readSession(events);
-  return { logs, requests: network, sites };
+export function readEvents(events: CapybaraEvent[]): { logs: LogEntry[]; requests: NetworkEntry[]; sites: Map<number, SiteInfo>; threads: SessionModel['threads'] } {
+  const { logs, network, sites, threads } = readSession(events);
+  return { logs, requests: network, sites, threads };
 }
 
 /** One `state.change`, tagged with its store. */

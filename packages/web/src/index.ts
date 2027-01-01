@@ -1,11 +1,13 @@
-import { initClient, serialize, type CapybaraClient, type CommonInitOptions, type StorageAdapter, type StorageProvider } from '@capybara-devtools/core';
+import { getActiveClient, initClient, serialize, type CapybaraClient, type CommonInitOptions, type StorageAdapter, type StorageProvider } from '@capybara-devtools/core';
 import { MAX_BODY_SIZE, STORAGE_PREVIEW_LENGTH, STORAGE_VALUE_LENGTH } from '@capybara-devtools/protocol';
 import type { ReaderTools } from './storage-providers.js';
 import { windowErrorsPlugin } from './errors.js';
 import { webPerformance } from './performance.js';
 import { cookieStorage, mockStore, webStorage } from './storage.js';
+import { SDK_VERSION } from './version.js';
+import { isWorkerError, workersPlugin } from './workers.js';
 
-export const SDK_VERSION = '0.11.1';
+export { SDK_VERSION };
 
 /** Traffic of a dev server's own tooling: Next.js error overlay requests and its HMR socket. */
 const DEV_SERVER_NOISE = [/\/__nextjs_[\w-]+(\?|$)/, /\/_next\/(?:webpack-)?hmr(\?|$)/];
@@ -58,7 +60,11 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
   // The window check makes this a no-op during server rendering, so the same entry works in Next.js.
   if (typeof window === 'undefined') return undefined;
   const production = isProductionBuild();
-  return initClient(options, production, () => ({
+  const workers = workersPlugin(() => {
+    const client = getActiveClient();
+    return client && { sessionId: client.session.id, url: client.url, timeOrigin: performance.timeOrigin };
+  });
+  return initClient({ ...options, plugins: [workers, ...(options.plugins ?? [])] }, production, () => ({
     host: window.location.hostname || 'localhost',
     session: {
       appName: options.appName ?? (document.title || window.location.host || 'Web app'),
@@ -67,7 +73,7 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
       url: window.location.href,
       userAgent: navigator.userAgent,
     },
-    errors: windowErrorsPlugin(),
+    errors: windowErrorsPlugin(isWorkerError),
     consoleNoise: CONSOLE_NOISE,
     networkNoise: [...DEV_SERVER_NOISE, ...metroSockets()],
     storage: options.storage === false ? undefined : [...defaultStorages(), ...(Array.isArray(options.storage) ? options.storage : (storageOptions(options).adapters ?? []))],

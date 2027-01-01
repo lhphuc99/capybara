@@ -15,6 +15,7 @@ import type {
   NetworkSetCookie,
   NetworkTimingPayload,
   RequestHandler,
+  ThreadInfo,
 } from './index.js';
 import { MAX_CALL_SITES, MAX_STREAM_EVENTS } from './limits.js';
 import { operationOf, type Operation } from './operation.js';
@@ -27,6 +28,8 @@ import { applyStateEvent, emptyStateSlice, type StateLimits, type StateSlice } f
 export interface LogEntry extends LogPayload {
   seq: number;
   ts: number;
+  /** The worker that logged it: a key of `SessionModel.threads`. */
+  thread?: string;
 }
 
 export interface NetworkEntry {
@@ -99,6 +102,8 @@ export interface NetworkEntry {
   /** A server's: the incoming request it made this one for. */
   during?: string;
   linkId?: string;
+  /** The worker that made it: a key of `SessionModel.threads`. */
+  thread?: string;
   /** What in the server answered it. */
   handler?: RequestHandler;
   cache?: NetworkServerPayload['cache'];
@@ -170,6 +175,14 @@ export interface SessionModel {
   perf: PerfSlice;
   /** Call sites by id, oldest first. Not to be changed in place: each update that adds to it copies it. */
   sites: Map<number, SiteInfo>;
+  /** The page's workers, oldest first. */
+  threads: Record<string, ThreadView>;
+}
+
+/** A worker of the page that Capybara reads. */
+export interface ThreadView extends ThreadInfo {
+  started: number;
+  ended?: number;
 }
 
 /** How much is kept, oldest dropped first: the UI's defaults bound its memory. */
@@ -188,7 +201,7 @@ export const MAX_SOCKET_MESSAGES = 2_000;
 export const MAX_SITES = 2 * MAX_CALL_SITES;
 
 export function emptySessionModel(): SessionModel {
-  return { lastSeq: 0, logs: [], network: [], storageVersions: {}, state: emptyStateSlice(), perf: emptyPerfSlice(), sites: new Map() };
+  return { lastSeq: 0, logs: [], network: [], storageVersions: {}, state: emptyStateSlice(), perf: emptyPerfSlice(), sites: new Map(), threads: {} };
 }
 
 /** The call site a log or request came from, as far as the session's events tell it. */
@@ -198,7 +211,7 @@ export function callSiteOf(model: Pick<SessionModel, 'sites'>, entry: { site?: n
 
 /** Returns `model` with `events` applied; `model` itself is left as it was, and each list is copied once per call. */
 export function applySessionEvents<T extends SessionModel>(model: T, events: CapybaraEvent[], limits: SessionLimits = {}): T {
-  let { logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice, sites } = model;
+  let { logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice, sites, threads } = model;
   const maxSocketMessages = limits.socketMessages ?? MAX_SOCKET_MESSAGES;
   const maxStreamEvents = limits.streamEvents ?? MAX_STREAM_EVENTS;
   const stateOwned = new WeakSet<object>();
@@ -275,7 +288,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           logs = logs.slice();
           logsCopied = true;
         }
-        logs.push({ seq: event.seq, ts: event.ts, ...event.payload });
+        logs.push({ seq: event.seq, ts: event.ts, ...event.payload, ...(event.thread && { thread: event.thread }) });
         break;
       case 'network.request': {
         const p = event.payload;
@@ -299,6 +312,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           ...(typeof p.site === 'number' && { site: p.site }),
           ...(p.resource && { resource: p.resource }),
           ...(p.priority && { priority: p.priority }),
+          ...(event.thread && { thread: event.thread }),
           ...(p.incoming && { incoming: true as const }),
           ...(p.during && { during: p.during }),
           ...(p.linkId && { linkId: p.linkId }),
@@ -517,12 +531,23 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         list[index] = { ...list[index]!, timing };
         break;
       }
+      case 'thread.start': {
+        const { id, name, url } = event.payload;
+        threads = { ...threads, [id]: { id, name, url, started: event.ts } };
+        break;
+      }
+      case 'thread.end': {
+        const thread = threads[event.payload.id];
+        if (thread) threads = { ...threads, [thread.id]: { ...thread, ended: event.ts } };
+        break;
+      }
       case 'ws.connect': {
         const p = event.payload;
         editableNetwork().push({
           id: p.id,
           seq: event.seq,
           ts: event.ts,
+          ...(event.thread && { thread: event.thread }),
           initiator: 'websocket',
           method: 'WS',
           url: p.url,
@@ -616,6 +641,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
       case 'perf.frame':
       case 'perf.resources':
       case 'perf.timing':
+      case 'perf.task':
       case 'perf.render':
       case 'perf.samples':
       case 'perf.profile':
@@ -638,7 +664,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
       list.delete(id);
     }
   }
-  return { ...model, logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice, sites };
+  return { ...model, logs, network, storageVersions, lastSeq, state: stateSlice, perf: perfSlice, sites, threads };
 }
 
 function contentTypeOf(headers: Record<string, string> | undefined): string | undefined {

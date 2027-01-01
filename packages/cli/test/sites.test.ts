@@ -98,6 +98,21 @@ describe('call sites of stacks real engines took', () => {
   });
 });
 
+describe("the SDK's own frames", () => {
+  const frame = (line: number) => ({ url: `http://localhost:5173/w.js`, line, column: 1, raw: '', name: 'f' }) as never;
+  const wrapper = { file: '/app/node_modules/@capybara-devtools/core/dist/tasks.js', line: 22, column: 19 } as never;
+
+  it('are left out of the calls that led to a log of a worker, whose handlers the SDK wraps', () => {
+    const mapped = mappedSite(1, [frame(1), frame(2)], [{ file: '/app/src/search.worker.ts', line: 27, column: 5 } as never, wrapper], { ignore: [], root: '/app/' } as never);
+    expect(mapped.at?.file).toBe('src/search.worker.ts');
+    expect(mapped.frames).toHaveLength(1);
+  });
+
+  it('stay when there is nothing else', () => {
+    expect(mappedSite(1, [frame(1)], [wrapper], { ignore: [], root: '/app/' } as never).frames).toHaveLength(1);
+  });
+});
+
 describe('pickFrame', () => {
   const frame = (file: string, app: boolean, extra = {}) => ({ file, line: 1, column: 1, app, ...extra });
   it('takes the first frame of the app; without one, the package of the top frame that is not the SDK', () => {

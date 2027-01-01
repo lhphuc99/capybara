@@ -155,7 +155,7 @@ function ResourceDetail({ ctx, entry, lcp, onClose }: { ctx: PerfContext; entry:
   const steps = entry.waiting !== undefined || entry.download !== undefined;
   const parts = resourceParts(entry);
   const queued = parts.find((part) => part.label === 'Queued')?.value;
-  const timing = { queued, dns: entry.dns, connect: entry.connect, tls: entry.tls, waiting: entry.waiting, download: entry.download, total: entry.duration };
+  const timing = { queued, dns: entry.dns, connect: entry.connect, tls: entry.tls, waiting: entry.waiting, download: entry.download, total: entry.duration, worker: entry.worker, cached: entry.transfer === 0 };
   const host = splitUrl(entry.url).host;
   const summary = steps ? timingSummary(timing, host, []) : undefined;
   const request = requestOfResource(ctx.session, entry)?.id;

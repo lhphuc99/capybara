@@ -15,6 +15,7 @@ import { InitiatorTab } from './InitiatorTab';
 import { MockLine } from './MockMarks';
 import { MockMenu } from './MockMenu';
 import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
+import { threadTitle } from '../../threads';
 import { ServerTab } from './ServerTab';
 import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
@@ -100,7 +101,7 @@ export function RequestDetail({
       {tab === 'events' &&
         (entry.stream ? <StreamEvents entry={entry as StreamEntry} /> : <NoStreamEvents session={session} serverVersion={serverVersion} />)}
       <div className="detail-body" hidden={tab === 'events'}>
-        {tab === 'headers' && <HeadersTab entry={entry} />}
+        {tab === 'headers' && <HeadersTab entry={entry} thread={entry.thread === undefined ? undefined : threadTitle(session.threads[entry.thread])} />}
         {tab === 'cookies' && <CookiesTab entry={entry} />}
         {tab === 'request' &&
           (entry.operation?.kind === 'graphql' ? (
@@ -166,7 +167,7 @@ function serverAnswer(entry: NetworkEntry): string | undefined {
   return status === 304 ? '304 Not Modified: the browser used its cached copy' : String(status);
 }
 
-function HeadersTab({ entry }: { entry: NetworkEntry }) {
+function HeadersTab({ entry, thread }: { entry: NetworkEntry; thread: string | undefined }) {
   const answer = serverAnswer(entry);
   const general: Array<[string, string]> = [
     ['URL', entry.url],
@@ -177,6 +178,7 @@ function HeadersTab({ entry }: { entry: NetworkEntry }) {
     ['Duration', entry.throttled ? `${formatDuration(entry.duration)}, slowed down by Capybara’s network throttling` : formatDuration(entry.duration)],
     // What the Initiator tab tells is where in the code; this is what kind of request it was.
     ['Type', requestType(entry)],
+    ...(thread ? [['Made', thread] as [string, string]] : []),
     ...(entry.cache ? [['Data cache', `${entry.cache.status}${entry.cache.reason ? ` (${entry.cache.reason})` : ''}`] as [string, string]] : []),
     ...(entry.priority ? [['Priority', entry.priority] as [string, string]] : []),
   ];

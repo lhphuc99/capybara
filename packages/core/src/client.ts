@@ -62,14 +62,19 @@ export interface ClientOptions {
   context?: () => { during: string } | undefined;
 }
 
+/** The page a worker is of, and the worker as its session lists it. */
+export type WorkerJoin = NonNullable<Extract<ClientToServer, { t: 'hello' }>['join']>;
+
 export interface CapybaraClient {
   readonly session: SessionInfo;
   /** True once the server has acknowledged this session. */
   readonly connected: boolean;
+  /** Where it connects. */
+  readonly url: string;
   /** Log without going through `console`, e.g. from a custom logger. */
   log(level: LogLevel, ...args: unknown[]): void;
-  /** Connects a `lazy` client, or one that disconnected. */
-  connect(): void;
+  /** Connects a `lazy` client, or one that disconnected; a worker's `join` has it add to the session of its page. */
+  connect(join?: WorkerJoin, url?: string): void;
   /** Tells Capybara of `session` again, after a change to it. */
   announce(): void;
   /** Closes the connection and goes on recording. */
@@ -208,9 +213,10 @@ export function createClient(options: ClientOptions): CapybaraClient {
   };
 
   // Created before plugins run, so WebSocket capture never wraps the SDK's own connection.
+  let join: WorkerJoin | undefined;
   const connection = new Connection(options.url, options.socketFactory ?? nativeSocketFactory(), {
     onOpen: () => {
-      send({ t: 'hello', protocol: PROTOCOL_VERSION, session });
+      send({ t: 'hello', protocol: PROTOCOL_VERSION, session, ...(join && { join }) });
     },
     onMessage: (data) => {
       let message: ServerToClient;
@@ -274,7 +280,12 @@ export function createClient(options: ClientOptions): CapybaraClient {
     log(level, ...args) {
       emit('log', { level, source: 'api', args: args.map(serializeValue) });
     },
-    connect: () => {
+    get url() {
+      return connection.url;
+    },
+    connect(given, url) {
+      join = given ?? join;
+      if (url) connection.url = url;
       if (!stopped) connection.start();
     },
     announce() {

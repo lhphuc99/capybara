@@ -26,7 +26,7 @@ function session(logs: LogEntry[]): SessionState {
     storageVersions: {},
     state: {} as SessionState['state'],
     perf: emptyPerfSlice(),
-    sites: new Map(),
+    sites: new Map(), threads: {},
   };
 }
 
@@ -81,5 +81,33 @@ describe('LogsPanel', () => {
     await act(async () => newest.click());
     expect(newest.getAttribute('aria-expanded')).toBe('true');
     expect(jump()).toBeUndefined();
+  });
+
+  describe('with workers', () => {
+    const threads = { w1: { id: 'w1', name: 'search', url: 'http://localhost:5173/search.worker.ts', started: 1 }, w2: { id: 'w2', name: 'search', url: 'http://localhost:5173/search.worker.ts', started: 2, ended: 3 } };
+    const logs = [log(1, 'From the page'), { ...log(2, 'From a worker'), thread: 'w1' }, { ...log(3, 'From one that ended'), thread: 'w2' }];
+    const shown = () => [...container.querySelectorAll('.log-message')].map((row) => row.textContent);
+    const chips = () => [...container.querySelectorAll<HTMLButtonElement>('.chip-thread')];
+
+    it('says which worker logged an entry, and where that worker came from', async () => {
+      await act(async () => root.render(<LogsPanel session={{ ...session(logs), threads }} />));
+      expect(shown()).toEqual(['From the page', 'search From a worker', 'search From one that ended']);
+      const titles = [...container.querySelectorAll('.thread-tag')].map((tag) => tag.getAttribute('title'));
+      expect(titles[0]).toBe('In the worker search (http://localhost:5173/search.worker.ts)');
+      expect(titles[1]).toContain('which has ended');
+    });
+
+    it('hides the page or a worker by its name, and has no such buttons for a page without workers', async () => {
+      await act(async () => root.render(<LogsPanel session={{ ...session(logs), threads }} />));
+      expect(chips().map((chip) => chip.textContent)).toEqual(['Page', 'search']);
+      await act(async () => chips()[1]!.click());
+      expect(shown()).toEqual(['From the page']);
+      await act(async () => chips()[1]!.click());
+      await act(async () => chips()[0]!.click());
+      expect(shown()).toEqual(['search From a worker', 'search From one that ended']);
+      await act(async () => chips()[0]!.click());
+      await act(async () => root.render(<LogsPanel session={{ ...session(LOGS), meta: { ...session(LOGS).meta, info: { ...session(LOGS).meta.info, id: 's2' } } }} />));
+      expect(chips()).toEqual([]);
+    });
   });
 });

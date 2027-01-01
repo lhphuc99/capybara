@@ -184,7 +184,9 @@ export function mappedSite(id: number, frames: Frame[], places: Place[], context
     const fnName = place.name && !frame.bareAsync ? place.name : name;
     return { ...(fnName && { name: fnName }), file, line: place.line, column: place.column, app, ...(resumed && { async: true }), ...(pkg && { package: pkg }) };
   });
-  return { id, ...pickFrame(all), frames: trimmed(all) };
+  // The SDK's wrappers of a worker's handlers and timers are in every stack there, and none of the app's business.
+  const others = all.filter((frame) => !frame.package?.startsWith('@capybara-devtools/'));
+  return { id, ...pickFrame(all), frames: trimmed(others.length > 0 ? others : all) };
 }
 
 /** The frame a site is shown at: the first of the app's own. Without one, the package the top frame is of. */

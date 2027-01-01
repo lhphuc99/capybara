@@ -8,6 +8,7 @@ import { watchRenders } from './renders.js';
 
 export { readFrameworks, type FrameworkHost, type FrameworkReader } from './frameworks.js';
 export { observePerformance, type ObserveOptions, type PerfCollector, type PerfCollectorKind, type PerfEmit, type WebVitalsLike } from './observe.js';
+export { timeTasks } from './tasks.js';
 export { sampleStacks, type SamplerOptions, type StackSampler } from './profile.js';
 
 export interface PerformancePluginOptions {

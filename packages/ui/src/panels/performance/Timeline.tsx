@@ -31,7 +31,8 @@ import { reveal } from '../../reveal';
 import { fill } from './charts';
 import { frameKey } from './Frames';
 import { interactionKey } from './Interactions';
-import { frameworkName } from '@capybara-devtools/protocol';
+import { frameworkName, type PerfTaskEntry } from '@capybara-devtools/protocol';
+import { taskLabel, threadName } from '../../threads';
 import { commitKey } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey } from './Shifts';
@@ -45,6 +46,7 @@ const KIND_LABELS: Record<Exclude<TimelineLaneKind, 'resources'>, string> = {
   interactions: 'Interactions',
   commits: 'Renders',
   timings: 'Marks',
+  tasks: 'Workers',
   changes: 'Actions',
   errors: 'Errors',
 };
@@ -57,7 +59,7 @@ const GROUP_LABELS: Record<TimelineResourceGroup, string> = {
   other: 'Other',
 };
 /** The jobs of the chart colours: 1 JS work, 2 rendering, 3 download, 5 first byte; light and neutral for the rest. */
-const COLORS: Record<Exclude<TimelineLaneKind, EventLane>, ChartColor> = { document: 5, resources: 3, frames: 1, shifts: 2, interactions: 1, commits: 'l', timings: 'n' };
+const COLORS: Record<Exclude<TimelineLaneKind, EventLane>, ChartColor> = { document: 5, resources: 3, frames: 1, shifts: 2, interactions: 1, commits: 'l', timings: 'n', tasks: 4 };
 /** Lanes of what other tabs recorded: each a moment with no length, so its name goes beside its mark. */
 type EventLane = 'changes' | 'errors';
 const isEventLane = (kind: TimelineLaneKind): kind is EventLane => kind === 'changes' || kind === 'errors';
@@ -116,6 +118,8 @@ function entryText(kind: TimelineLaneKind, entry: TimelineEntry): string {
       return (entry as PerfCommitEntry).components.map((component) => component.name).join(' ');
     case 'timings':
       return (entry as PerfTimingEntry).name;
+    case 'tasks':
+      return taskLabel(entry as PerfTaskEntry);
     case 'changes':
     case 'errors':
       return `${(entry as PageEvent).title} ${(entry as PageEvent).note ?? ''}`;
@@ -146,6 +150,8 @@ function boxLabel(kind: TimelineLaneKind, item: TimelineItem, pageHost: string |
       return (entry as PerfCommitEntry).components[0]?.name ?? '';
     case 'timings':
       return (entry as PerfTimingEntry).name;
+    case 'tasks':
+      return taskLabel(entry as PerfTaskEntry);
     case 'changes':
     case 'errors':
       return (entry as PageEvent).title;
@@ -444,6 +450,12 @@ function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picke
     case 'timings': {
       const timing = entry as PerfTimingEntry;
       title = `${timing.kind} · ${timing.name}`;
+      break;
+    }
+    case 'tasks': {
+      const task = entry as PerfTaskEntry;
+      title = `${threadName(ctx.session.threads, task.thread) ?? 'worker'} · ${formatMs(task.duration)}`;
+      detail = `${task.handler ? `${task.handler}, a ${task.cause} handler` : `a ${task.cause} handler`}, in a worker: the page could go on`;
       break;
     }
     case 'changes':

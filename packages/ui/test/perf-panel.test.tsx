@@ -994,4 +994,40 @@ describe('what the page told about itself', () => {
     await click(find('.pf-fix .link-button', 'Check the page again'));
     expect(perfCommand).toHaveBeenCalledWith('page1', 'inspect', undefined);
   });
+
+  describe('with workers', () => {
+    const started = (id: string, name = 'search') => event('thread.start', { id, name, url: `http://localhost:5173/${name}.worker.ts` });
+    const task = (start: number, duration: number, thread = 'w1', extra = {}) => ({ ...event('perf.task', { start, duration, cause: 'message', handler: 'onRequest', ...extra }), thread }) as CapybaraEvent;
+    const section = () => text('.pf-workers');
+
+    it('lists them with the longest thing each did, and nothing for a page without', async () => {
+      await render();
+      expect(section()).toBe('');
+      await render([...pageEvents(), started('w1'), task(5_000, 300), task(6_000, 80), started('w2', 'parse')]);
+      expect(all('.pf-workers p').map((line) => line.textContent)).toEqual(['searchrunning2 long tasks, the longest 300 ms in onRequest', 'parserunningnothing that long']);
+      await render([...pageEvents(), started('w1'), started('w2'), event('thread.end', { id: 'w1' })]);
+      expect(section()).toContain('1 running, 1 ended');
+    });
+
+    it('draws what a worker did during an interaction in a lane of its own', async () => {
+      const events = pageEvents();
+      const press = events.find((one) => one.kind === 'perf.interaction' && one.payload.target === SAVE)!.payload as { start: number };
+      await render([...events, started('w1'), task(press.start + 10, 120), task(press.start + 60_000, 90)]);
+      await view('Interactions');
+      await click(all('.pf-body [role=option]')[0]);
+      expect(all('.pf-lane-label').map((label) => label.textContent)).toContain('search');
+      expect(all('.pf-lanes [title]').filter((one) => one.getAttribute('title')?.includes('onRequest'))).toHaveLength(1);
+    });
+
+    it('has a lane for them in the timeline, and says what one is', async () => {
+      await render([...pageEvents(), started('w1'), task(100, 300)]);
+      await view('Timeline');
+      const label = all('.pf-lane-label').find((one) => one.textContent?.startsWith('Workers'));
+      expect(label).toBeDefined();
+      const box = all('.pf-tl-lanes button').find((one) => one.getAttribute('title')?.startsWith('onRequest'));
+      await click(box);
+      expect(text('.pf-tl-card')).toContain('search · 300 ms');
+      expect(text('.pf-tl-card')).toContain('the page could go on');
+    });
+  });
 });

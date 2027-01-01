@@ -67,9 +67,11 @@ function timingOf(id: string, entry: any): NetworkTimingPayload {
   if (!(entry.requestStart > 0)) return { id, hidden: true, total, ...(entry.nextHopProtocol && { protocol: entry.nextHopProtocol }) };
   const dns = entry.domainLookupEnd - entry.domainLookupStart;
   const connect = entry.connectEnd - entry.connectStart;
+  // Safari starts the entry after its service worker is done with it.
+  const worker = entry.workerStart > 0 ? Math.max(0, entry.fetchStart - Math.max(entry.workerStart, entry.startTime)) : undefined;
   return {
     id,
-    queued: round(Math.max(0, entry.requestStart - entry.startTime - dns - connect)),
+    queued: round(Math.max(0, entry.requestStart - entry.startTime - dns - connect - (worker ?? 0))),
     dns: round(dns),
     connect: round(connect),
     ...(entry.secureConnectionStart > 0 && { tls: round(entry.connectEnd - entry.secureConnectionStart) }),
@@ -78,5 +80,6 @@ function timingOf(id: string, entry: any): NetworkTimingPayload {
     total,
     ...(entry.nextHopProtocol && { protocol: entry.nextHopProtocol }),
     ...(((entry.transferSize === 0 && entry.decodedBodySize > 0) || entry.deliveryType === 'cache') && { cached: true }),
+    ...(worker !== undefined && { worker: round(worker) }),
   };
 }

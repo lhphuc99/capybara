@@ -22,6 +22,7 @@ import { Axis, Duration, Legend, PhaseBar, RatingPill } from './charts';
 import { usePlaces } from '../../source/locate';
 import { PerfList } from './PerfList';
 import { FunctionsSection, SlowestFunction } from './Functions';
+import { taskLabel, threadName } from '../../threads';
 import { renderNote, rendererOf } from './Renders';
 import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
 import { ConditionsTag, DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
@@ -218,6 +219,17 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
           label: `render ${formatMs(commit.duration)}${top ? ` · ${top.name} most` : ''}`,
         };
       }),
+    });
+  }
+
+  // A worker's work is not what the page waited for, unless it waited for its answer: shown beside, in lanes of its own.
+  const tasks = overlapping(ctx.slice, entry.start + from, entry.start + to).tasks;
+  for (const thread of new Set(tasks.map((task) => task.thread))) {
+    lanes.push({
+      label: threadName(ctx.session.threads, thread) ?? 'worker',
+      boxes: tasks
+        .filter((task) => task.thread === thread)
+        .map((task) => ({ from: task.start - entry.start, to: task.start + task.duration - entry.start, color: 'n', light: true, label: `${taskLabel(task)} · ${formatMs(task.duration)}` })),
     });
   }
 

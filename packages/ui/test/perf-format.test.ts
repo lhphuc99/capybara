@@ -134,6 +134,24 @@ describe('request timing', () => {
     expect(summary.text).toContain('products query, by tag took 402 ms');
   });
 
+  it('tells a service worker that answered from a server, and the time it took to start', () => {
+    const answered = { queued: 1, dns: 0, connect: 0, waiting: 160, download: 1, total: 170, cached: true, worker: 8 };
+    expect(timingSteps(answered).steps.map((step) => [step.label, step.start, step.duration])).toEqual([
+      ['Queueing', 0, 1],
+      ['Starting service worker', 1, 8],
+      ['Waiting for service worker', 9, 160],
+      ['Content download', 169, 1],
+    ]);
+    expect(timingSummary(answered, 'localhost', [])).toMatchObject({ title: 'Waiting for the service worker: 160 ms of 170 ms', text: expect.stringContaining('service worker answered it') });
+    const passed = { ...answered, cached: false, worker: 400, total: 562 };
+    expect(timingSteps(passed).steps.map((step) => step.label)).toContain('Waiting for server');
+    expect(timingSummary(passed, 'localhost', []).title).toBe('Starting the service worker: 400 ms of 562 ms');
+    expect(resourceParts({ duration: 180, waiting: 160, download: 2, worker: 8 }).map((part) => [part.label, part.value]).slice(0, 2)).toEqual([
+      ['Queued', 10],
+      ['Service worker', 8],
+    ]);
+  });
+
   it('splits a resource into its steps, or one bar when the browser hid them', () => {
     expect(resourceParts({ duration: 100, dns: 5, connect: 20, tls: 10, waiting: 50, download: 20 }).map((part) => [part.label, part.value])).toEqual([
       ['Queued', 5],

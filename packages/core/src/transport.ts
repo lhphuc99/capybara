@@ -50,7 +50,8 @@ export class Connection {
   private readonly maxDelay: number;
 
   constructor(
-    private readonly url: string,
+    /** Can change before `start`, or for the next time it connects. */
+    public url: string,
     private readonly factory: SocketFactory,
     private readonly handlers: ConnectionHandlers,
     options: ReconnectOptions = {},

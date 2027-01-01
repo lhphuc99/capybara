@@ -18,6 +18,7 @@ import type {
   PerfSamplesPayload,
   PerfScript,
   PerfShiftPayload,
+  PerfTaskPayload,
   PerfSource,
   PerfTimingPayload,
   ScriptPosition,
@@ -42,7 +43,8 @@ export type PerfEvent =
   | EventOf<'perf.samples'>
   | EventOf<'perf.profile'>
   | EventOf<'perf.page'>
-  | EventOf<'perf.presses'>;
+  | EventOf<'perf.presses'>
+  | EventOf<'perf.task'>;
 
 /** Epoch ms of page time 0, by the page's two clocks as the entry was sent; from SDKs since 0.12. */
 interface Dated {
@@ -121,10 +123,13 @@ export function placeToLocate(place: CodePlace): { key: string; position: Script
 /** `src/App.tsx:42:7`, or the file alone where no line is known, as Vue keeps none. */
 export const placeText = ({ file, line, column }: Pick<SourcePosition, 'file' | 'line' | 'column'>) => (line > 0 ? `${file}:${line}:${column}` : file);
 
+/** `thread`: a key of `SessionModel.threads`. */
+export type PerfTaskEntry = PerfTaskPayload & Recorded & { thread?: string };
+
 export type PerfPageEntry = PerfPagePayload & Recorded;
 export type PerfPressEntry = PerfPressesPayload['presses'][number] & { seq: number };
 
-export type PerfListKind = 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles' | 'presses';
+export type PerfListKind = 'tasks' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles' | 'presses';
 
 export interface PerfSlice {
   env: Partial<Record<PerfSource, PerfEnvEntry>>;
@@ -141,6 +146,8 @@ export interface PerfSlice {
   /** Every press, quick ones too, oldest first: what a baseline knows an interaction done again by. */
   presses: PerfPressEntry[];
   samples: PerfSampleEntry[];
+  /** What the page's workers did for long, oldest first. */
+  tasks: PerfTaskEntry[];
   /** Entries the app dropped to its rate limits, by list. */
   skipped: Partial<Record<PerfListKind, number>>;
 }
@@ -199,6 +206,7 @@ export function emptyPerfSlice(): PerfSlice {
     profiles: [],
     presses: [],
     samples: [],
+    tasks: [],
     skipped: {},
   };
 }
@@ -292,6 +300,8 @@ export function applyPerfEvent(
       return pushEntry(slice, owned, 'shifts', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.shifts);
     case 'perf.frame':
       return pushEntry(slice, owned, 'frames', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.frames);
+    case 'perf.task':
+      return pushEntry(slice, owned, 'tasks', { ...event.payload, ...(event.thread && { thread: event.thread }) }, { seq: event.seq, ts: event.ts, ...dated }, max.timings);
     case 'perf.timing':
       return pushEntry(slice, owned, 'timings', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.timings);
     case 'perf.resources': {
@@ -473,6 +483,7 @@ export function overlapping(slice: PerfSlice, start: number, end: number) {
     commits: slice.commits.filter((commit) => within(commit.start, Math.max(commit.duration, 0.1))),
     shifts: slice.shifts.filter((shift) => shift.start >= start && shift.start <= end),
     resources: slice.resources.filter((resource) => within(resource.start, Math.max(resource.duration, 0.1))),
+    tasks: slice.tasks.filter((task) => within(task.start, task.duration)),
   };
 }
 
@@ -924,7 +935,7 @@ function editableList<K extends PerfListKind | 'navigations' | 'samples'>(slice:
   return copy;
 }
 
-function pushEntry<K extends 'shifts' | 'frames' | 'timings'>(
+function pushEntry<K extends 'shifts' | 'frames' | 'timings' | 'tasks'>(
   slice: PerfSlice,
   owned: WeakSet<object>,
   key: K,
