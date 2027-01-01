@@ -26,6 +26,7 @@ import {
   type EventOf,
   type EventPayloads,
   type LatestVersions,
+  type MockBook,
   type PerfAction,
   type PerfBaseline,
   type ServerInfo,
@@ -38,6 +39,7 @@ import {
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { checkUrl, diagnoseRequest, urlFromHere } from './diagnose.js';
 import { openInEditor } from './editor.js';
+import { createMocks } from './mocks.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
 import { createSiteMapper, siteIgnorePatterns, type SiteContext } from './sites.js';
@@ -112,6 +114,14 @@ export interface ServerOptions {
    * sessions start out disconnected; an app that reconnects carries on in its own, sending only what it is missing.
    */
   sessions?: RecordedSession[];
+  /** What that server kept of apps (`kept()`). */
+  kept?: KeptOfApps;
+}
+
+/** What a server keeps of an app through its sessions, by `perfAppKey`. */
+export interface KeptOfApps {
+  baselines: Record<string, PerfBaseline>;
+  mocks: Record<string, MockBook>;
 }
 
 /** A session as a server recorded it, for another server to take over. */
@@ -170,6 +180,8 @@ export interface CapybaraServer {
   setFlutterAttach(attach: ((uri: string) => Promise<{ appName: string }>) | undefined): void;
   /** The sessions it keeps, oldest first, for a server that takes over from it (`ServerOptions.sessions`). */
   recorded(): RecordedSession[];
+  /** What it keeps of apps, for the same server (`ServerOptions.kept`). */
+  kept(): KeptOfApps;
   /**
    * A second source for a session an app opened, numbered after the app's events; undefined when there is no such
    * session. Only code in this process can join: apps on the network reach `/client`, where one socket owns a session.
@@ -180,6 +192,8 @@ export interface CapybaraServer {
   setChrome(control: ChromeControl | undefined): void;
   /** What slows a session's page down and watches it; undefined once it no longer can, as when the page went. */
   setPerfControl(sessionId: string, control: PerfControl | undefined): void;
+  /** What applies an app's mock rules to a session from outside its page: called now and whenever they change, until it is undefined. */
+  setMockControl(sessionId: string, apply: ((book: MockBook) => void) | undefined): void;
 }
 
 /** A source that joined a session, answering the commands of its plugins. */
@@ -310,7 +324,12 @@ export function createServer(options: ServerOptions): CapybaraServer {
   /** Whether each viewer is on this machine, so others can be let go when remote UI is turned off. */
   const localViewers = new WeakMap<WebSocket, boolean>();
   /** What each app measured when its baseline was taken, by `perfAppKey`; kept while the server runs. */
-  const baselines = new Map<string, PerfBaseline>();
+  const baselines = new Map<string, PerfBaseline>(Object.entries(options.kept?.baselines ?? {}));
+  const mockControls = new Map<string, (book: MockBook) => void>();
+  const mocks = createMocks((app, book) => {
+    broadcast({ t: 'mocks', app, ...book });
+    for (const session of sessions.values()) if (perfAppKey(session.info) === app) sendMocks(session);
+  }, options.kept?.mocks);
   const hinted = new Set<string>();
   // Whoever tried probably sits at this computer too, and may not know about --remote-ui.
   const refused = (req: http.IncomingMessage) => {
@@ -432,9 +451,16 @@ export function createServer(options: ServerOptions): CapybaraServer {
     edit: viewer !== undefined && localViewers.get(viewer) === true,
     ...(options.log && viewer !== undefined && localViewers.get(viewer) === true && { log: options.log }),
     clear: [...CLEAR_SCOPES],
+    mock: viewer !== undefined && localViewers.get(viewer) === true,
     // The browser is the person's own: other devices are not told it is there.
     ...(chrome && viewer !== undefined && localViewers.get(viewer) === true && { chrome: chrome.control.status() }),
   });
+
+  const sendMocks = (session: Session) => {
+    const book = mocks.of(perfAppKey(session.info));
+    mockControls.get(session.info.id)?.(book);
+    if (session.socket && session.info.plugins?.includes('mock')) send(session.socket, { t: 'mocks', ...book });
+  };
 
   const broadcastServer = () => {
     for (const viewer of viewers) if (viewer.readyState === WebSocket.OPEN) send(viewer, { t: 'server', server: serverInfo(viewer) });
@@ -648,7 +674,10 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const store = (session: Session, fresh: CapybaraEvent[]) => {
     const stored = fresh.map((event) => ({ ...event, seq: ++session.seq }));
     for (const event of stored) keep(session, event);
-    for (const event of stored) if (event.kind === 'code.site') mapSite(session, event.payload);
+    for (const event of stored) {
+      if (event.kind === 'code.site') mapSite(session, event.payload);
+      else if (event.kind === 'network.mock' && event.payload?.action !== 'skipped') mocks.used(perfAppKey(session.info), event.payload?.rule);
+    }
     trimTo(session.events, maxEvents);
     trimTo(session.state.events, maxStateEvents);
     trimTo(session.perf.events, maxPerfEvents);
@@ -694,6 +723,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
         const info = message.session;
         session = attach(Number.isFinite(info.startedAt) ? info : { ...info, startedAt: Date.now() }, ws, address);
         send(ws, { t: 'welcome', lastSeq: session.lastSeq });
+        // Sent without rules too: a page that kept some from before its reload learns here which still hold.
+        sendMocks(session);
         return;
       }
       const current = session;
@@ -896,6 +927,24 @@ export function createServer(options: ServerOptions): CapybaraServer {
     send(viewer, { t: 'result', id: message.id, ok: true, result: baseline });
   };
 
+  // It changes what the app gets, so it is for this computer only; the apps themselves have no way to ask for it.
+  const mock = (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'mock' }>) => {
+    const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
+    if (!localViewers.get(viewer)) return fail('Only the computer Capybara runs on can mock requests');
+    const session = sessions.get(message.sessionId);
+    if (!session) return fail('This session is gone');
+    // Rules already there can be taken away whatever reads the app now.
+    if (message.op === 'set' && !withJoinedPlugins(session).plugins?.includes('mock')) {
+      return fail('Nothing that reads this app can mock its requests: update its Capybara SDK, or open the page through Chrome');
+    }
+    try {
+      const rule = mocks.apply(perfAppKey(session.info), message);
+      send(viewer, { t: 'result', id: message.id, ok: true, ...(rule && { result: rule }) });
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const edit = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'edit' }>) => {
     const fail = (error: string) => send(viewer, { t: 'result', id: message.id, ok: false, error });
     // It acts on this computer, as stopping the server does.
@@ -947,7 +996,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const acceptViewer = (ws: WebSocket) => {
     watch(ws);
     viewers.add(ws);
-    send(ws, { t: 'init', server: serverInfo(ws), sessions: [...sessions.values()].map(meta), ...(baselines.size > 0 && { baselines: Object.fromEntries(baselines) }) });
+    send(ws, { t: 'init', server: serverInfo(ws), sessions: [...sessions.values()].map(meta), ...(baselines.size > 0 && { baselines: Object.fromEntries(baselines) }), mocks: mocks.all() });
 
     ws.on('message', (raw) => {
       const message = parse<ViewerToServer>(raw);
@@ -982,6 +1031,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
           break;
         case 'baseline':
           setBaseline(ws, message);
+          break;
+        case 'mock':
+          mock(ws, message);
           break;
         case 'clear': {
           const session = sessions.get(message.sessionId);
@@ -1092,6 +1144,14 @@ export function createServer(options: ServerOptions): CapybaraServer {
       else perfControls.delete(sessionId);
     },
 
+    setMockControl(sessionId, apply) {
+      if (apply) {
+        mockControls.set(sessionId, apply);
+        const info = sessions.get(sessionId)?.info;
+        if (info) apply(mocks.of(perfAppKey(info)));
+      } else mockControls.delete(sessionId);
+    },
+
     setChrome(control) {
       if (chrome?.control === control) return;
       chrome?.unsubscribe();
@@ -1108,6 +1168,8 @@ export function createServer(options: ServerOptions): CapybaraServer {
         lastSeen: s.lastSeen,
         ...(s.address && { address: s.address }),
       })),
+
+    kept: () => ({ baselines: Object.fromEntries(baselines), mocks: mocks.all() }),
 
     join(sessionId, joinOptions) {
       const session = sessions.get(sessionId);

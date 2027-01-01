@@ -8,6 +8,9 @@ import {
   type CapybaraEvent,
   type ClearScope,
   type CommandResult,
+  type MockBook,
+  type MockOp,
+  type MockRule,
   type NetworkDiagnosis,
   type PerfAction,
   type PerfBaseline,
@@ -41,6 +44,8 @@ export class ViewerConnection {
   private readonly sessions = new Map<string, SessionMeta>();
   /** The performance baseline of each app that has one, by `perfAppKey`. */
   private readonly baselines = new Map<string, PerfBaseline>();
+  /** The mock rules of each app that has some, by `perfAppKey`. */
+  private mocks: Record<string, MockBook> = {};
   private readonly results = new Map<string, (result: CommandResult) => void>();
   private readonly histories = new Map<string, Array<{ resolve: (events: CapybaraEvent[]) => void; reject: (error: Error) => void }>>();
   /** Parts of histories that have more to come. */
@@ -164,6 +169,16 @@ export class ViewerConnection {
     return this.baselines.get(perfAppKey(info));
   }
 
+  async mocksOf(info: SessionInfo): Promise<MockBook> {
+    await this.open();
+    return this.mocks[perfAppKey(info)] ?? { rules: [] };
+  }
+
+  /** Changes the mock rules of the session's app, and returns the rule `set` kept. */
+  mock(sessionId: string, op: MockOp): Promise<MockRule | undefined> {
+    return this.request((id) => ({ t: 'mock', id, sessionId, ...op }), TIMEOUT_MS);
+  }
+
   /** Keeps what the session measures now as its app's baseline and returns it, or forgets the one kept. */
   takeBaseline(sessionId: string, clear = false): Promise<PerfBaseline | undefined> {
     return this.request((id) => ({ t: 'baseline', id, sessionId, ...(clear && { clear: true as const }) }), TIMEOUT_MS);
@@ -250,6 +265,7 @@ export class ViewerConnection {
           for (const session of message.sessions) this.sessions.set(session.info.id, session);
           this.baselines.clear();
           for (const [app, baseline] of Object.entries(message.baselines ?? {})) this.baselines.set(app, baseline);
+          this.mocks = { ...message.mocks };
           resolve();
         } else {
           this.receive(message);
@@ -296,6 +312,11 @@ export class ViewerConnection {
         if (message.baseline) this.baselines.set(message.app, message.baseline);
         else this.baselines.delete(message.app);
         break;
+      case 'mocks': {
+        const { t: _, app, ...book } = message;
+        this.mocks[app] = book;
+        break;
+      }
       case 'session':
         this.sessions.set(message.session.info.id, message.session);
         for (const watcher of [...this.sessionWatchers]) watcher(message.session);

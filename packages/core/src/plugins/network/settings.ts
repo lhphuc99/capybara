@@ -2,6 +2,7 @@ import { MAX_BODY_SIZE } from '@capybara-devtools/protocol';
 import { bridgeRecordsNetwork } from '../../bridge.js';
 import type { CallSites } from '../../call-sites.js';
 import { failureExplainer, type FailureExplainer } from './failure.js';
+import type { Mocks } from './mock.js';
 import type { RequestTiming } from './timing.js';
 
 export interface NetworkPluginOptions {
@@ -37,6 +38,11 @@ export interface NetworkPluginOptions {
   images?: boolean | 'all';
   /** Tell where in the app's code each request, WebSocket and EventSource was made. Default true. */
   callSites?: boolean;
+  /**
+   * Let Capybara answer, change, delay, fail or block requests as the mock rules set in it say. Nothing is mocked until
+   * someone sets a rule there. Default true, and false in a production build, where `true` turns it on.
+   */
+  mock?: boolean;
 }
 
 export interface Settings {
@@ -49,6 +55,7 @@ export interface Settings {
   sites?: CallSites;
   /** Capybara's Chrome bridge records fetch and XHR now: requests that reach the network are left to it. */
   yielded(): boolean;
+  mocks?: Mocks;
 }
 
 export function resolveSettings(options: NetworkPluginOptions): Settings {

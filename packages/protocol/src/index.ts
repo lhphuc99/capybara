@@ -1,3 +1,4 @@
+import type { MockAction, MockBook, MockOp } from './mock.js';
 import type { PerfBaseline } from './perf-model.js';
 import type { PerfRenderWhy } from './render-why.js';
 import { isPubPackage, type LatestVersions } from './versions.js';
@@ -233,6 +234,20 @@ export interface NetworkHop {
   duration: number;
   cookies?: NetworkCookie[];
   setCookies?: NetworkSetCookie[];
+}
+
+/**
+ * A mock rule changed what the app gets for a request. Sent once the rule applies, so a request it holds back says so
+ * while it waits; `skipped` when it could not apply, with `why`.
+ */
+export interface NetworkMockPayload {
+  /** The request's `network.request` id. */
+  id: string;
+  rule: string;
+  action: MockAction | 'skipped';
+  /** The rule as it was then (`ruleSummary`), as it may be changed or gone when this is read. */
+  label: string;
+  why?: string;
 }
 
 /** A redirect the browser followed, in order; the last answer is the request's `network.response`. */
@@ -1070,6 +1085,7 @@ export interface EventPayloads {
   'network.redirect': NetworkRedirectPayload;
   'network.preflight': NetworkPreflightPayload;
   'network.extra': NetworkExtraPayload;
+  'network.mock': NetworkMockPayload;
   'ws.connect': WebSocketConnectPayload;
   'ws.open': WebSocketOpenPayload;
   'ws.message': WebSocketMessagePayload;
@@ -1326,6 +1342,8 @@ export type ServerToClient =
   | { t: 'welcome'; lastSeq: number }
   /** `local`: the viewer that asked runs on the server's computer, which Capybara's Chrome bridge requires to change cookies. */
   | { t: 'command'; id: string; plugin: string; method: string; params?: unknown; local?: true }
+  /** The app's mock rules, after `welcome` and whenever they change; for SDKs with the plugin `mock`. */
+  | ({ t: 'mocks' } & MockBook)
   | { t: 'reject'; reason: string };
 
 export interface SessionMeta {
@@ -1386,6 +1404,11 @@ export interface ServerInfo {
    * this computer are told, as only they may use it. Missing from older servers and with `--no-chrome`.
    */
   chrome?: ChromeStatus;
+  /**
+   * The server keeps mock rules, and this viewer may change them: only viewers on this computer may, the others read
+   * them (`mocks`). Missing from older servers.
+   */
+  mock?: boolean;
 }
 
 /** The Chrome Capybara reads pages through, as `ServerInfo.chrome` tells a viewer on this computer. */
@@ -1523,12 +1546,20 @@ export type ViewerToServer =
    * this computer and answers with a CommandResult.
    */
   | { t: 'chrome'; id: string; action: ChromeAction }
+  /**
+   * Change the mock rules of the session's app (`perfAppKey`), which go on through its reloads. The server takes it only
+   * from a viewer on this computer and for apps with the plugin `mock`, answers with a CommandResult whose `result` is
+   * the rule for `set`, and tells every viewer with a `mocks` message.
+   */
+  | ({ t: 'mock'; id: string; sessionId: string } & MockOp)
   /** Answered with a `CommandResult`; for sessions whose page Capybara reads through the DevTools protocol. */
   | { t: 'perf'; id: string; sessionId: string; action: PerfAction };
 
 export type ServerToViewer =
-  /** `baselines` are the performance baselines kept, by `perfAppKey`; missing from older servers. */
-  | { t: 'init'; server: ServerInfo; sessions: SessionMeta[]; baselines?: Record<string, PerfBaseline> }
+  /** `baselines` are the performance baselines kept and `mocks` the mock rules, by `perfAppKey`; missing from older servers. */
+  | { t: 'init'; server: ServerInfo; sessions: SessionMeta[]; baselines?: Record<string, PerfBaseline>; mocks?: Record<string, MockBook> }
+  /** The mock rules of an app changed: all of them as they are now. */
+  | ({ t: 'mocks'; app: string } & MockBook)
   /** The baseline of an app was set, or cleared (null). */
   | { t: 'baseline'; app: string; baseline: PerfBaseline | null }
   /** Sent when the server info changes after `init`, e.g. once the npm lookup is done. */
@@ -1546,6 +1577,7 @@ export * from './dart-stack.js';
 export * from './js-stack.js';
 export * from './keys.js';
 export * from './limits.js';
+export * from './mock.js';
 export * from './moment.js';
 export * from './network-groups.js';
 export * from './operation.js';

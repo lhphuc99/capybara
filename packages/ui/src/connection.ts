@@ -7,6 +7,8 @@ import {
   type StorageAdapterInfo,
   type ChromeAction,
   type CommandResult,
+  type MockOp,
+  type MockRule,
   type NetworkDiagnosis,
   type PerfAction,
   type PerformanceCommands,
@@ -189,6 +191,11 @@ export function editSource(sessionId: string, position: SourcePosition): Promise
 /** Slows the session's page down, or watches it, through Capybara's DevTools connection to it; rejects with why it could not. */
 export function perfAction<T = unknown>(sessionId: string, action: PerfAction): Promise<T> {
   return request((id) => ({ t: 'perf', id, sessionId, action }), 10_000);
+}
+
+/** Changes the mock rules of the session's app; rejects with why it could not. `set` answers with the rule as it was kept. */
+export function mockCommand(sessionId: string, op: MockOp): Promise<MockRule | undefined> {
+  return request((id) => ({ t: 'mock', id, sessionId, ...op }), 5_000);
 }
 
 /** Keeps what the session measures now as its app's baseline, or forgets the one kept; rejects with why it could not. */

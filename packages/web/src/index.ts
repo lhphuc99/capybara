@@ -3,7 +3,7 @@ import { MAX_BODY_SIZE, STORAGE_PREVIEW_LENGTH, STORAGE_VALUE_LENGTH } from '@ca
 import type { ReaderTools } from './storage-providers.js';
 import { windowErrorsPlugin } from './errors.js';
 import { webPerformance } from './performance.js';
-import { cookieStorage, webStorage } from './storage.js';
+import { cookieStorage, mockStore, webStorage } from './storage.js';
 
 export const SDK_VERSION = '0.11.1';
 
@@ -74,7 +74,18 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     storageProviders: options.storage === false ? undefined : defaultProviders(storageOptions(options)),
     performance: webPerformance(production, [...DEV_SERVER_NOISE, ...metroSockets()]),
     reload: () => window.location.reload(),
+    // A chunk of its own, loaded once there is a rule: most pages never have one.
+    mocks: { answers: () => import('./mock-answers.js'), store: sessionMocks() },
   }));
+}
+
+/** Reading `sessionStorage` throws in a sandboxed iframe and where site data is blocked. */
+function sessionMocks() {
+  try {
+    return mockStore(window.sessionStorage);
+  } catch {
+    return undefined;
+  }
 }
 
 function storageOptions(options: InitOptions): StorageOptions {

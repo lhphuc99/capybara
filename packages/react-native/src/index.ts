@@ -3,6 +3,7 @@ import type { DeviceInfo, Platform as CapybaraPlatform } from '@capybara-devtool
 import { DevSettings, NativeModules, Platform } from 'react-native';
 import { errorUtilsPlugin } from './errors.js';
 import { imagesPlugin } from './images.js';
+import { mockAnswers } from './mock-xhr.js';
 import { devToolSockets, hostFromUrl, portFromUrl } from './host.js';
 
 export const SDK_VERSION = '0.11.1';
@@ -25,6 +26,7 @@ export interface InitOptions extends CommonInitOptions {
 }
 
 export function init(options: InitOptions = {}): CapybaraClient | undefined {
+  const answers = mockAnswers();
   // Release builds set __DEV__ to false.
   return initClient(options, !__DEV__, () => ({
     host: defaultHost(),
@@ -40,6 +42,7 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     // Registered even when empty so the UI can explain how to add adapters.
     storage: options.storage ?? [],
     reload: reloader(),
+    ...(answers && { mocks: { answers: () => answers } }),
     images: images(),
     // Only Hermes needs it: JavaScriptCore, which older apps run, formats stacks cheaply enough.
     ...(isHermes() && { stackKeyer: hermesKeyer }),

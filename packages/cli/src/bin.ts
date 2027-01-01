@@ -8,7 +8,7 @@ import { CLI_PACKAGE, DEFAULT_PORT, isNewerVersion, type ServerInfo } from '@cap
 import { reverseAndroidPorts } from './adb.js';
 import { startChromeBridge, type ChromeBridge } from './chrome.js';
 import { openInRunningChrome } from './chrome-remote.js';
-import { BACKGROUND_LOG, receiveSessions, reportStarted, startInBackground, type Handover } from './background.js';
+import { BACKGROUND_LOG, receiveHandover, reportStarted, startInBackground, type Handover } from './background.js';
 import { isLoopbackVmUri, redactVmUri } from './flutter-discovery.js';
 import { startFlutterBridge, type FlutterBridge } from './flutter.js';
 import { DEFAULT_METRO_PORTS, startMetroBridge, type MetroBridge } from './metro.js';
@@ -158,7 +158,7 @@ const checkLatest = async () => {
 const remoteUi = remoteUiFrom(process.env, values['remote-ui']);
 const uiDir = fileURLToPath(new URL('./ui/', import.meta.url));
 // What the CLI in a terminal recorded, when it moves here on b.
-const recorded = await receiveSessions();
+const handover = await receiveHandover();
 let started: Started;
 try {
   started = await startOrReuse({
@@ -174,7 +174,8 @@ try {
       console.log('  Stopped by capybara stop.\n');
       shutdown();
     },
-    sessions: recorded,
+    sessions: handover?.sessions,
+    kept: handover?.kept,
     log: backgroundLog,
   });
 } catch (error) {
@@ -282,7 +283,7 @@ async function moveToBackground() {
   // same port, as apps know only that one, also when --port 0 picked it. The page --chrome opened is open already.
   const args = [...withoutOption(process.argv.slice(2), '--chrome'), '--background', '--no-open', '--port', String(started.port)];
   // Apps with the SDK go on sending here meanwhile, and send it again to the new server, from where it took over.
-  await runInBackground(args, { sessions: server.recorded(), release: () => server.close() });
+  await runInBackground(args, { sessions: server.recorded(), kept: server.kept(), release: () => server.close() });
 }
 
 /** Starts the server in a process of its own, then exits as that process did, with what it printed. */

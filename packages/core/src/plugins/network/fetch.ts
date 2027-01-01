@@ -5,9 +5,13 @@ import { reachesNetwork } from '../../bridge.js';
 import { absoluteUrl, findHeader, headersToRecord, isTextual, previewRequestBody, textPreview } from './body.js';
 import { cutOf, forwardResponse, watchBody } from './stream.js';
 import type { Explanation } from './failure.js';
+import type { MockAnswers } from './mock.js';
 import type { Settings } from './settings.js';
 
 export type FetchFunction = ((...args: unknown[]) => unknown) & { polyfill?: unknown };
+
+/** Said of a request whose rule came to nothing as the SDK could not load what applies it. */
+export const NOT_LOADED = 'The part of the Capybara SDK that answers requests did not load.';
 
 /** A body still arriving after this long, e.g. a long poll or a slow answer, is sent in parts as it comes. */
 const STREAM_AFTER_MS = 500;
@@ -39,6 +43,7 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
       return original.call(globalThis, input, init);
     }
 
+    const rule = settings.mocks?.take(request);
     // Taken here, where the app's call is one frame up: this patch.
     const site = settings.sites?.take('request', 1).site;
     const id = randomId();
@@ -55,11 +60,32 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
     });
     // Often the page's last request: sent now, it is recorded before the page goes.
     if (request.keepalive) ctx.flush?.();
-    settings.timing?.track(id, request.url, start);
+    // A made-up answer: the browser times none, and has no reason of its own to find for a failure.
+    let madeUp = rule !== undefined && rule.action !== 'modify' && rule.action !== 'delay';
+    if (!madeUp) settings.timing?.track(id, request.url, start);
 
     let promise: Promise<Response>;
     try {
-      promise = original.call(globalThis, input, init);
+      if (rule) {
+        settings.mocks!.mark(ctx, id, rule);
+        const call = {
+          ...request,
+          send: () => original.call(globalThis, input, init),
+          check: () => void (typeof Request === 'function' && new Request(input, init)),
+        };
+        const mocks = settings.mocks!;
+        const skip = (why: string) => {
+          madeUp = false;
+          mocks.mark(ctx, id, rule, why);
+        };
+        promise = Promise.resolve(mocks.answers()).then(
+          (answers: MockAnswers) => answers.fetch(rule, call, mocks, skip),
+          () => {
+            skip(NOT_LOADED);
+            return call.send();
+          },
+        );
+      } else promise = original.call(globalThis, input, init);
     } catch (error) {
       ctx.emit('network.error', { id, message: errorMessage(error), duration: now() - start });
       throw error;
@@ -81,7 +107,7 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
           const aborted = (error as { name?: string } | null)?.name === 'AbortError';
           const fail = (explanation: Explanation) =>
             ctx.emit('network.error', { id, duration, aborted, ...explanation, message: explanation.message ?? errorMessage(error) });
-          if (aborted) fail({});
+          if (aborted || madeUp) fail({});
           else settings.failures.explain(request.url, request.credentials, fail);
         } catch {
           // never surface SDK failures to the app

@@ -4,6 +4,7 @@ import type { Plugin } from '../client.js';
 import { hookEventSource } from './eventsource.js';
 import { patchBeacon } from './network/beacon.js';
 import { isXhrFetch, patchFetch } from './network/fetch.js';
+import type { Mocks } from './network/mock.js';
 import { resolveSettings, type NetworkPluginOptions } from './network/settings.js';
 import { requestTiming } from './network/timing.js';
 import { patchXhr } from './network/xhr.js';
@@ -14,11 +15,12 @@ export type { NetworkPluginOptions } from './network/settings.js';
 /** Vite's dev server channel. */
 const DEV_TOOL_PROTOCOLS = ['vite-hmr', 'vite-ping'];
 
-export function networkPlugin(options: NetworkPluginOptions = {}): Plugin {
+export function networkPlugin(options: NetworkPluginOptions = {}, mocks?: Mocks): Plugin {
   return {
     name: 'network',
     setup(ctx) {
       const settings = resolveSettings(options);
+      if (mocks) settings.mocks = mocks;
       const ignoreUrls = (options.ignoreUrls ?? []).map((pattern) =>
         typeof pattern === 'string' ? pattern : { source: pattern.source, flags: pattern.flags },
       );

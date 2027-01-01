@@ -3,6 +3,18 @@ import type { StorageOp } from '@capybara-devtools/protocol';
 
 type Listener = (op: StorageOp, key?: string) => void;
 
+/** The SDK's own entry in Session Storage: the mock rules for the page's next load. Not the app's, so it is never shown. */
+const MOCKS_KEY = '__capybara_mocks__';
+
+/** Keeps the mock rules as long as the tab, past the patches that tell Capybara of the app's own writes. */
+export function mockStore(storage: Storage) {
+  const { getItem, setItem, removeItem } = Storage.prototype;
+  return {
+    read: () => getItem.call(storage, MOCKS_KEY),
+    write: (text: string | null) => (text === null ? removeItem.call(storage, MOCKS_KEY) : setItem.call(storage, MOCKS_KEY, text)),
+  };
+}
+
 const listeners = new Map<Storage, Set<Listener>>();
 let prototypePatched = false;
 
@@ -47,7 +59,7 @@ export function webStorage(storage: Storage, id: string, label: string): Storage
       const keys: string[] = [];
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
-        if (key !== null) keys.push(key);
+        if (key !== null && key !== MOCKS_KEY) keys.push(key);
       }
       return keys;
     },
@@ -62,7 +74,7 @@ export function webStorage(storage: Storage, id: string, label: string): Storage
       bucket.add(onChange);
       // Writes from other tabs only show up as `storage` events.
       const onStorageEvent = (event: StorageEvent) => {
-        if (event.storageArea !== storage) return;
+        if (event.storageArea !== storage || event.key === MOCKS_KEY) return;
         if (event.key === null) onChange('clear');
         else onChange(event.newValue === null ? 'remove' : 'set', event.key);
       };

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getActiveClient, initClient } from '@capybara-devtools/core';
 import { cookieStorage, init, webStorage } from '../src/index.js';
+import { mockStore } from '../src/storage.js';
 
 vi.mock('@capybara-devtools/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@capybara-devtools/core')>();
@@ -86,6 +87,22 @@ describe('webStorage', () => {
     storage.setItem('after', '1');
     expect(onChange).toHaveBeenCalledTimes(3);
     vi.unstubAllGlobals();
+  });
+});
+
+describe('the mock rules kept for the next load', () => {
+  it('are in Session Storage without being shown or told of as the app’s', () => {
+    sessionStorage.clear();
+    const adapter = webStorage(sessionStorage, 'sessionStorage', 'Session Storage');
+    const changes: unknown[] = [];
+    const stop = adapter.watch!((...change) => changes.push(change));
+    const store = mockStore(sessionStorage);
+    store.write('{"rules":[]}');
+    sessionStorage.setItem('draft', 'mine');
+    expect([store.read(), sessionStorage.length, adapter.keys(), changes]).toEqual(['{"rules":[]}', 2, ['draft'], [['set', 'draft']]]);
+    store.write(null);
+    expect([store.read(), sessionStorage.length]).toEqual([null, 1]);
+    stop();
   });
 });
 
