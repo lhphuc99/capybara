@@ -1,4 +1,4 @@
-import { overlapping, perfRowKey, type PerfTimingEntry } from '@capybara-devtools/protocol';
+import { overlapping, perfRowKey, rendererName, type PerfTimingEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { JsonTree } from '../../components/JsonTree';
@@ -113,7 +113,7 @@ function TimingDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfTi
             <JsonTree value={entry.detail} expandDepth={2} />
           </section>
         )}
-        {commits.length > 0 && <ComponentsSection commits={commits} title="React rendered meanwhile" />}
+        {commits.length > 0 && <ComponentsSection commits={commits} title={`${rendererName(commits)} rendered meanwhile`} />}
       </div>
     </>
   );

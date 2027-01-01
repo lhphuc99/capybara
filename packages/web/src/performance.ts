@@ -22,7 +22,10 @@ export function webPerformance(production: boolean, ignore: RegExp[]): Performan
         vitals: { onCLS, onFCP, onINP, onLCP, onTTFB },
         serialize: options.serialize,
         react: true,
+        ...(options.readers && { readers: options.readers }),
       }),
+    // A chunk of its own, loaded once the page shows one: pages of React need none of it.
+    frameworks: () => import('./frameworks.js'),
     monitor: pageMonitor,
     highlight,
     // 10 ms is the shortest Chrome takes; 3,000 samples is 30 s, and the sampler swaps profilers before that.

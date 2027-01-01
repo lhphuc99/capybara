@@ -128,6 +128,21 @@ describe('what to fix', () => {
     expect(rulesOf(check([click(5_000, 5, 100, 50)]))).toEqual([]);
   });
 
+  it('speaks of the framework that rendered, and its own way to render less', () => {
+    const advice = (framework?: 'vue' | 'angular') => {
+      const facts = check([click(8_000, 10, 360, 50), event('perf.render', { commits: [{ ...(framework && { framework }), start: 8_100, duration: 236, components: [{ name: 'ProductRow', self: 120, total: 160, count: 3_000 }] }] })], { production: false });
+      return { processing: find(facts, 'inp-processing'), rerender: find(facts, 'rerender') };
+    };
+    expect(advice().rerender.fix[0]).toContain('Wrap ProductRow in memo');
+    const vue = advice('vue');
+    expect(vue.processing.why).toContain('Vue renders for 236 ms');
+    expect(vue.processing.caveat).toContain('Vue’s development build');
+    expect(vue.rerender.fix[0]).toContain('so its props stay the same and Vue skips it');
+    const angular = advice('angular');
+    expect(angular.rerender.fix[0]).toContain('ChangeDetectionStrategy.OnPush');
+    for (const { processing, rerender } of [vue, angular]) expect(JSON.stringify([processing.fix, processing.why, processing.caveat, rerender.fix])).not.toMatch(/React|in memo\b|useCallback/);
+  });
+
   it('says why a component rendered that many times, from the updates the SDK looked at', () => {
     const rerender = (component: Record<string, unknown>) =>
       find(

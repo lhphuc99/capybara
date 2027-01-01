@@ -31,6 +31,7 @@ import { reveal } from '../../reveal';
 import { fill } from './charts';
 import { frameKey } from './Frames';
 import { interactionKey } from './Interactions';
+import { frameworkName } from '@capybara-devtools/protocol';
 import { commitKey } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey } from './Shifts';
@@ -42,7 +43,7 @@ const KIND_LABELS: Record<Exclude<TimelineLaneKind, 'resources'>, string> = {
   frames: 'Long frames',
   shifts: 'Layout shifts',
   interactions: 'Interactions',
-  commits: 'React',
+  commits: 'Renders',
   timings: 'Marks',
   changes: 'Actions',
   errors: 'Errors',
@@ -436,7 +437,7 @@ function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picke
     }
     case 'commits': {
       const commit = entry as PerfCommitEntry;
-      title = `React commit · ${formatMs(commit.duration)}`;
+      title = `${frameworkName(commit.framework)} commit · ${formatMs(commit.duration)}`;
       detail = commit.components.slice(0, 4).map((component) => `${component.name} ${formatMs(component.self)}`).join(', ');
       break;
     }

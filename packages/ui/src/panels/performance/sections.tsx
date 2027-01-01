@@ -8,6 +8,7 @@ import {
   type PerfScript,
   type ScriptView,
   type SourcePosition,
+  rendererName,
 } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import { axisTicks, fileOf, formatAt, formatMs, isInlineHandler, labelShift, scriptLabel, type ChartColor } from '../../perf';
@@ -22,8 +23,8 @@ export function WhyLabel({ why }: { why: PerfRenderWhy | undefined }) {
   return label ? <span className="pf-why-label">{label}</span> : null;
 }
 
-/** What React rendered in some commits, the most time of its own first. */
-export function ComponentsSection({ commits, title = 'React components', limit = 6 }: { commits: readonly PerfCommit[]; title?: string; limit?: number }) {
+/** What rendered in some commits, the most time of its own first. */
+export function ComponentsSection({ commits, title = `${rendererName(commits)} components`, limit = 6 }: { commits: readonly PerfCommit[]; title?: string; limit?: number }) {
   const totals = topComponents(commits, limit);
   if (totals.length === 0) return null;
   const max = totals[0]!.self;

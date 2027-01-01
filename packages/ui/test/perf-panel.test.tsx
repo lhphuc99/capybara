@@ -66,6 +66,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('a page of another framework', () => {
+  const env = (frameworks: object[], build = 'development') => event('perf.env', { source: 'sdk', build, timeOrigin: 1, frameworks } as never);
+  const loaded = () => event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:5173/', start: 0 } as never);
+  const pressed = () => event('perf.interaction', { id: 5, type: 'click', target: { selector: 'button#save', text: 'Save', component: 'App', handler: 'slowSave', source: { file: '/work/shop/src/App.vue', line: 0, column: 0 } }, start: 2_000, duration: 300, inputDelay: 2, processing: 280, presentation: 18 });
+
+  it('is spoken of by its name, and a place without a line by its file', async () => {
+    await render([env([{ name: 'vue', version: '3.5.49', renders: true }]), loaded(), pressed(), event('perf.render', { commits: [{ framework: 'vue', start: 2_010, duration: 120, components: [{ name: 'ListRow', self: 90, total: 90, count: 3_000 }] }] })]);
+    expect(container.textContent).toContain('render times are Vue’s');
+    await view('Interactions');
+    await click(all('.pf-body [role=option]').find((row) => row.textContent?.includes('button#save')));
+    expect(text('.pf-why-where')).toBe('slowSave in App · …/shop/src/App.vue');
+    expect(text('.pf-detail')).toContain('Vue rendered for 120 ms');
+    expect(text('.pf-detail')).toContain('Vue components');
+    expect(text('.pf-detail')).not.toContain('React');
+  });
+
+  it('says why it has no render times', async () => {
+    const note = 'Svelte does not say how long its components take to render.';
+    await render([env([{ name: 'svelte', version: '5', renders: false, note }]), loaded(), pressed()]);
+    await view('Renders');
+    expect(container.textContent).toContain(note);
+    expect(container.textContent).not.toContain('React');
+  });
+});
+
 describe('the Performance overview', () => {
   it('shows the Web Vitals of the page load with what each points at, and explains one when clicked', async () => {
     await render();
@@ -713,7 +738,7 @@ describe('the Performance timeline', () => {
       'Long frames',
       'Layout shifts',
       'Interactions',
-      'React',
+      'Renders',
       'Marks',
     ]);
     expect(boxes('Images').map((box) => box.textContent)).toEqual(['slow-image']);

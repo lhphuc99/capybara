@@ -1,4 +1,4 @@
-import { describeScript, overlapping, perfRowKey, type PerfFrameEntry, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { describeScript, overlapping, perfRowKey, rendererName, type PerfFrameEntry, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { AroundFold } from '../../components/Around';
 import { EmptyMessage } from '../../components/EmptyMessage';
@@ -164,7 +164,7 @@ function FrameDetail({ ctx, frame, onClose }: { ctx: PerfContext; frame: PerfFra
         )}
         <FunctionsSection ctx={ctx} from={frame.start} to={frame.start + frame.duration} />
         <ScriptsSection ctx={ctx} scripts={scripts} handler={readableName(interaction?.target?.handler, ctx.env?.build === 'production')} title="Scripts in the frame" />
-        {commits.length > 0 && <ComponentsSection commits={commits} title="React rendered" />}
+        {commits.length > 0 && <ComponentsSection commits={commits} title={`${rendererName(commits)} rendered`} />}
         <AroundFold sessionId={ctx.sessionId} anchor={{ tab: 'performance', list: 'frames', key: frameKey(frame) }} />
         <section className="section">
           <h3>Frame</h3>

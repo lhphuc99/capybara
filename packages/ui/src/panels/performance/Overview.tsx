@@ -20,7 +20,7 @@ import { Duration, HBar, PhaseBar, Sparkline } from './charts';
 import { frameDuring, frameKey } from './Frames';
 import { InsightsPanel } from './Insights';
 import { DeltaTag, interactionDelta, interactionKey, phaseMax } from './Interactions';
-import { componentKey, renderNote } from './Renders';
+import { componentKey, renderNote, rendererOf } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey, shiftTarget } from './Shifts';
 import { timingKey } from './Timings';
@@ -119,7 +119,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
           rows={components.length}
           note={lists.commits.length > 0 ? count(lists.commits.length, lists.commits.length === 1 ? 'commit' : 'commits') : undefined}
           onAll={open('renders')}
-          empty={renderNote(ctx) ?? 'No React renders over 1 ms yet.'}
+          empty={renderNote(ctx) ?? `No ${rendererOf(ctx)} renders over 1 ms yet.`}
         >
           {components.map((component) => (
             <button key={component.name} type="button" className="pf-prow pf-p-rn" onClick={() => ctx.open('renders', componentKey(component))}>
@@ -190,7 +190,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
       {/* Whose numbers these are: they are worth what their source is. */}
       <p className="pf-measured note">
         Web Vitals are measured in the page by Google’s web-vitals library, the way Chrome measures them, and rated against Google’s thresholds.
-        Interactions, frames, layout shifts and resources are the browser’s own timings; render times are React’s.
+        Interactions, frames, layout shifts and resources are the browser’s own timings; render times are {rendererOf(ctx)}’s.
         {sampling && ` ${sampling}`}
       </p>
     </div>

@@ -1,4 +1,5 @@
 import type { CodePlace, EventPayloads, PerfLcpElement, PerfPageImage, PerfShiftCause, PerfTarget } from '@capybara-devtools/protocol';
+import type { FrameworkReader } from './frameworks.js';
 
 export type PerfCollectorKind =
   | 'perf.navigation'
@@ -40,6 +41,8 @@ export interface ObserveOptions {
   serialize?: (value: unknown) => unknown;
   /** Read React's fiber of an interaction's target for its component and handler. */
   react: boolean;
+  /** What reads other frameworks (`readFrameworks`); empty until the page has one. */
+  readers?: readonly FrameworkReader[];
 }
 
 /**
@@ -245,6 +248,20 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     /** The nearest component above the element, for builds that do not say who wrote what. */
     nearest?: any;
   }
+  /** Of an element React did not make: what reads the framework that did, and what it took. */
+  interface Foreign {
+    reader: FrameworkReader;
+    taken: unknown;
+  }
+  const readOf = (element: any, type: string): Rendered | Foreign | undefined => {
+    const rendered = renderedOf(element, type);
+    if (rendered || !element || typeof element !== 'object') return rendered;
+    for (const reader of options.readers ?? []) {
+      const taken = reader.take(element, type);
+      if (taken !== undefined) return { reader, taken };
+    }
+    return undefined;
+  };
   const renderedOf = (element: any, type: string): Rendered | undefined => {
     if (!options.react || !element || typeof element !== 'object') return undefined;
     const first = fiberOf(element);
@@ -342,7 +359,9 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
    * which tells the app's code from a package's: a UI library's button is written by the library's component and
    * runs the library's handler, and neither says where in the app to look.
    */
-  const describe = (rendered: Rendered | undefined, pressed = true): Pick<PerfTarget, 'component' | 'handler' | 'source'> => {
+  const describe = (read: Rendered | Foreign | undefined, pressed = true): Pick<PerfTarget, 'component' | 'handler' | 'source'> => {
+    if (read && 'reader' in read) return read.reader.describe(read.taken);
+    const rendered = read;
     const found: Pick<PerfTarget, 'component' | 'handler' | 'source'> = {};
     if (!rendered) return found;
     const { chain } = rendered;
@@ -431,14 +450,14 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
 
   const lazyOf = (element: any): boolean => String(element.loading || element.getAttribute?.('loading') || '').toLowerCase() === 'lazy';
 
-  /** `rendered` is what was taken from React when the element was pressed; without it, React is read now. */
-  const targetOf = (node: any, type: string, rendered?: Rendered): PerfTarget | undefined => {
+  /** `rendered` is what was taken from the framework when the element was pressed; without it, it is read now. */
+  const targetOf = (node: any, type: string, rendered?: Rendered | Foreign): PerfTarget | undefined => {
     const hit = elementOf(node);
     const element = type === 'shift' ? hit : controlOf(hit);
     const selector = selectorOf(element);
     if (!selector) return undefined;
     // A handler can sit on an element inside the control, so React is read from what was hit.
-    const target: PerfTarget = { selector, ...describe(rendered ?? renderedOf(hit, type), type !== 'shift') };
+    const target: PerfTarget = { selector, ...describe(rendered ?? readOf(hit, type), type !== 'shift') };
     const text = textOf(element);
     if (text) target.text = text;
     return target;
@@ -519,7 +538,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
     type: string;
     time: number;
     target: any;
-    rendered?: Rendered;
+    rendered?: Rendered | Foreign;
   }
   const pressed: Press[] = [];
   const PRESSES = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup'];
@@ -543,7 +562,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
       const last = pressed[pressed.length - 1];
       // The events of one press hit the same element and look for the same handlers.
       const same = last !== undefined && last.target === target && HANDLERS[last.type] === HANDLERS[event.type];
-      const press = { type: event.type, time: event.timeStamp, target, rendered: same ? last.rendered : renderedOf(elementOf(target), event.type) };
+      const press = { type: event.type, time: event.timeStamp, target, rendered: same ? last.rendered : readOf(elementOf(target), event.type) };
       pressed.push(press);
       if (pressed.length > MAX_PRESSES) pressed.shift();
       if (sweep === undefined) sweep = setTimeout(forget, KEEP_PRESS_MS);
@@ -603,7 +622,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
         if (!item.target && node) item.target = targetOf(node, entry.name, press?.rendered);
         // Enter or Space on a button runs its click handler, which the names looked for at the key press miss.
         else if (entry.name === 'click' && item.target && !item.target.handler && node) {
-          const react = describe(press?.rendered ?? renderedOf(elementOf(node), 'click'));
+          const react = describe(press?.rendered ?? readOf(elementOf(node), 'click'));
           if (react.handler) Object.assign(item.target, react);
         }
       }
@@ -1018,7 +1037,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
   const paintedTarget = (node: unknown): string | undefined => {
     const selector = selectorOf(node);
     if (selector) {
-      const { component, source } = describe(renderedOf(elementOf(node), 'shift'), false);
+      const { component, source } = describe(readOf(elementOf(node), 'shift'), false);
       painted.delete(selector);
       painted.set(selector, { ...(component && { component }), ...(source && { source }) });
       // A page names a few as it loads, and a few more with each route.

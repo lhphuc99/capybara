@@ -1,8 +1,10 @@
 import type {
+  CodePlace,
   EventOf,
   PerfCommit,
   PerfEnvPayload,
   PerfFramePayload,
+  PerfFramework,
   PerfInteractionPayload,
   PerfMetricName,
   PerfMetricPayload,
@@ -18,6 +20,7 @@ import type {
   PerfShiftPayload,
   PerfSource,
   PerfTimingPayload,
+  ScriptPosition,
   SourcePosition,
 } from './index.js';
 import { PERF_MAX_NOT_RESTORED, PERF_MAX_PAGE_FONTS, PERF_MAX_PAGE_IMAGES } from './limits.js';
@@ -85,6 +88,38 @@ export interface PerfNavigationView {
   seq: number;
   origin?: number;
 }
+
+const FRAMEWORKS: Record<PerfFramework['name'] | 'react', string> = { react: 'React', vue: 'Vue', svelte: 'Svelte', angular: 'Angular' };
+export const frameworkName = (name: PerfFramework['name'] | undefined) => FRAMEWORKS[name ?? 'react'] ?? 'React';
+
+/** What rendered these, by name: `React`, or `React and Vue` on a page of both. */
+export function rendererName(commits: ReadonlyArray<Pick<PerfCommit, 'framework'>>): string {
+  return [...new Set(commits.map((commit) => frameworkName(commit.framework)))].join(' and ') || 'React';
+}
+
+/** Why there are no render times on a page, when a framework was seen that did not give them. */
+export function missingRenders(env: Pick<PerfEnvPayload, 'react' | 'frameworks' | 'notes' | 'build'> | undefined): string | undefined {
+  if (env?.react?.profiling || env?.frameworks?.some((one) => one.renders)) return undefined;
+  const other = env?.frameworks?.find((one) => one.note);
+  if (other) {
+    const name = frameworkName(other.name);
+    return env?.build === 'production' && other.name !== 'svelte' ? `${name} render times come from development builds of ${name}; this is a production build.` : other.note;
+  }
+  if (!env?.react) return undefined;
+  return (
+    env.notes?.find((text) => text.startsWith('React reports render times')) ??
+    (env.build === 'production' ? 'React render times come from development builds of React; this is a production build.' : 'React did not report render times for this page.')
+  );
+}
+
+/** What the server is asked for a place of the page's code, and the key its answer goes by; undefined for one that needs no asking. */
+export function placeToLocate(place: CodePlace): { key: string; position: ScriptPosition } | undefined {
+  if ('url' in place) return { key: `${place.url} ${place.line}:${place.column}`, position: place };
+  return place.fn && { key: `${place.fn.scripts.join(' ')} ${place.fn.length} ${place.fn.hash.join()}`, position: place.fn };
+}
+
+/** `src/App.tsx:42:7`, or the file alone where no line is known, as Vue keeps none. */
+export const placeText = ({ file, line, column }: Pick<SourcePosition, 'file' | 'line' | 'column'>) => (line > 0 ? `${file}:${line}:${column}` : file);
 
 export type PerfPageEntry = PerfPagePayload & Recorded;
 export type PerfPressEntry = PerfPressesPayload['presses'][number] & { seq: number };

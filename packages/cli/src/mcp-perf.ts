@@ -12,7 +12,12 @@ import {
   overlapping,
   PERF_MAX_LOCATE,
   topFunctions,
+  frameworkName,
+  missingRenders,
   perfInsights,
+  rendererName,
+  placeText as writtenPlace,
+  placeToLocate,
   profileFor,
   propChangeText,
   resolvedInsights,
@@ -237,7 +242,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const components = topComponents(slice.commits, options.limit ?? 20).filter((component) => !matcher || matcher.test(component.name));
       const truncated = slice.commits.filter((commit) => commit.truncated).length;
       lines.push(
-        `${count(slice.commits.length, 'React commit')}; components by their own render time, child components left out${truncated > 0 ? `; ${count(truncated, 'commit')} had a tree too large to walk whole` : ''}:`,
+        `${count(slice.commits.length, `${rendererName(slice.commits)} commit`)}; components by their own render time, child components left out${truncated > 0 ? `; ${count(truncated, 'commit')} had a tree too large to walk whole` : ''}:`,
       );
       for (const component of components) {
         lines.push(`${component.name}  ${duration(component.self)} self  ${duration(component.total)} with children  ${count(component.count, 'render')} in ${count(component.commits, 'commit')}${component.mounts ? `, ${count(component.mounts, 'mount')}` : ''}`);
@@ -286,7 +291,8 @@ function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
   if (env?.background && !wholePage(slice)?.metrics.LCP) {
     lines.push('The page loaded in the background, where browsers time no paint: it has no LCP and no FCP. Have it reloaded in a tab that is in view to measure them.');
   }
-  if (env?.react && !env.react.profiling) lines.push('React render times need a development build of React.');
+  const missingTimes = missingRenders(env);
+  if (missingTimes) lines.push(missingTimes);
   const sampling = env?.profiler?.state;
   if (sampling === 'on' || sampling === 'paused') lines.push('Slow interactions and long frames of 100 ms or more list the functions that ran, from the page’s call stacks sampled every 10 ms.');
   if (sampling === 'blocked') {
@@ -416,7 +422,7 @@ function interactionLines(
   const components = topComponents(commits, 5);
   if (components.length > 0) {
     const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
-    lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
+    lines.push(`  ${rendererName(commits)} rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
     // The component rendered most often, which a rerender insight is about.
     const most = components.reduce((best, component) => (component.count > best.count ? component : best));
     if (most.count > 1 && most.why) lines.push(`  Why ${most.name} rendered: ${whyText(most.why)}`);
@@ -554,7 +560,7 @@ function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean):
     lines.push(`Slowest resources (${resources.length}${dev > 0 ? `, ${dev} dev-server modules left out` : ''}):`, ...slowest.map((entry) => `  ${resourceLine(entry, redact)}`));
   }
   const components = topComponents(slice.commits, 3);
-  if (components.length > 0) lines.push(`Most React render time: ${components.map((c) => `${c.name} ${duration(c.self)} in ${count(c.commits, 'commit')}`).join(', ')}.`);
+  if (components.length > 0) lines.push(`Most ${rendererName(slice.commits)} render time: ${components.map((c) => `${c.name} ${duration(c.self)} in ${count(c.commits, 'commit')}`).join(', ')}.`);
   return lines;
 }
 
@@ -621,7 +627,7 @@ function timelineLine(step: TimelineStep, located: Located, redact: Redactor, pr
     case 'interaction':
       return `${when}  ${step.entry.type} on ${targetText(step.entry.target, production) || 'an unknown element'}, ${duration(step.entry.duration)} to the next paint`;
     case 'commit':
-      return `${when}  React commit ${duration(step.entry.duration)}: ${step.entry.components.slice(0, 3).map((component) => `${component.name} ${duration(component.self)}`).join(', ')}`;
+      return `${when}  ${frameworkName(step.entry.framework)} commit ${duration(step.entry.duration)}: ${step.entry.components.slice(0, 3).map((component) => `${component.name} ${duration(component.self)}`).join(', ')}`;
     case 'timing':
       return `${when}  ${step.entry.kind} ${step.entry.name}${step.entry.duration === undefined ? '' : ` ${duration(step.entry.duration)}`}`;
     case 'change':
@@ -639,9 +645,10 @@ function resourceLine(entry: PerfResourceEntry, redact: Redactor): string {
 
 /** `at src/App.tsx:12:3` for a place in the app's own files, once mapped; nothing for one that is not. */
 function placeText(place: CodePlace | undefined, located: Located | undefined): string | undefined {
-  const mapped = !place ? undefined : 'file' in place ? place : located?.get(placeKey(place));
+  const sought = place && placeToLocate(place);
+  const mapped = (sought && located?.get(sought.key)) ?? (place && 'file' in place ? place : undefined);
   // A chunk the page took for the app's own can turn out to hold a package.
-  return mapped && !/(?:^|[\\/])node_modules[\\/]/.test(mapped.file) ? `at ${mapped.file}:${mapped.line}:${mapped.column}` : undefined;
+  return mapped && !/(?:^|[\\/])node_modules[\\/]/.test(mapped.file) ? `at ${writtenPlace(mapped)}` : undefined;
 }
 
 function targetText(target: PerfTarget | undefined, production: boolean, located?: Located): string {
@@ -704,7 +711,7 @@ function placeKey(place: { url: string; line: number; column: number }): string 
 }
 
 /**
- * Source files of the scripts in these frames and of the places React knows for these elements, through the server's
+ * Source files of the scripts in these frames and of the places the page’s framework knows for these elements, through the server's
  * `locate`; none when it fails.
  */
 async function locateAll(
@@ -728,7 +735,8 @@ async function locateAll(
   const scripts = wanted.size;
   for (const target of targets) {
     const place = target?.source;
-    if (place && 'url' in place && wanted.size - scripts < MAX_LOCATED) wanted.set(placeKey(place), place);
+    const sought = place && placeToLocate(place);
+    if (sought && wanted.size - scripts < MAX_LOCATED) wanted.set(sought.key, sought.position);
   }
   // Functions are asked for on their own: a production bundle has many, and each answer names one and tells whose it is.
   const own = new Map<string, ScriptPosition>();

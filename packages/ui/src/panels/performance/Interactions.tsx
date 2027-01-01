@@ -1,4 +1,4 @@
-import { baselineInteraction, describeScript, interactionUnderOther, measuredUnder, overlapping, perfRowKey, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
+import { baselineInteraction, describeScript, interactionUnderOther, measuredUnder, overlapping, perfRowKey, rendererName, topComponents, type PerfInteractionEntry } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import { AroundFold } from '../../components/Around';
 import { EmptyMessage } from '../../components/EmptyMessage';
@@ -22,6 +22,7 @@ import { Axis, Duration, Legend, PhaseBar, RatingPill } from './charts';
 import { usePlaces } from '../../source/locate';
 import { PerfList } from './PerfList';
 import { FunctionsSection, SlowestFunction } from './Functions';
+import { renderNote, rendererOf } from './Renders';
 import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
 import { ConditionsTag, DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
 import { OpenSourceButton, PlaceLink } from '../../source/Source';
@@ -206,7 +207,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
   }
   if (commits.length > 0) {
     lanes.push({
-      label: 'React',
+      label: rendererName(commits),
       boxes: commits.map((commit) => {
         const top = commit.components[0];
         return {
@@ -276,9 +277,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
           <Legend parts={parts} values />
         </section>
         {commits.length > 0 && <ComponentsSection commits={commits} />}
-        {ctx.env?.react && !ctx.env.react.profiling && commits.length === 0 && (
-          <p className="note">React render times need a development build of React.</p>
-        )}
+        {commits.length === 0 && renderNote(ctx) && <p className="note">{renderNote(ctx)}</p>}
         <ScriptsSection ctx={ctx} scripts={scripts} handler={handler} title={frames.length > 1 ? 'Scripts in the long frames' : 'Scripts in the long frame'} />
         <AroundFold sessionId={ctx.sessionId} anchor={{ tab: 'performance', list: 'interactions', key: interactionKey(entry) }} />
         <section className="section">
@@ -439,7 +438,7 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry, 
     if (react >= 1) {
       pieces.push(
         <span key="react">
-          React rendered for <b>{formatMs(react)}</b>
+          {rendererName(rendered)} rendered for <b>{formatMs(react)}</b>
           {top && (
             <>
               , most of it in <b>{top.name}</b> ({formatMs(top.self)} of its own time)
@@ -477,7 +476,7 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry, 
             {pieces[1] && <>, and {pieces[1]}</>}.
           </>
         ) : production ? (
-          ': the event handlers, and what they made React render. A production build shortens names and gives no render times; the development build tells which handler and components.'
+          `: the event handlers, and what they made ${rendererOf(ctx)} render. A production build shortens names and gives no render times; the development build tells which handler and components.`
         ) : (
           ': the event handlers ran that long.'
         )}

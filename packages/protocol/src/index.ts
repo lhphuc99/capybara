@@ -621,7 +621,20 @@ export type PerfNavigationType =
  * A place in the page's code: in a script as the dev server served it, which the server maps to its source file
  * (`locate`), or in a source file already, as React 18 records its elements. `line` and `column` are 1-based.
  */
-export type CodePlace = { url: string; line: number; column: number } | { file: string; line: number; column: number };
+export type CodePlace =
+  | { url: string; line: number; column: number }
+  /** `line` 0: only the file is known. `fn`: a function in it, whose place the server finds (`locate`), better than this one. */
+  | { file: string; line: number; column: number; fn?: FunctionText };
+
+/**
+ * A function told by its text, without sending any: its length, and two rolling hashes of its UTF-16 units (each the last
+ * times 31, or 131, plus the next, modulo 2^32). `scripts` are the page's own it can be in, as the dev server served them.
+ */
+export interface FunctionText {
+  scripts: string[];
+  length: number;
+  hash: [number, number];
+}
 
 /** An element someone interacted with, or one that moved. For an interaction, the control around what was hit. */
 export interface PerfTarget {
@@ -629,9 +642,9 @@ export interface PerfTarget {
   selector: string;
   /** Its text, shortened. */
   text?: string;
-  /** The component of the app's own code that `source` is in; from development builds of React. */
+  /** The component of the app's own code that `source` is in; from development builds of React, Vue, Svelte and Angular. */
   component?: string;
-  /** The React event handler the interaction ran, e.g. `onSave`; left out when it is a package's own. */
+  /** The event handler the interaction ran, e.g. `onSave`; left out when it is a package's own. */
   handler?: string;
   /**
    * Where to look in the app's own code: where it gave the element its handler, or, when the handler is a package's
@@ -664,6 +677,14 @@ export interface PerfConditions {
 }
 
 /** What a session can measure, and under which conditions. The latest of each source is kept through `clear`. */
+export interface PerfFramework {
+  name: 'vue' | 'svelte' | 'angular';
+  version?: string;
+  /** It says how long components take to render; `note` says why not. */
+  renders: boolean;
+  note?: string;
+}
+
 export interface PerfEnvPayload {
   source: PerfSource;
   /** Development builds are several times slower; their numbers are for comparing before and after a change. */
@@ -674,6 +695,8 @@ export interface PerfEnvPayload {
   entryTypes?: string[];
   /** Only development builds of React report render times. */
   react?: { version?: string; profiling: boolean };
+  /** The page's other frameworks that Capybara reads. */
+  frameworks?: PerfFramework[];
   /** Why part of the measuring stopped, e.g. React internals it could not read. */
   notes?: string[];
   /** The page was not in view when it began loading: browsers time no paint for it, so it has no LCP and no FCP. */
@@ -988,8 +1011,10 @@ export interface PerfComponentTime {
 }
 
 export interface PerfCommit {
+  /** What rendered it; React when it does not say. */
+  framework?: PerfFramework['name'];
   start: number;
-  /** How long React took to render the tree for this commit. */
+  /** How long it took to render what changed at once: React's commit, Vue's flush, Angular's change detection. */
   duration: number;
   /** The slowest ones, by `self`. */
   components: PerfComponentTime[];
@@ -1354,7 +1379,7 @@ export interface NetworkCommands {
 }
 
 /** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */
-export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number };
+export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number } | FunctionText;
 
 /** `line` and `column` are 1-based. */
 export interface SourcePosition {

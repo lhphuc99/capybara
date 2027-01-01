@@ -46,7 +46,7 @@ describe('get_performance on a production build', () => {
   it('leaves out names a minifier made, and says the bundle has them', async () => {
     const text = await performanceText(meta, production(), { section: 'summary', redact: redactor(true), locate: async (positions) => positions.map(() => null) });
     expect(text).toContain('A production build: its numbers are the real ones');
-    expect(text).toContain('React render times need a development build of React.');
+    expect(text).toContain('React render times come from development builds of React; this is a production build.');
     expect(text).toContain('click on button#slow-save ("Slow click (300 ms)")  640 ms');
     expect(text).not.toMatch(/in Ba|handler d\b/);
     expect(text).toContain(`cp (minified name) 604 ms  DIV#root.onclick · ${BUNDLE}`);

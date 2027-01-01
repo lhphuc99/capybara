@@ -2,7 +2,7 @@ import type { PerfTarget, SerializedValue, StateEntrySummary } from './index.js'
 import { perfRow, perfRowKey, type PerfRow, type PerfRowList, type RowRef } from './keys.js';
 import { devModules, isDevConnection } from './network-groups.js';
 import { graphqlSocketLabel, isGraphqlSocket, operationLabel } from './operation.js';
-import { emptyPerfSlice, epochOf, pageClock, type PerfNavigationView, type PerfResourceEntry } from './perf-model.js';
+import { emptyPerfSlice, epochOf, frameworkName, pageClock, type PerfNavigationView, type PerfResourceEntry } from './perf-model.js';
 import { responseErrors, statusTone } from './request-status.js';
 import { handlerLabel, serverSide, serverSideOfNavigation, type ServerSession, type ServerSide } from './server-link.js';
 import type { LogEntry, NetworkEntry, SessionModel, SocketMessage } from './session-model.js';
@@ -325,7 +325,7 @@ function perfItem(reader: Reader, row: PerfRow): Draft | undefined {
       return { ...base, ...lasting(row.entry.duration), label: 'long frame', title: ms(row.entry.duration), rank: 'frame' };
     case 'renders': {
       const { components, duration } = row.entry;
-      const title = clip(components.slice(0, 2).map((component) => component.name).join(', ')) || 'React commit';
+      const title = clip(components.slice(0, 2).map((component) => component.name).join(', ')) || `${frameworkName(row.entry.framework)} commit`;
       return { ...base, ...lasting(duration), label: 'render', title, note: ms(duration), rank: 'render', fold: 'render', weight: duration };
     }
     case 'shifts': {

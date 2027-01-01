@@ -68,7 +68,7 @@ export function PerfEmpty({ availability, session }: { availability: Exclude<Per
       return (
         <EmptyPanel title="Update the SDK to measure performance">
           <p>
-            This app runs {sdk.name} {sdk.version}. Version 0.9 adds Web Vitals, slow interactions, long frames and React render times.
+            This app runs {sdk.name} {sdk.version}. Version 0.9 adds Web Vitals, slow interactions, long frames and render times.
           </p>
           <pre className="code">npm install {sdk.name}@latest</pre>
         </EmptyPanel>
