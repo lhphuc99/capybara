@@ -353,6 +353,18 @@ An error rarely says what led to it. Open a log entry, a request, a WebSocket, a
 - The **Timeline** of the Performance tab has lanes for state changes and errors too, and failed requests are red in it.
 - Works with any app Capybara reads; the tabs an app fills are the ones in the list. A React Native app read through Metro has logs and requests; with the SDK, state too.
 
+### Try the app with another answer
+
+To see how a screen looks when its API is slow, empty or broken, give the app another answer without touching the server. In the Network tab, open a request and press **Mock**: **Mock this answer…** starts from what it got, its status, headers and body, for you to change; **Fail the next one**, **Delay by 2 s** and **Block** are one step. Or write a rule from nothing with **Mocks › New mock**.
+
+- A rule is for an address, part of one, or a pattern (`/api/*/items`), for every method or one. It **answers** without asking the server, **changes** the status, headers or body given of the real answer, **delays** the request, **fails** it as when the server cannot be reached, or **blocks** it. It can turn itself off after as many requests as you say. The newest rule that matches wins.
+- **You can tell what is mocked**: each such request carries a tag in the list and names its rule in its details, **Mocked** narrows the list to them, **Mocks on** stays at the top of every tab, and the page's console and Capybara's terminal say so too. One switch turns all rules off without forgetting them.
+- **In a page with the SDK**, rules are for `fetch` and XHR, and so for axios, jQuery and the like, from the page's first request on. Not for images, scripts, workers, `EventSource`, a synchronous XHR, or what a service worker or your server asks for. In React Native they are for `fetch` and XHR once the app has connected, with text and JSON bodies.
+- **In a page read [through Chrome](#read-a-page-through-chrome)**, they are for everything the page loads, from its document's first request, and a page of another origin is let see the answer as your rule gives it. What a service worker answers does not reach them. Requests no rule is for take about 0.1 ms longer while one is on.
+- Rules belong to the app, so they go on through reloads and hot updates. Capybara keeps them in memory, and they go when it stops: a page that no longer hears from it gets its real answers again within 5 seconds.
+- Only the computer Capybara runs on can set rules; with `--remote-ui`, other devices see them and cannot change them. A rule is data and never runs as code.
+- `init({ network: { mock: false } })` leaves mocking out. It is out of a production build, also with `allowProduction`, unless you pass `mock: true`.
+
 ### Why a page is slow (web)
 
 With the web SDK, or for a page read [through Chrome](#read-a-page-through-chrome), the **Performance** tab (key 5) shows what makes a page slow, and [`get_performance`](#ai-assistants-mcp) tells an AI assistant the same. Its timings come from the browser, Google's Web Vitals library and React, measured in your page ([where the numbers come from](#where-the-numbers-come-from)):
@@ -504,7 +516,7 @@ Packages land in `apps/desktop/release/`, named like `Capybara-0.1.0-win-x64.exe
 
 ## AI assistants (MCP)
 
-`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and the performance of web pages. When you ask it to, the assistant can also change the app's storage, refetch or reset its queries, clear what Capybara recorded, and keep a performance baseline to check its fix against. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
+`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and the performance of web pages. When you ask it to, the assistant can also change the app's storage, mock its requests, refetch or reset its queries, clear what Capybara recorded, and keep a performance baseline to check its fix against. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
 
 ```bash
 claude mcp add capybara -- npx capybara-devtools mcp    # Claude Code
@@ -544,6 +556,7 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_performance` | Why a web page is slow: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, React render times and marks; with a baseline, how each changed since and what is fixed. `section` picks one list and `search` filters it |
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
 | `set_performance_conditions` | Slow a page read through Chrome down, as **Slow down** does: its CPU, its network (Fast 4G, Slow 4G, 3G, offline) and its cache; `reset` brings it back to full speed |
+| `mock_request`, `remove_mock`, `list_mocks` | Give the app another answer to a request, or change, delay, fail or block it, e.g. to see its error screen. A rule the assistant sets is for one request unless it asks for more; `remove_mock` takes back the assistant's own rules, and yours only when you say so. `get_network` marks the requests a rule was for |
 | `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on; change a cookie of a page read through Chrome; remove a cached response or unregister a service worker |
 | `act_on_query` | Refetch, invalidate, reset, cancel or remove a TanStack Query query, or revalidate, clear or reset an SWR key, as the State tab's buttons do |
 | `reload_app` | Reload a web page that runs the SDK or is read through Chrome, or a React Native app that runs the SDK, and read the session it comes back as: with a baseline, an assistant can change the code, reload and compare without anyone pressing a key |

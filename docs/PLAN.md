@@ -22,7 +22,7 @@ SDK tách phần **thu thập** (plugin ghi event vào ring buffer) khỏi phầ
 | Có trong MVP | Để sau |
 |---|---|
 | Log `console.debug/log/info/warn/error`, `console.table/group/time/count/assert/trace`; lỗi chưa bắt (`window.onerror`, `unhandledrejection`, `ErrorUtils` của RN); stack trace qua source map (RN qua Metro, web qua dev server); vị trí gọi của mỗi log và request (dòng gọi `console`, `fetch`, XHR, WebSocket, `EventSource`, `sendBeacon`) | |
-| Network `fetch` + `XMLHttpRequest` (axios dùng XHR): header, body, status, thời gian, response dạng stream (SSE và NDJSON theo từng event, câu trả lời AI ghép lại), `EventSource`, `sendBeacon`, tên thao tác GraphQL và method JSON-RPC, tìm cả trong header và body, tạm dừng danh sách, copy cURL, lý do request lỗi (CORS, mạng, mixed content, CSP); WebSocket: kết nối, message hai chiều, mã đóng, giải mã frame socket.io; ảnh `<Image>` tải lỗi trên React Native | Request native (SDK native, ảnh tải được trừ khi bật `images: 'all'`), `expo/fetch` khi không SDK và không có dev client, mock/replay request, stream của XHR |
+| Network `fetch` + `XMLHttpRequest` (axios dùng XHR): header, body, status, thời gian, response dạng stream (SSE và NDJSON theo từng event, câu trả lời AI ghép lại), `EventSource`, `sendBeacon`, tên thao tác GraphQL và method JSON-RPC, tìm cả trong header và body, tạm dừng danh sách, copy cURL, lý do request lỗi (CORS, mạng, mixed content, CSP); mock request (trả bịa, sửa response thật, trễ, lỗi, chặn) qua SDK hoặc Chrome; WebSocket: kết nối, message hai chiều, mã đóng, giải mã frame socket.io; ảnh `<Image>` tải lỗi trên React Native | Request native (SDK native, ảnh tải được trừ khi bật `images: 'all'`), `expo/fetch` khi không SDK và không có dev client, mock/replay request, stream của XHR |
 | Storage web: localStorage, sessionStorage, cookie, IndexedDB, Cache Storage, service worker | |
 | Storage RN: AsyncStorage, MMKV (best-effort) | SecureStore, Keychain |
 | Xem/sửa/xoá/clear storage (cả khi không SDK, qua Metro), tự refresh khi app ghi (cần SDK) | |
@@ -197,6 +197,16 @@ App (RN / web)                                 Máy dev
   - **Nhảy** (`packages/ui/src/reveal.ts`): `reveal(ref)` chuyển tab, chọn dòng, cuộn và đặt focus; dòng ảo hoá hiện chậm vài frame nên focus thử lại tới 20 frame. Bộ lọc không tự đổi: đích bị che thì có thông báo và nút Show. Trạng thái tab sống ngoài panel (`keep.ts`) để Back về đúng chỗ.
   - Dòng log không có gì để mở vẫn nhận phím, qua nút Around của nó.
 
+- **Mock request (W5)**: luật đổi cái app nhận được. Plan, script và số đo ở `plans/261209-web-debugging/reports/31-run.md` (chỉ ở máy).
+  - **Luật là JSON** (`packages/protocol/src/mock.ts`), không nhận hàm, mã hay regex: khớp bằng chứa, chính xác hoặc `*`, tự viết để một URL dài không treo trang. Kiểm lúc đặt luật (status 200–599, header hợp lệ, body ≤ 128 KiB) nên `new Response` không bao giờ throw vào app.
+  - **Server giữ luật theo app** (`perfAppKey`, như baseline), trong bộ nhớ, sang cả tiến trình nền khi bấm `b`. Chỉ viewer trên máy này đặt được (message `mock`), app không có đường nào đặt luật. Luật mới đứng trên cùng; `times` do server đếm từ event `network.mock`, SDK và bridge tự đếm trước để request thứ n+1 không lọt.
+  - **SDK áp tại `fetch` và XHR**, request không khớp đi đường cũ. Không dùng `@mswjs/interceptors` vì nó đưa mọi request qua `new Request()`. XHR bịa vẫn là object của app: giá trị là own property, event phát bằng `dispatchEvent` gốc; so nhật ký từng event với server thật trên Chrome và Safari, kèm axios, superagent, jQuery. React Native lái XHR qua ba hàm `__did*` mà module native gọi; thiếu hàm thì SDK không khai plugin `mock`.
+  - **Phần trả lời là một chunk riêng**, chỉ tải khi có luật (`packages/web/src/mock-answers.ts`): trang nặng thêm 2,7 KB brotli thay vì 5.
+  - **Giữ qua tải lại**: trang chép luật vào `sessionStorage` (khoá ẩn khỏi tab Storage) vì request đầu đi trước khi Capybara trả lời. Luật chưa được server xác nhận trong 5 giây thì bỏ, kể cả khi mất kết nối giữa chừng, để Capybara tắt rồi mà trang không bị mock mãi.
+  - **Qua Chrome** dùng domain `Fetch`, chỉ bật khi có luật bật; áp cho mọi thứ trang tải. Preflight của URL bị mock do Capybara trả lời. Không áp vào service worker vì nó có thể cất câu trả lời bịa vào cache. Client chết thì Chrome tự thả request đang giữ.
+  - Trang có SDK đọc qua Chrome: bridge áp, SDK nhường như nhường network.
+  - MCP: `mock_request` mặc định `times` 1 để luật của AI không nằm lại; `remove_mock` không id chỉ gỡ luật của AI.
+
 ## Lộ trình
 
 **M1 — MVP (repo này)**: các mục ở cột trái bảng phạm vi.
@@ -220,6 +230,11 @@ App (RN / web)                                 Máy dev
 
 **Đã xong và đã chạy thử**
 
+- Mock request, mốc W5 (01/01/2027, chưa phát hành): SDK web và React Native, trang qua Chrome, UI, ba tool MCP. Thiết kế ở Quyết định kỹ thuật; log ở `plans/261209-web-debugging/reports/{26,31}-logs`. Chrome 159, Safari 27.2, macOS 27.2, M3 Pro:
+  - So với server thật, từng event và giá trị app đọc được: Chrome 57/57, Safari 59/59, không tính vài nét riêng của trình duyệt (ghi trong log). React Native trong Expo Go iOS: `fetch` của React Native 20/20.
+  - Trang không SDK qua Chrome 16/16 (ảnh, script, khác origin có preflight, redirect, stream, tải lại, Capybara bị kill); UI bằng chuột thật 9/9; app mẫu 6/6, Next.js 3/3, một app thật không đăng nhập 8/8; bấm `b` rồi `capybara stop` 5/5 (trang về câu trả lời thật sau 5,1 giây).
+  - Chi phí: `fetch` qua SDK không đổi khi không có luật, thêm 3 µs khi có 50 luật không khớp; qua Chrome, request không khớp 0,6 → 0,7 ms (trung vị), p95 không đổi.
+  - Claude Code chỉ có tool Capybara tự đặt mock 500, gọi lại query, tả đúng trạng thái lỗi rồi gỡ; với `--read-only` thì nói không làm được.
 - Nối các tab, mốc W4 (01/01/2027, chưa phát hành): mục Around ở log, request, WebSocket, state và tương tác; nhảy tab, Back, trạng thái tab được giữ; lane Actions và Errors trong Timeline; MCP có `get_moment`. Thiết kế ở Quyết định kỹ thuật; script, log và số đo ở `plans/261209-web-debugging/reports/25-run.md` (chỉ ở máy). Chrome 159, macOS 27.2, M3 Pro:
   - Thứ tự đúng khi chạy thật: app mẫu trong Chrome, tab ở trước và chạy nền 10/10; Safari 27.2 5/5; Next.js 16.4 3/3; trang không SDK qua Chrome của Capybara 6/6; Expo Go trên simulator iOS, có SDK 3/3 và qua Metro 3/3; app desktop bản dev 5/5. Một app thật (không đăng nhập, backend không chạy): 11 lỗi, cảnh báo và request hỏng, 103 cặp so với mốc giờ DevTools của Chrome, không cặp nào sai thứ tự, lệch trung vị 0,5 ms, lớn nhất 1,6 ms.
   - Claude Code headless chỉ có tool Capybara trả lời đúng ba câu hỏi trên app mẫu, cả khi có và không có `get_moment`; tổng số lần gọi tool 7 so với 11 và 12 (hai lượt chạy).
@@ -449,6 +464,7 @@ App (RN / web)                                 Máy dev
 
 **Chưa kiểm tra**
 
+- W5: Firefox, React Native trần ngoài Expo Go và trên Android, Android WebView sau khi viết (spike đã thấy domain `Fetch` chạy), trang có service worker, app thật đã đăng nhập.
 - W4: Expo Go trên Android với SDK (máy ảo không còn Expo Go; cùng mã SDK đã chạy trên iOS), Flutter, VoiceOver, app thật đã đăng nhập, máy ngủ thật giữa phiên (chỉ có test), Firefox.
 - W3b: Windows và Linux (dò trình duyệt, đường dẫn profile, adb), Edge và Brave (máy thử không cài), Android máy thật (mới máy ảo), app thật khi đã đăng nhập và có backend (mới thử một app không đăng nhập, backend không chạy: 18/18 request tới server có header thật), Web Vitals và tương tác trong iframe (không đo), trang chặn trình duyệt bị điều khiển (`navigator.webdriver`). Cách B không làm.
 - W3a: Firefox (máy thử không cài); Firebase Auth thật (chỉ thử bản ghi cùng cách lưu); WKWebView của app iOS; khoá nhị phân và `CryptoKey` từ thư viện thật (khoá nhị phân chỉ có test); giá trị là chuỗi JSON (như cache của TanStack Query qua persister mặc định) hiện thành chuỗi, không thành cây.

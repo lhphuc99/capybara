@@ -69,6 +69,8 @@ export interface ServerOptions {
   remoteUi?: boolean;
   /** Told once per device that was refused the UI, with how to let it in, and of each `hint()`. */
   onHint?: (message: string) => void;
+  /** Told when the first mock rule of an app is on and when the last is off, for the terminal: an app that is mocked can look broken. */
+  onMocks?: (message: string) => void;
   /** Disconnected sessions beyond this are dropped, oldest first. Default 20. */
   maxSessions?: number;
   /** Default 5000. `state.*` events are kept apart; see `maxStateEvents`. */
@@ -326,8 +328,16 @@ export function createServer(options: ServerOptions): CapybaraServer {
   /** What each app measured when its baseline was taken, by `perfAppKey`; kept while the server runs. */
   const baselines = new Map<string, PerfBaseline>(Object.entries(options.kept?.baselines ?? {}));
   const mockControls = new Map<string, (book: MockBook) => void>();
+  /** Apps with a mock rule on. */
+  const mocked = new Set(Object.entries(options.kept?.mocks ?? {}).flatMap(([app, book]) => (!book.off && book.rules.some((rule) => rule.enabled) ? [app] : [])));
   const mocks = createMocks((app, book) => {
     broadcast({ t: 'mocks', app, ...book });
+    const on = !book.off && book.rules.some((rule) => rule.enabled);
+    if (on !== mocked.has(app)) {
+      if (on) mocked.add(app);
+      else mocked.delete(app);
+      options.onMocks?.(on ? `Mocks are on for ${app}: its requests may get made-up answers. The Network tab lists them.` : `Mocks are off for ${app}.`);
+    }
     for (const session of sessions.values()) if (perfAppKey(session.info) === app) sendMocks(session);
   }, options.kept?.mocks);
   const hinted = new Set<string>();

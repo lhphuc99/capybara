@@ -6,12 +6,11 @@ type Listener = (op: StorageOp, key?: string) => void;
 /** The SDK's own entry in Session Storage: the mock rules for the page's next load. Not the app's, so it is never shown. */
 const MOCKS_KEY = '__capybara_mocks__';
 
-/** Keeps the mock rules as long as the tab, past the patches that tell Capybara of the app's own writes. */
+/** Keeps the mock rules as long as the tab. */
 export function mockStore(storage: Storage) {
-  const { getItem, setItem, removeItem } = Storage.prototype;
   return {
-    read: () => getItem.call(storage, MOCKS_KEY),
-    write: (text: string | null) => (text === null ? removeItem.call(storage, MOCKS_KEY) : setItem.call(storage, MOCKS_KEY, text)),
+    read: () => storage.getItem(MOCKS_KEY),
+    write: (text: string | null) => (text === null ? storage.removeItem(MOCKS_KEY) : storage.setItem(MOCKS_KEY, text)),
   };
 }
 
@@ -40,7 +39,7 @@ function patchStoragePrototype(): void {
 }
 
 function notify(storage: Storage, op: StorageOp, key?: string): void {
-  const bucket = listeners.get(storage);
+  const bucket = key === MOCKS_KEY ? undefined : listeners.get(storage);
   if (!bucket) return;
   for (const listener of bucket) {
     try {

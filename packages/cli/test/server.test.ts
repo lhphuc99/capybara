@@ -1175,7 +1175,8 @@ describe('mock rules', () => {
   });
 
   it('turn themselves off after as many requests as asked', async () => {
-    await start();
+    const said: string[] = [];
+    await start({ onMocks: (line) => said.push(line) });
     const ui = viewer();
     await ui.opened;
     const app = await connectMockable();
@@ -1190,6 +1191,7 @@ describe('mock rules', () => {
     await ui.next((m) => m.t === 'result' && m.id === 'b');
     expect(mocks(ui).rules[0]).toMatchObject({ enabled: true });
     expect(mocks(ui).rules[0].used).toBeUndefined();
+    expect(said.map((line) => line.split(':')[0])).toEqual(['Mocks are on for Shop ios', 'Mocks are off for Shop ios.', 'Mocks are on for Shop ios']);
   });
 
   it('are taken over with the baselines by the server in the background', async () => {

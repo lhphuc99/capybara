@@ -58,7 +58,7 @@ export function registerMockWrites(server: McpServer, { connection, run, open, r
         body: z.string().optional().describe('respond, modify: the body, as text; for JSON, the JSON text. get_request shows what the real one looks like.'),
         headers: z.record(z.string(), z.string()).optional().describe('respond, modify: headers to add or change. The content type is told from the body when left out.'),
         delay_ms: z.number().int().optional().describe('Milliseconds to wait first; needed for delay.'),
-        times: z.number().int().min(0).optional().describe('How many requests it is for before it turns itself off: 1 by default, 0 for all until it is removed.'),
+        times: z.number().int().min(0).optional().describe('How many requests it is for before it turns itself off: 1 by default, 0 for all until it is removed. An app that tries again (TanStack Query does, three times) needs 0 to get to its error state.'),
         note: z.string().optional().describe('What it is for, shown to the user beside it.'),
         id: z.string().optional().describe('Change this rule, from list_mocks, instead of adding one.'),
       },

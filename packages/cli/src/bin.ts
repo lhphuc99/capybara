@@ -168,6 +168,7 @@ try {
     allowedOrigins: values['allow-origin'] ?? [],
     remoteUi,
     onHint: (hint) => console.log(`  ${hint}\n`),
+    onMocks: (line) => console.log(`  ${line}\n`),
     version,
     latestVersions: updateCheckFrom(process.env, values['update-check']) ? checkLatest : undefined,
     onStop: () => {
