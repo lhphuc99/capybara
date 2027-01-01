@@ -32,9 +32,12 @@ import {
 } from '../format';
 import { ofSession, useKept } from '../keep';
 import { useListKeys } from '../listKeys';
+import { mayMock, useMockFilter, useMocks, useMocksView } from '../mocks';
 import { readPref, writePref } from '../prefs';
 import { forgetTrail, seekRow, useRevealed, useSoughtRow } from '../reveal';
 import { clearSession, type NetworkEntry, type SessionState } from '../store';
+import { MocksPane } from './network/MocksPane';
+import { MockTag } from './network/MockMarks';
 import { RequestDetail } from './network/RequestDetail';
 import { SocketDetail, type SocketEntry } from './network/SocketDetail';
 
@@ -128,6 +131,10 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const modules = useMemo(() => (typed ? devModules(network, info.url) : NO_MODULES), [typed, network, info.url]);
   const shownFilter = typed && (filter === 'fetch-xhr' || filter === 'ws') ? 'all' : filter;
   const shownGroup = typed ? group : 'all';
+  const mocks = useMocks(session);
+  const [mocksView, setMocksView] = useMocksView();
+  const [mockFilter, setMockFilter] = useMockFilter();
+  const anyMocked = useMemo(() => network.some((entry) => entry.mock), [network]);
 
   const matcher = useMemo(() => makeMatcher(query), [query]);
   // What each part of the toolbar lets through, apart, to tell which of them hides a request.
@@ -136,6 +143,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
       group: (entry: NetworkEntry) => shownGroup === 'all' || networkGroupOf(entry) === shownGroup,
       modules: (entry: NetworkEntry) => showDev || !modules.has(entry.id),
       filter: (entry: NetworkEntry) => passes(entry, shownFilter),
+      mocked: (entry: NetworkEntry) => mockFilter === null || (mockFilter === 'all' ? entry.mock !== undefined : entry.mock?.rule === mockFilter.rule),
       query(entry: NetworkEntry) {
         if (!matcher) return true;
         const label = entry.operation ? ` ${operationLabel(entry.operation)}` : '';
@@ -144,9 +152,9 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         return inContent && (matcher.test(contentText(entry)) || matcher.test(siteSearchText(callSiteOf({ sites }, entry))));
       },
     }),
-    [sites, shownFilter, shownGroup, showDev, modules, matcher, inContent],
+    [sites, shownFilter, shownGroup, showDev, modules, matcher, inContent, mockFilter],
   );
-  const visible = useMemo(() => listed.filter((entry) => lets.group(entry) && lets.modules(entry) && lets.filter(entry) && lets.query(entry)), [listed, lets]);
+  const visible = useMemo(() => listed.filter((entry) => lets.group(entry) && lets.modules(entry) && lets.filter(entry) && lets.mocked(entry) && lets.query(entry)), [listed, lets]);
   const selected = selectedId ? network.find((entry) => entry.id === selectedId) : undefined;
 
   const virtualizer = useVirtualizer({
@@ -172,12 +180,15 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     keys,
     scrollToIndex: (index) => virtualizer.scrollToIndex(index),
     onMove: (id) => pick(id),
-    onActivate: (id) => pick(id === selectedId ? null : id),
+    onActivate: (id) => pick(id === shownId ? null : id),
   });
+  // Behind the Mocks pane, a press on the selected request brings its details back.
+  const shownId = mocksView === null ? selectedId : null;
   const pick = (id: string | null) => {
     forgetTrail();
     setJumpedId(null);
     setSelectedId(id);
+    setMocksView(null);
   };
   // The one row in the tab order: the selected one, else the first.
   const tabbable = selectedId !== null && keys.includes(selectedId) ? selectedId : keys[0];
@@ -186,6 +197,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     if (!network.some((entry) => entry.id === key)) return;
     setSelectedId(key);
     if (!back) setJumpedId(key);
+    setMocksView(null);
     seekRow('network', key, back);
   });
   const hides: Array<{ by: string; undo(): void }> = [];
@@ -193,6 +205,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     if (pausedAt !== undefined && selected.seq > pausedAt) hides.push({ by: 'Pause', undo: () => setPausedAt(undefined) });
     if (!lets.query(selected)) hides.push({ by: `the filter “${query}”`, undo: () => setQuery('') });
     if (!lets.filter(selected)) hides.push({ by: `the ${FILTERS.find(({ id }) => id === shownFilter)?.label} filter`, undo: () => setFilter('all') });
+    if (!lets.mocked(selected)) hides.push({ by: 'the Mocked filter', undo: () => setMockFilter(null) });
     if (!lets.group(selected)) hides.push({ by: `the ${NETWORK_GROUPS.find((known) => known.group === shownGroup)?.label} filter`, undo: () => setGroup('all') });
     if (!lets.modules(selected)) hides.push({ by: '“Hide the dev server’s modules”', undo: () => setShowDev(true) });
   }
@@ -201,13 +214,16 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   useEffect(() => writePref(DEV_KEY, showDev ? 'shown' : null), [showDev]);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selected && mocksView === null) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSelectedId(null);
+      if (event.key !== 'Escape') return;
+      // What is being typed is not thrown away by one key.
+      if (mocksView === null) setSelectedId(null);
+      else if (mocksView === 'list') setMocksView(null);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [selected, setSelectedId]);
+  }, [selected, setSelectedId, mocksView, setMocksView]);
 
   const resize = (
     <ResizeHandle
@@ -253,12 +269,34 @@ export function NetworkPanel({ session }: { session: SessionState }) {
                   {label}
                 </button>
               ))}
+          {(anyMocked || mockFilter !== null) && (
+            <button
+              type="button"
+              className="chip"
+              aria-pressed={mockFilter !== null}
+              title={mockFilter !== null && mockFilter !== 'all' ? `Those of ${mockFilter.label}` : 'Requests a mock rule was for'}
+              onClick={() => setMockFilter(mockFilter === null ? 'all' : null)}
+            >
+              Mocked
+            </button>
+          )}
         </div>
         <span className="spacer" />
         <span className="note">
           {visible.length === listed.length ? `${listed.length} requests` : `${visible.length} of ${listed.length}`}
           {pausedAt !== undefined && ` · paused, ${network.length - listed.length} new`}
         </span>
+        {mayMock(session, mocks) && (
+          <button
+            type="button"
+            className={`btn mocks-toggle${mocks.on > 0 ? ' on' : ''}`}
+            aria-pressed={mocksView !== null}
+            title="Answer, change, delay, fail or block the app’s requests"
+            onClick={() => setMocksView(mocksView === null ? 'list' : null)}
+          >
+            Mocks{mocks.on > 0 && <span className="n">{mocks.on}</span>}
+          </button>
+        )}
         <button
           type="button"
           className="btn"
@@ -314,7 +352,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
 
       <div
         ref={layoutRef}
-        className={`network${selected ? ' with-detail' : ''}`}
+        className={`network${selected || mocksView !== null ? ' with-detail' : ''}`}
         style={{ '--pane-width': `${pane.width}%` } as CSSProperties}
       >
         <div
@@ -382,7 +420,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
                       top={item.start}
                       selected={entry.id === selectedId}
                       tabbable={entry.id === tabbable}
-                      onSelect={() => pick(entry.id === selectedId ? null : entry.id)}
+                      onSelect={() => pick(entry.id === shownId ? null : entry.id)}
                       onKey={onRowKey}
                     />
                   );
@@ -391,7 +429,9 @@ export function NetworkPanel({ session }: { session: SessionState }) {
             </div>
           )}
         </div>
-        {selected?.socket ? (
+        {mocksView !== null ? (
+          <MocksPane session={session} resize={resize} />
+        ) : selected?.socket ? (
           <SocketDetail entry={selected as SocketEntry} session={session} onClose={() => setSelectedId(null)} resize={resize} />
         ) : (
           selected && (
@@ -449,6 +489,7 @@ function NetworkRow({
         {errors > 0 && <span className="net-op-errors">{errors === 1 ? '1 error' : `${errors} errors`}</span>}
         {hops > 0 && <span className="net-tag">{hops === 1 ? '1 redirect' : `${hops} redirects`}</span>}
         {entry.preflight && <span className={`net-tag${preflightRefused ? ' warn' : ''}`}>{preflightRefused ? 'preflight failed' : 'preflight'}</span>}
+        {entry.mock && <MockTag mock={entry.mock} />}
         {entry.throttled && (
           <span className="net-tag slowed" title="Capybara’s network throttling added to its time">
             slowed

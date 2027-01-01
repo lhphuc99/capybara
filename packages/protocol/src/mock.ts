@@ -1,4 +1,5 @@
 import { MAX_BODY_SIZE } from './limits.js';
+import type { NetworkEntry } from './session-model.js';
 
 // Rules that change what an app gets for its requests. The SDK applies them in the page, Capybara's Chrome bridge in
 // the browser, and the server keeps them: all three match and check them with what is here. A rule is data, never code.
@@ -288,4 +289,33 @@ function isWhole(value: unknown, min: number, max: number): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Headers of a real answer that say how it was sent, or that a page is not given: no use in a made-up one. */
+const SENDING = /^(?:content-length|content-encoding|transfer-encoding|connection|keep-alive|date|server|etag|last-modified|set-cookie2?|vary|access-control-.*|x-powered-by|strict-transport-security|alt-svc)$/i;
+
+/**
+ * A rule to start from for a request already made: the same answer as it got, for its address without the query, and
+ * without the origin when that is the page's own. `partial` when its body is not all there to copy.
+ */
+export function ruleFromRequest(
+  entry: Pick<NetworkEntry, 'method' | 'url' | 'status' | 'responseHeaders' | 'responseBody'>,
+  pageUrl?: string,
+): { draft: MockDraft; partial: boolean } {
+  const origin = /^[a-z][a-z\d+.-]*:\/\/[^/?#]+/i;
+  const own = pageUrl !== undefined && origin.exec(pageUrl)?.[0].toLowerCase() === origin.exec(entry.url)?.[0].toLowerCase();
+  const address = entry.url.split(/[?#]/, 1)[0]!;
+  const headers = Object.fromEntries(Object.entries(entry.responseHeaders ?? {}).filter(([name]) => !SENDING.test(name)));
+  const { responseBody: body } = entry;
+  const whole = body?.kind === 'text' && !body.truncated;
+  return {
+    draft: {
+      match: { kind: 'exact', url: own ? address.replace(origin, '') || '/' : address, method: [entry.method] },
+      action: 'respond',
+      status: entry.status !== undefined && entry.status >= 200 && entry.status <= 599 ? entry.status : 200,
+      ...(Object.keys(headers).length > 0 && { headers }),
+      ...(whole && body.text !== undefined && { body: body.text }),
+    },
+    partial: body !== undefined && !whole,
+  };
 }

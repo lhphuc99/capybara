@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { AppearanceMenu } from './components/AppearanceMenu';
 import { AttachFlutterButton } from './components/AttachFlutter';
 import { ChromeButton } from './components/Chrome';
+import { MocksChip } from './panels/network/MockMarks';
 import { ConditionsChip, setConditionsBar } from './panels/performance/ChromeControls';
 import { EmptyState } from './components/EmptyState';
 import { HintBanner } from './components/HintBanner';
@@ -120,6 +121,7 @@ export function App() {
           </div>
         )}
         <ConnectionBadge status={status} session={session} />
+        {session && <MocksChip session={session} onOpen={() => openTab('network')} />}
         {session && (
           <ConditionsChip
             session={session}

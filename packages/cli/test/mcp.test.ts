@@ -5,7 +5,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { ViewerConnection } from '../src/mcp-connection.js';
 import { createMcpServer } from '../src/mcp.js';
@@ -302,11 +302,12 @@ describe('capybara mcp', () => {
       'get_storage',
       'get_stream',
       'get_websocket',
+      'list_mocks',
       'list_sessions',
     ];
-    const writes = ['act_on_query', 'clear_session', 'clear_storage', 'reload_app', 'remove_session', 'remove_storage', 'set_storage'];
+    const writes = ['act_on_query', 'clear_session', 'clear_storage', 'mock_request', 'reload_app', 'remove_session', 'remove_storage', 'set_storage'];
     // Keeps something in Capybara, and takes nothing away from the app or its records.
-    const keeps = ['set_performance_baseline', 'set_performance_conditions'];
+    const keeps = ['remove_mock', 'set_performance_baseline', 'set_performance_conditions'];
     expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBe(reads.includes(tool.name));
@@ -906,11 +907,57 @@ describe('capybara mcp', () => {
     );
   });
 
+  it('mocks an app’s requests for an assistant, which takes back its own rules and leaves the user’s', async () => {
+    const { call } = await connect();
+    const page = new WebSocket(`ws://127.0.0.1:${port}/client`);
+    closers.push(() => page.close());
+    await new Promise((resolve) => page.once('open', resolve));
+    const event = (seq: number, kind: string, payload: object) => ({ seq, ts: 1_700_000_000_000 + seq, kind, payload });
+    page.send(JSON.stringify({ t: 'hello', protocol: 1, session: { id: 'mock-1', appName: 'Mocked', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 1, url: 'http://localhost:2/', plugins: ['network', 'mock'] } }));
+    const at = { session: 'mock-1' };
+    await vi.waitFor(async () => expect((await call('list_mocks', at)).text).toContain('has no mocks'));
+    expect((await call('mock_request', { ...at, url: '/api/cart', action: 'respond', status: 99 })).text).toContain('200 to 599');
+    const set = await call('mock_request', { ...at, url: '/api/cart', method: 'GET', action: 'respond', status: 500, body: '{"token":"s3cret","n":1}' });
+    expect(set.text).toContain('GET /api/cart → 500, for 1 request');
+    const id = /Rule (\S+)\./.exec(set.text)![1]!;
+    await call('mock_request', { ...at, url: '/api/*', match: 'glob', action: 'delay', delay_ms: 2_000, times: 0, note: 'Loading' });
+    page.send(JSON.stringify({ t: 'events', events: [
+      event(1, 'network.request', { id: 'q1', initiator: 'fetch', method: 'GET', url: 'http://localhost:2/api/cart', headers: {} }),
+      event(2, 'network.mock', { id: 'q1', rule: id, action: 'respond', label: 'GET /api/cart → 500' }),
+      event(3, 'network.response', { id: 'q1', status: 500, headers: {}, duration: 1 }),
+      event(4, 'network.request', { id: 'q2', initiator: 'fetch', method: 'GET', url: 'http://localhost:2/api/users', headers: {} }),
+    ] }));
+    await vi.waitFor(async () => expect((await call('list_mocks', at)).text).toContain('off, used up'));
+    const list = (await call('list_mocks', at)).text;
+    expect(list).toContain('2 mocks, 1 on');
+    expect(list).toMatch(/GET \/api\/cart \(exact\) → 500 {2}· off, used up · 1 request in this session · set by an assistant\n {4}body: .*\[hidden\]/);
+    expect(list).toContain('/api/* (glob) +2 s  · on · 0 requests in this session · set by an assistant · Loading');
+    const mocked = (await call('get_network', { ...at, mocked: true })).text;
+    expect(mocked).toContain('1 of 2 requests match');
+    expect(mocked).toContain('{answered by a mock}');
+    expect((await call('get_request', { ...at, id: 'q1' })).text).toContain(`Answered by a mock: GET /api/cart → 500 (rule ${id}). The server was not asked.`);
+
+    // The user's own, made in the UI.
+    const ui = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
+    closers.push(() => ui.close());
+    await new Promise((resolve) => ui.once('open', resolve));
+    ui.send(JSON.stringify({ t: 'mock', id: 'u', sessionId: 'mock-1', op: 'set', rule: { match: { kind: 'exact', url: '/mine' }, action: 'fail', by: 'ui' } }));
+    await vi.waitFor(async () => expect((await call('list_mocks', at)).text).toContain('/mine'));
+    const removed = (await call('remove_mock', at)).text;
+    expect(removed).toContain('1 mock, 1 on');
+    expect(removed).toContain('/mine (exact) fails  · on · 0 requests in this session · set by the user');
+    expect((await call('remove_mock', { ...at, id: 'nope' })).isError).toBe(true);
+    expect((await call('remove_mock', { ...at, all: true })).text).toContain('has no mocks');
+    // An app nothing can mock.
+    expect((await call('mock_request', { session: 'web-1', url: '/x', action: 'fail' })).text).toContain('update its Capybara SDK');
+  });
+
   it('leaves out the tools that change things when read-only', async () => {
     const { client } = await connect({ readOnly: true });
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name)).not.toContain('set_storage');
     expect(tools.map((tool) => tool.name)).not.toContain('set_performance_conditions');
+    expect(tools.map((tool) => tool.name).filter((name) => name.includes('mock'))).toEqual(['list_mocks']);
     expect(tools.every((tool) => tool.annotations?.readOnlyHint)).toBe(true);
     expect(client.getInstructions()).not.toContain('set_storage');
   });

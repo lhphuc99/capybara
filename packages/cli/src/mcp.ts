@@ -59,6 +59,7 @@ import {
 import { PERF_SECTIONS, performanceText } from './mcp-perf.js';
 import { adapterLine, storageEntryLines, storageEntryText } from './mcp-storage.js';
 import { clock, newest, pickSession, sessionHeader, sessionLine } from './mcp-text.js';
+import { MOCK_INSTRUCTIONS, registerMockReads, registerMockWrites } from './mcp-mocks.js';
 import { registerWriteTools, WRITE_INSTRUCTIONS } from './mcp-writes.js';
 import { resolveProjectDir, setupGuide } from './setup-guide.js';
 
@@ -106,7 +107,7 @@ const maxChars = z.number().int().min(1_000).max(200_000).optional().describe('C
 const STATE_CHARS = 20_000;
 
 export function createMcpServer(connection: ViewerConnection, options: McpOptions): McpServer {
-  const instructions = options.readOnly ? INSTRUCTIONS : `${INSTRUCTIONS}\n\n${WRITE_INSTRUCTIONS}`;
+  const instructions = options.readOnly ? INSTRUCTIONS : `${INSTRUCTIONS}\n\n${WRITE_INSTRUCTIONS} ${MOCK_INSTRUCTIONS}`;
   const server = new McpServer({ name: 'capybara', version: options.version }, { instructions });
   const redact = redactor(!options.showSecrets);
   const reads = { readOnlyHint: true, openWorldHint: false } as const;
@@ -283,6 +284,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           .string()
           .optional()
           .describe('A status (404), a class (4xx, 5xx), "failed" for requests that got no response, or "pending".'),
+        mocked: z.boolean().optional().describe('Only requests a mock rule was for (see list_mocks).'),
         errors: z.boolean().optional().describe('Only failed requests, responses with status 400 or above, and GraphQL or JSON-RPC answers that hold errors.'),
         type: z
           .enum(['fetch', 'xhr', 'websocket', 'eventsource', 'beacon', 'image', 'other', 'stream', 'document', 'stylesheet', 'script', 'font', 'media', 'manifest'])
@@ -773,7 +775,11 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
       }),
   );
 
-  if (!options.readOnly) registerWriteTools(server, { connection, run, openState, currentStores, pickStore, findEntry });
+  registerMockReads(server, { connection, run, open, redact });
+  if (!options.readOnly) {
+    registerWriteTools(server, { connection, run, openState, currentStores, pickStore, findEntry });
+    registerMockWrites(server, { connection, run, open, redact });
+  }
 
   server.registerPrompt(
     'setup',

@@ -5472,3 +5472,210 @@ button.pf-loc-open:hover {
   font-size: 11.5px;
   white-space: nowrap;
 }
+
+/* Mocks: a pane in the place of a request's details, and the marks of a mocked request. */
+.mocks-toggle.on,
+.mocks-chip {
+  border-color: color-mix(in srgb, var(--debug) 45%, var(--border));
+  background: color-mix(in srgb, var(--debug) 10%, var(--bg));
+  color: var(--debug);
+}
+
+.mocks-toggle .n,
+.mocks-chip .n {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.net-tag.mocked {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--debug) 14%, transparent);
+  color: var(--debug);
+}
+
+.net-tag.mocked.skipped {
+  border-color: var(--border);
+  background: none;
+  color: var(--text-muted);
+}
+
+.mock-said {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--debug) 8%, var(--bg));
+  font-size: 12px;
+}
+
+.mock-said code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.mocks-title {
+  padding-left: 4px;
+  font-size: 13px;
+}
+
+.mock-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mocks-empty {
+  color: var(--text-muted);
+}
+
+.mocks-empty p,
+.mocks-note {
+  max-width: 60ch;
+}
+
+.mock-list {
+  margin: 0 0 12px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  list-style: none;
+}
+
+.mock-rule {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.mock-rule + .mock-rule {
+  border-top: 1px solid var(--border);
+}
+
+.mock-rule > input {
+  flex: none;
+  margin: 4px 0 0;
+}
+
+.mock-list.off .mock-what,
+.mock-rule.disabled .mock-what {
+  opacity: 0.55;
+}
+
+.mock-what {
+  flex: 1;
+  min-width: 0;
+}
+
+.mock-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.mock-method {
+  color: var(--text-muted);
+}
+
+.mock-url {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mock-effect {
+  color: var(--debug);
+  white-space: nowrap;
+}
+
+.mock-effect.is-fail,
+.mock-effect.is-block {
+  color: var(--error);
+}
+
+.mock-about {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mock-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.mock-form fieldset {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+
+.mock-form legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mock-form .note {
+  margin: 6px 0 10px;
+}
+
+.mock-fields {
+  display: flex;
+  gap: 6px;
+}
+
+.mock-wide {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.mock-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mock-field > input {
+  flex: none;
+  width: 110px;
+}
+
+.mock-field > .mock-number {
+  width: 76px;
+}
+
+.mock-area {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mock-area textarea {
+  min-height: 0;
+  resize: vertical;
+}
+
+.mock-menu {
+  position: relative;
+}
+
+.mock-menu .appearance-option {
+  display: block;
+  white-space: nowrap;
+}

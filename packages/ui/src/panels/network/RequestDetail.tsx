@@ -4,12 +4,15 @@ import { CopyButton } from '../../components/CopyButton';
 import { formatDuration, formatTime, requestType, responseErrors, toCurl } from '../../format';
 import type { BodyPreview } from '@capybara-devtools/protocol';
 import { ofSession, useKept } from '../../keep';
+import { isMockable, useMocks } from '../../mocks';
 import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { LazyBody, PreflightSection, RedirectsSection } from './BrowserSections';
 import { CookiesTab } from './CookiesTab';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
 import { InitiatorTab } from './InitiatorTab';
+import { MockLine } from './MockMarks';
+import { MockMenu } from './MockMenu';
 import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
 import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
@@ -56,11 +59,12 @@ export function RequestDetail({
   const [chosen, setTab] = useKept<DetailTab>(ofSession(session.meta.info.id, `network:tab:${entry.id}`), () => (tabs.includes('events') ? 'events' : entry.oneWay ? 'request' : 'response'));
   const tab = tabs.includes(chosen) ? chosen : tabs[0]!;
   const serverVersion = useStore((s) => s.server?.version);
+  const mockable = isMockable(entry, useMocks(session));
 
   return (
     <aside className="detail">
       {resize}
-      <div className={`detail-head${tabs.length > 6 ? ' crowded' : ''}`}>
+      <div className={`detail-head${tabs.length + (mockable ? 1 : 0) > 6 ? ' crowded' : ''}`}>
         <div className="subtabs" role="tablist">
           {tabs.map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
@@ -69,6 +73,7 @@ export function RequestDetail({
           ))}
         </div>
         <div className="pane-actions">
+          {mockable && <MockMenu entry={entry} session={session} />}
           <CopyButton
             className="btn small"
             label="Copy as a cURL command"
@@ -82,6 +87,7 @@ export function RequestDetail({
           </button>
         </div>
       </div>
+      {entry.mock && <MockLine mock={entry.mock} session={session} />}
       {tab === 'events' &&
         (entry.stream ? <StreamEvents entry={entry as StreamEntry} /> : <NoStreamEvents session={session} serverVersion={serverVersion} />)}
       <div className="detail-body" hidden={tab === 'events'}>
