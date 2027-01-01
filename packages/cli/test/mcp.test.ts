@@ -291,6 +291,7 @@ describe('capybara mcp', () => {
     const reads = [
       'diagnose_request',
       'get_logs',
+      'get_moment',
       'get_network',
       'get_performance',
       'get_queries',
@@ -317,6 +318,37 @@ describe('capybara mcp', () => {
     const sessions = await call('list_sessions');
     expect(sessions.text).toContain('Capybara test on port');
     expect(sessions.text).toContain('- web-1: Shop (web, localhost:6868) · connected');
+  });
+
+  it('lists what happened around an entry from every tab, with credentials hidden', async () => {
+    const { call } = await ready();
+    const error = /#(\d+) \S+ ERROR/.exec((await call('get_logs', { level: ['error'] })).text)![1]!;
+    expect((await call('get_logs', { seq: Number(error) })).text).toContain(`Around it: get_moment with log: ${error}.`);
+
+    const { text, isError } = await call('get_moment', { log: Number(error) });
+    expect(isError).toBe(false);
+    expect(text).toContain('Shop (session web-1): what happened from 2.00 s before to 2.00 s after');
+    const rows = text.split('\n').filter((line) => /^\s*(?:this|[−+]\d)/.test(line)).map((line) => line.trim().replace(/\s+/g, ' '));
+    expect(rows[0]).toMatch(/^−1 ms log User loaded \{id: 1, name: "Ada", token: "\[hidden\]"\} \(log \d+\)$/);
+    expect(rows[1]).toBe(`this error TypeError: x is undefined (log ${error})`);
+    expect(rows.find((row) => row.includes('api.test/users'))).toMatch(/GET api\.test\/users\?token=\[hidden\]&page=2/);
+    expect(rows.find((row) => row.includes('cart/addItem'))).toMatch(/action cart\/addItem · cart\.items\[1\], cart\.total · shop \(change \d+\)$/);
+    // The store's first state is nothing the app did.
+    expect(text).not.toContain('initial state');
+    for (const secret of ['abc123', 'secret123', 'hunter2', '"s3"', 'eyJ']) expect(text).not.toContain(secret);
+
+    const request = await call('get_moment', { request: 'r2', tabs: ['network'] });
+    expect(request.text).toMatch(/this\s+request\s+POST api\.test\/login · sent \(id r2\)/);
+    expect(request.text).toMatch(/\+30 ms\s+response\s+✗ POST api\.test\/login · 500 after 30 ms \[same request\]/);
+    expect(request.text).not.toContain('cart/addItem');
+
+    const time = /#\d+ (\S+) ERROR/.exec((await call('get_logs', { level: ['error'] })).text)![1]!;
+    expect((await call('get_moment', { at: time, before: 0, after: 0 })).text).toContain('TypeError: x is undefined');
+
+    expect(await call('get_moment', {})).toEqual({ text: 'Pass one of log, request, change, interaction, at.', isError: true });
+    expect((await call('get_moment', { log: 1, request: 'r1' })).text).toBe('Pass one of log, request, change, interaction, at, not log and request.');
+    expect((await call('get_moment', { request: 'nope' })).text).toContain('There is no request nope');
+    expect((await call('get_moment', { at: 'noon' })).text).toContain('Could not read the time "noon"');
   });
 
   it.skipIf(!lan)('reads the app on this computer before a newer one from another device, and says where that one is', async () => {

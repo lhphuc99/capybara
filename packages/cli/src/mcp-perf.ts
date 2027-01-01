@@ -21,6 +21,7 @@ import {
   topComponents,
   wholePage,
   type CodePlace,
+  type PageEvents,
   type PerfBaseline,
   type PerfFrameEntry,
   type PerfInsight,
@@ -56,6 +57,8 @@ export interface PerfTextOptions {
   locate?: (positions: ScriptPosition[]) => Promise<Array<SourcePosition | null>>;
   /** What the app measured before a change, to say how each measurement changed since. */
   baseline?: PerfBaseline;
+  /** What the other tabs recorded meanwhile, for the timeline. */
+  events?: PageEvents;
 }
 
 const METRICS: PerfMetricName[] = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB'];
@@ -133,7 +136,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         lines.push('No page load measured yet: the timeline starts with one.');
         break;
       }
-      const { steps, omitted } = timelineSteps(slice, navigation, { limit: options.limit ?? 40 });
+      const { steps, omitted } = timelineSteps(slice, navigation, { limit: options.limit ?? 40, events: options.events });
       const located = await locateAll(
         steps.flatMap((step) => (step.kind === 'frame' ? [step.entry] : [])),
         [],
@@ -614,6 +617,10 @@ function timelineLine(step: TimelineStep, located: Located, redact: Redactor, pr
       return `${when}  React commit ${duration(step.entry.duration)}: ${step.entry.components.slice(0, 3).map((component) => `${component.name} ${duration(component.self)}`).join(', ')}`;
     case 'timing':
       return `${when}  ${step.entry.kind} ${step.entry.name}${step.entry.duration === undefined ? '' : ` ${duration(step.entry.duration)}`}`;
+    case 'change':
+      return `${when}  state: ${step.entry.title}${step.entry.note ? ` · ${step.entry.note}` : ''}`;
+    case 'error':
+      return `${when}  ✗ ${step.entry.ref.tab === 'logs' ? 'error logged: ' : ''}${step.entry.title}${step.entry.note ? ` · ${step.entry.note}` : ''}`;
   }
 }
 

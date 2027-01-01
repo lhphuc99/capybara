@@ -7,6 +7,7 @@ import {
   type SiteInfo,
   type PerfSlice,
   type SessionLimits,
+  type SessionModel,
   type StateRecord,
   type StateStoreInfo,
 } from '@capybara-devtools/protocol';
@@ -27,9 +28,14 @@ const EVERYTHING: SessionLimits = {
   samples: Infinity,
 };
 
+/** Rebuilds all of a session from its events, with the UI's reducer. */
+export function readSession(events: CapybaraEvent[]): SessionModel {
+  return applySessionEvents(emptySessionModel(), events, EVERYTHING);
+}
+
 /** Rebuilds logs, requests and sockets from a session's events, with the UI's reducer, and where they were made. */
 export function readEvents(events: CapybaraEvent[]): { logs: LogEntry[]; requests: NetworkEntry[]; sites: Map<number, SiteInfo> } {
-  const { logs, network, sites } = applySessionEvents(emptySessionModel(), events, EVERYTHING);
+  const { logs, network, sites } = readSession(events);
   return { logs, requests: network, sites };
 }
 
@@ -52,7 +58,7 @@ export interface StateHistory {
 
 /** Rebuilds the stores and their changes from a session's events, with the UI's reducer. */
 export function readStateEvents(events: CapybaraEvent[]): StateHistory {
-  const views = Object.values(applySessionEvents(emptySessionModel(), events, EVERYTHING).state.stores);
+  const views = Object.values(readSession(events).state.stores);
   return {
     stores: new Map(views.map((view) => [view.info.id, { info: view.info, changes: view.records.length, last: view.records.at(-1) }])),
     changes: views.flatMap((view) => view.records).sort((a, b) => a.seq - b.seq),
@@ -61,5 +67,5 @@ export function readStateEvents(events: CapybaraEvent[]): StateHistory {
 
 /** Rebuilds the performance entries from a session's events, with the UI's reducer. */
 export function readPerf(events: CapybaraEvent[]): PerfSlice {
-  return applySessionEvents(emptySessionModel(), events, EVERYTHING).perf;
+  return readSession(events).perf;
 }

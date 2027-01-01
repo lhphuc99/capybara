@@ -41,7 +41,12 @@ export type PerfEvent =
   | EventOf<'perf.page'>
   | EventOf<'perf.presses'>;
 
-interface Recorded {
+/** Epoch ms of page time 0, by the page's two clocks as the entry was sent; from SDKs since 0.12. */
+interface Dated {
+  origin?: number;
+}
+
+interface Recorded extends Dated {
   seq: number;
   ts: number;
 }
@@ -52,8 +57,8 @@ export type PerfInteractionEntry = PerfInteractionPayload & Recorded;
 export type PerfShiftEntry = PerfShiftPayload & Recorded;
 export type PerfFrameEntry = PerfFramePayload & Recorded;
 export type PerfTimingEntry = PerfTimingPayload & Recorded;
-export type PerfResourceEntry = PerfResource & { seq: number };
-export type PerfCommitEntry = PerfCommit & { seq: number };
+export type PerfResourceEntry = PerfResource & Dated & { seq: number };
+export type PerfCommitEntry = PerfCommit & Dated & { seq: number };
 export type PerfProfileEntry = PerfProfilePayload & { seq: number };
 export interface PerfSampleEntry {
   source: PerfSamplesPayload['source'];
@@ -76,6 +81,7 @@ export interface PerfNavigationView {
   /** What the page was made of, read after it loaded or when a viewer asked again. */
   page?: PerfPageEntry;
   seq: number;
+  origin?: number;
 }
 
 export type PerfPageEntry = PerfPagePayload & Recorded;
@@ -178,6 +184,7 @@ export function applyPerfEvent(
   const p = event.payload as unknown;
   if (!p || typeof p !== 'object') return slice;
   const max = { ...PERF_LIMITS, ...limits };
+  const dated: Dated = typeof event.mono === 'number' ? { origin: event.ts - event.mono } : {};
   switch (event.kind) {
     case 'perf.env': {
       const env = event.payload;
@@ -204,6 +211,7 @@ export function applyPerfEvent(
         metrics: known?.metrics ?? {},
         ...(known?.page && { page: known.page }),
         seq: event.seq,
+        ...dated,
       };
       if (index >= 0) navigations.splice(index, 1);
       insertByStart(navigations, view);
@@ -233,7 +241,7 @@ export function applyPerfEvent(
       if (typeof interaction.start !== 'number' || typeof interaction.duration !== 'number') return slice;
       const draft = editable(slice, owned);
       const list = editableList(draft, 'interactions', owned);
-      const entry = { ...interaction, seq: event.seq, ts: event.ts };
+      const entry = { ...interaction, seq: event.seq, ts: event.ts, ...dated };
       // An interaction can be reported again once more of its events are in; it keeps its place.
       const known = findRecent(list, (item) => item.id === interaction.id);
       if (known >= 0) list[known] = entry;
@@ -243,17 +251,17 @@ export function applyPerfEvent(
       return draft;
     }
     case 'perf.shift':
-      return pushEntry(slice, owned, 'shifts', event.payload, event, max.shifts);
+      return pushEntry(slice, owned, 'shifts', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.shifts);
     case 'perf.frame':
-      return pushEntry(slice, owned, 'frames', event.payload, event, max.frames);
+      return pushEntry(slice, owned, 'frames', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.frames);
     case 'perf.timing':
-      return pushEntry(slice, owned, 'timings', event.payload, event, max.timings);
+      return pushEntry(slice, owned, 'timings', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.timings);
     case 'perf.resources': {
       const { entries, skipped } = event.payload;
       if (!Array.isArray(entries)) return slice;
       const draft = editable(slice, owned);
       const list = editableList(draft, 'resources', owned);
-      for (const entry of entries) if (entry && typeof entry.url === 'string' && typeof entry.start === 'number') list.push({ ...entry, seq: event.seq });
+      for (const entry of entries) if (entry && typeof entry.url === 'string' && typeof entry.start === 'number') list.push({ ...entry, seq: event.seq, ...dated });
       countSkipped(draft, 'resources', skipped);
       trim(list, max.resources);
       return draft;
@@ -264,7 +272,7 @@ export function applyPerfEvent(
       const draft = editable(slice, owned);
       const list = editableList(draft, 'commits', owned);
       for (const commit of commits) {
-        if (commit && typeof commit.start === 'number' && Array.isArray(commit.components)) list.push({ ...commit, seq: event.seq });
+        if (commit && typeof commit.start === 'number' && Array.isArray(commit.components)) list.push({ ...commit, seq: event.seq, ...dated });
       }
       countSkipped(draft, 'commits', skipped);
       trim(list, max.commits);
@@ -336,6 +344,42 @@ export function applyPerfEvent(
     }
   }
   return slice;
+}
+
+/**
+ * When something the page timed happened, in ms since the epoch: what places it among logs, requests and state
+ * changes. Undefined when the page never said when its clock began.
+ */
+export function epochOf(slice: Pick<PerfSlice, 'env'>, entry: { start: number; origin?: number }): number | undefined {
+  const origin = entry.origin ?? (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  return origin === undefined ? undefined : origin + entry.start;
+}
+
+/** Origins further apart than this are of before and after a sleep; closer ones are the two clocks' rounding. */
+const SAME_ORIGIN_MS = 5;
+
+/**
+ * The other way round: when something dated by the wall clock happened in page time, by the entries the page sent
+ * nearest to it. Undefined when the page never said when its clock began.
+ */
+export function pageClock(slice: PerfSlice): (epoch: number) => number | undefined {
+  const spans: Array<{ from: number; to: number; origin: number }> = [];
+  const dated = [slice.navigations, slice.interactions, slice.frames, slice.shifts, slice.resources, slice.timings, slice.commits]
+    .flatMap((list: ReadonlyArray<{ start?: number; origin?: number }>) => list.flatMap(({ start, origin }) => (start === undefined || origin === undefined ? [] : [{ at: origin + start, origin }])))
+    .sort((a, b) => a.at - b.at);
+  for (const { at, origin } of dated) {
+    const last = spans.at(-1);
+    if (last && Math.abs(last.origin - origin) <= SAME_ORIGIN_MS) last.to = at;
+    else spans.push({ from: at, to: at, origin });
+  }
+  const began = (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  const away = (span: { from: number; to: number }, epoch: number) => Math.max(span.from - epoch, epoch - span.to, 0);
+  return (epoch) => {
+    let nearest: { from: number; to: number; origin: number } | undefined;
+    for (const span of spans) if (!nearest || away(span, epoch) < away(nearest, epoch)) nearest = span;
+    const origin = nearest?.origin ?? began;
+    return origin === undefined ? undefined : epoch - origin;
+  };
 }
 
 /**
@@ -847,13 +891,13 @@ function pushEntry<K extends 'shifts' | 'frames' | 'timings'>(
   owned: WeakSet<object>,
   key: K,
   payload: { start?: unknown; skipped?: unknown },
-  event: { seq: number; ts: number },
+  recorded: Recorded,
   max: number,
 ): PerfSlice {
   if (typeof payload.start !== 'number') return slice;
   const draft = editable(slice, owned);
   const list = editableList(draft, key, owned) as Array<PerfSlice[K][number]>;
-  list.push({ ...payload, seq: event.seq, ts: event.ts } as PerfSlice[K][number]);
+  list.push({ ...payload, ...recorded } as PerfSlice[K][number]);
   countSkipped(draft, key, payload.skipped);
   trim(list, max);
   return draft;

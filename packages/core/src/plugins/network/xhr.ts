@@ -14,6 +14,7 @@ interface XhrInfo {
   site?: number;
 }
 
+const XHR_HEADERS = 2;
 const XHR_DONE = 4;
 
 export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: boolean): () => void {
@@ -85,7 +86,12 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
     settings.timing?.track(id, absoluteUrl(info.url), start);
 
     let failure: 'error' | 'timeout' | 'abort' | undefined;
+    // `loadend` runs after the app's own handlers, and what they logged or changed would seem to come before the answer.
+    let headersAt: number | undefined;
     const listeners: Record<string, () => void> = {
+      readystatechange: () => {
+        if (xhr.readyState === XHR_HEADERS) headersAt = now() - start;
+      },
       error: () => (failure = 'error'),
       timeout: () => (failure = 'timeout'),
       abort: () => (failure = 'abort'),
@@ -127,6 +133,7 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
             headers: settings.redact(headers),
             body: responseBody,
             duration,
+            ...(headersAt !== undefined && { headersAt }),
           });
         const result = readXhrBody(xhr, findHeader(headers, 'content-type'), settings.maxBody);
         if (result && typeof (result as Promise<unknown>).then === 'function') {

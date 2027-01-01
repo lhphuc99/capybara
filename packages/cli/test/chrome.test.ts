@@ -449,10 +449,12 @@ describe('Chrome bridge', () => {
     send(JSON.stringify({ kind: 'perf.metric', payload: [] }));
     send('not json');
     send(JSON.stringify({ kind: 'perf.metric', payload: { name: 'X', padding: 'x'.repeat(600 * 1024) } }));
-    send(JSON.stringify({ kind: 'perf.metric', payload: { name: 'LCP', value: 1_200 } }));
+    send(JSON.stringify({ kind: 'perf.metric', payload: { name: 'LCP', value: 1_200 }, ts: 1_700_000_005_000, mono: 5_000.4 }));
     await until(() => kinds().includes('perf.metric'));
     const metrics = sessions()[0]!.events.filter((event) => event.kind === 'perf.metric');
     expect(metrics.map((event) => event.payload)).toEqual([{ name: 'LCP', value: 1_200 }]);
+    // Dated by the page's clocks, which may be a phone's.
+    expect(metrics[0]).toMatchObject({ ts: 1_700_000_005_000, mono: 5_000.4 });
     expect(kinds().filter((kind) => kind === 'log')).toHaveLength(0);
   });
 

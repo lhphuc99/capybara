@@ -326,6 +326,27 @@ describe('networkPlugin: XMLHttpRequest', () => {
     teardown();
   });
 
+  it('tells when the headers came, as the loadend is after the handlers that used the answer', () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    try {
+      (globalThis as Record<string, unknown>).XMLHttpRequest = FakeXHR;
+      const { of, teardown } = harness({ fetch: false });
+      const xhr = new FakeXHR();
+      xhr.open('GET', 'https://api.test/slow');
+      xhr.addEventListener('load', () => vi.advanceTimersByTime(300));
+      xhr.send();
+      vi.advanceTimersByTime(40);
+      xhr.readyState = 2;
+      xhr.dispatchEvent(new Event('readystatechange'));
+      vi.advanceTimersByTime(10);
+      xhr.respond(200, 'ok', '');
+      expect(of('network.response')[0]).toMatchObject({ duration: 350, headersAt: 40 });
+      teardown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('records network errors', () => {
     (globalThis as Record<string, unknown>).XMLHttpRequest = FakeXHR;
     const { of, teardown } = harness({ fetch: false });

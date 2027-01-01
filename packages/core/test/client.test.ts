@@ -294,6 +294,25 @@ describe('createClient', () => {
     }
   });
 
+  it('dates what the page timed by both of its clocks, and nothing else', () => {
+    const { client, sockets } = setup([
+      {
+        name: 'timed',
+        setup(ctx) {
+          ctx.emit('perf.timing', { kind: 'mark', name: 'boot', start: 12 });
+          ctx.emit('storage.change', { adapter: 'localStorage', op: 'set', key: 'theme' });
+        },
+      },
+    ]);
+    sockets[0]!.open();
+    sockets[0]!.receive({ t: 'welcome', lastSeq: 0 });
+    vi.runOnlyPendingTimers();
+    const [timing, other] = sockets[0]!.events();
+    expect(timing.mono).toBeCloseTo(performance.now(), -3);
+    expect('mono' in other).toBe(false);
+    client.stop();
+  });
+
   it('replaces an earlier client instead of patching twice', () => {
     const realLog = console.log;
     const stub = () => {};

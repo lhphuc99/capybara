@@ -59,7 +59,7 @@ return webVitals;
       return;
     }
     try {
-      send(JSON.stringify({ kind, payload }));
+      send(JSON.stringify({ kind, payload, ts: Date.now(), mono: performance.now() }));
     } catch {}
   };
   stop = (${observePerformance.toString()})(emit, () => true, {
@@ -76,13 +76,15 @@ return webVitals;
 }
 
 /** A batch from the collector, checked: the page could call the binding with anything. */
-export function parsePerfReport(payload: unknown): { kind: PerfCollectorKind; payload: Record<string, unknown> } | undefined {
+export function parsePerfReport(payload: unknown): { kind: PerfCollectorKind; payload: Record<string, unknown>; ts?: number; mono?: number } | undefined {
   if (typeof payload !== 'string' || payload.length > MAX_REPORT) return undefined;
   try {
-    const report = JSON.parse(payload) as { kind?: unknown; payload?: unknown };
+    const report = JSON.parse(payload) as { kind?: unknown; payload?: unknown; ts?: unknown; mono?: unknown };
     if (!report || typeof report.kind !== 'string' || !KINDS.has(report.kind)) return undefined;
     if (!report.payload || typeof report.payload !== 'object' || Array.isArray(report.payload)) return undefined;
-    return { kind: report.kind as PerfCollectorKind, payload: report.payload as Record<string, unknown> };
+    const { ts, mono } = report;
+    const dated = typeof ts === 'number' && typeof mono === 'number' && Number.isFinite(ts) && Number.isFinite(mono);
+    return { kind: report.kind as PerfCollectorKind, payload: report.payload as Record<string, unknown>, ...(dated && { ts, mono }) };
   } catch {
     return undefined;
   }
