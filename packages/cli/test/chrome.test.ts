@@ -370,6 +370,7 @@ describe('Chrome bridge', () => {
           // Started before the answer: the SDK had recorded it.
           fake.emit('Network.requestWillBeSent', fetchRequest('before', 'http://localhost:5173/api/before'), sessionId);
           setTimeout(() => fake.emit('Network.requestWillBeSent', fetchRequest('after', 'http://localhost:5173/api/after', 4), sessionId), 0);
+          return { result: { value: Date.now() + 15_000 } };
         }
         return { result: { value: true } };
       };
@@ -379,6 +380,24 @@ describe('Chrome bridge', () => {
       await until(() => recorded().some((event) => event.kind === 'network.request'));
       await delay(100);
       expect(recorded().filter((event) => event.kind === 'network.request').map((event) => (event.payload as { id: string }).id)).toEqual(['after']);
+    });
+
+    it('records what starts between the page getting the flag and its answer being heard', async () => {
+      const { fake, server, port } = await setup();
+      await sdkSession(port, 'sdk-5');
+      fake.probes.set('T1', { sdk: 'sdk-5', network: NETWORK, flagged: false });
+      const probe = JSON.stringify({ sdk: 'sdk-5', title: 'Shop', userAgent: 'Chrome', timeOrigin: 1, entryTypes: [], hidden: false, network: NETWORK, flagged: false });
+      fake.handlers['Runtime.evaluate'] = (params, sessionId) => {
+        if (String(params.expression).includes('entryTypes')) return { result: { value: probe } };
+        if (!String(params.expression).includes('flag.until = Date.now() +')) return { result: { value: true } };
+        // The page got it 40 ms before this answer is heard, and its SDK left the request 20 ms later.
+        const got = Date.now() - 40;
+        setTimeout(() => fake.emit('Network.requestWillBeSent', fetchRequest('between', 'http://localhost:5173/api/between', 4, (got + 20) / 1000), sessionId), 0);
+        return { result: { value: got + 15_000 } };
+      };
+      fake.attachPage('http://localhost:5173/', { waiting: false });
+      const recorded = () => server.recorded().find((one) => one.info.id === 'sdk-5')?.events ?? [];
+      await until(() => recorded().some((event) => event.kind === 'network.request' && (event.payload as { id: string }).id === 'between'));
     });
 
     it('records only what an older SDK does not, and says so with the session', async () => {
