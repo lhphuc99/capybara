@@ -17,6 +17,68 @@ describe('parsePerfReport', () => {
 });
 
 describe('watchMetroPerformance', () => {
+  /** An app that runs what it is given in this process. */
+  const app = () => {
+    const expressions: string[] = [];
+    const call = (async (method: string, params: any) => {
+      if (method === 'Runtime.addBinding') (globalThis as any)[params.name] = () => {};
+      if (method === 'Runtime.removeBinding') delete (globalThis as any)[params.name];
+      if (method !== 'Runtime.evaluate') return {};
+      expressions.push(params.expression);
+      return { result: { value: new Function(`return ${params.expression}`)() } };
+    }) as CdpCall;
+    return { call, expressions };
+  };
+  const tracker = () => (globalThis as any).__CAPYBARA_PERF_TRACKER_V1__ as { owners: Map<string, number> } | undefined;
+
+  it('sends the collector once, then keeps it with a few words', async () => {
+    vi.useFakeTimers();
+    try {
+      const { mark } = performance;
+      const { call, expressions } = app();
+      const env = vi.fn();
+      const watch = watchMetroPerformance(call, 1, { env, samples: () => {} });
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(expressions.filter((one) => one.length > 2_000)).toHaveLength(1);
+      expect(expressions.length).toBeGreaterThan(15);
+      expect(env).toHaveBeenCalledTimes(1);
+      // Well past its first lease.
+      expect(tracker()?.owners.size).toBe(1);
+      expect(performance.mark).not.toBe(mark);
+      await watch.stop();
+      expect(tracker()).toBeUndefined();
+      expect(performance.mark).toBe(mark);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up on an app that cannot be measured', async () => {
+    vi.useFakeTimers();
+    try {
+      const expressions: string[] = [];
+      const call = (async (method: string, params: any) => {
+        if (method === 'Runtime.evaluate') expressions.push(params.expression);
+        return { result: {} };
+      }) as CdpCall;
+      const watch = watchMetroPerformance(call, 1, { env: () => {}, samples: () => {} });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(expressions.filter((one) => one.length > 2_000)).toHaveLength(30);
+      await watch.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('puts nothing into an app it was told to leave before it began', async () => {
+    const { call, expressions } = app();
+    const watch = watchMetroPerformance(call, 1, { env: () => {}, samples: () => {} });
+    await watch.stop();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(expressions.filter((one) => one.length > 2_000)).toEqual([]);
+    expect(tracker()).toBeUndefined();
+  });
+
   it('reads memory only while someone watches, one reading at a time', async () => {
     vi.useFakeTimers();
     try {

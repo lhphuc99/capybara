@@ -12,6 +12,9 @@ const KINDS = new Set(['perf.navigation', 'perf.interaction', 'perf.presses', 'p
 type PerfKind = typeof KINDS extends Set<infer K> ? K : never;
 
 const RENEW_MS = 2_000;
+const LEASE_MS = 15_000;
+/** Tries at an app that cannot be measured, or not yet: each has it compile the collector. */
+const MAX_INSTALLS = 30;
 const SAMPLE_MS = 1_000;
 /** A batch holds 100 timings at most, each with up to 1 KB of detail. */
 const MAX_REPORT = 256 * 1024;
@@ -46,16 +49,21 @@ export function watchMetroPerformance(
   let sampling: ReturnType<typeof setInterval> | undefined;
   let reading = false;
 
-  const invoke = (action: 'watch' | 'stop') =>
-    call<EvaluateResult>('Runtime.evaluate', {
-      expression: `(${trackPerformance.toString()})(${JSON.stringify(action)}, ${JSON.stringify(owner)}, ${JSON.stringify(PERF_BINDING)}, ${appStart.toString()}, ${observeNative.toString()})`,
-      contextId,
-      returnByValue: true,
-    });
+  const evaluate = async (expression: string) => (await call<EvaluateResult>('Runtime.evaluate', { expression, contextId, returnByValue: true })).result?.value;
+  const lease = (action: 'renew' | 'stop') => evaluate(`(${leasePerformance.toString()})(${JSON.stringify(action)}, ${JSON.stringify(owner)}, ${LEASE_MS})`);
+  const install = () =>
+    evaluate(`(${trackPerformance.toString()})(${JSON.stringify(owner)}, ${LEASE_MS}, ${JSON.stringify(PERF_BINDING)}, ${appStart.toString()}, ${observeNative.toString()})`);
+  let installs = 0;
   const tick = async () => {
+    if (stopped) return;
     try {
-      const reply = await invoke('watch');
-      const installed = parseInstalled(reply.result?.value);
+      let about = await lease('renew');
+      if (about === undefined && !stopped && installs < MAX_INSTALLS) {
+        installs++;
+        about = await install();
+        if (about !== undefined) installs = 0;
+      }
+      const installed = parseInstalled(about);
       if (installed && !told && !stopped) {
         told = true;
         const { dev, timeOrigin, entryTypes } = installed;
@@ -115,7 +123,7 @@ export function watchMetroPerformance(
       stopped = true;
       clearTimeout(timer);
       endSampling();
-      return invoke('stop')
+      return lease('stop')
         .catch(() => {})
         .then(() => call('Runtime.removeBinding', { name: PERF_BINDING }))
         .then(
@@ -153,22 +161,36 @@ export function parsePerfReport(payload: unknown): { kind: PerfKind; payload: Re
   }
 }
 
+interface Tracker {
+  owners: Map<string, number>;
+  about: string;
+  dispose(): void;
+}
+
+/**
+ * Self-contained, evaluated in the app every two seconds, so short: the collector's source takes a phone several
+ * milliseconds to compile. Undefined when there is no collector to renew.
+ */
+export function leasePerformance(action: 'renew' | 'stop', owner: string, ttl: number): string | undefined {
+  const tracker = (globalThis as any).__CAPYBARA_PERF_TRACKER_V1__ as Tracker | undefined;
+  if (!tracker) return undefined;
+  if (action === 'renew') {
+    tracker.owners.set(owner, Date.now() + ttl);
+    return tracker.about;
+  }
+  tracker.owners.delete(owner);
+  if (!tracker.owners.size) tracker.dispose();
+  return undefined;
+}
+
 /**
  * Self-contained, evaluated in the app. As `trackWebSockets`: one collector serves every connected Capybara, each
  * refreshes a lease, and it is removed when the last lease ends, so a vanished debugger cannot leave it.
  */
-export function trackPerformance(action: 'watch' | 'stop', owner: string, binding: string, startOf: typeof appStart, observe: typeof observeNative): string | undefined {
-  type Tracker = { owners: Map<string, number>; about: string; dispose(): void };
+export function trackPerformance(owner: string, ttl: number, binding: string, startOf: typeof appStart, observe: typeof observeNative): string | undefined {
   const root = globalThis as any;
   const KEY = '__CAPYBARA_PERF_TRACKER_V1__';
   let tracker = root[KEY] as Tracker | undefined;
-  if (action === 'stop') {
-    if (tracker) {
-      tracker.owners.delete(owner);
-      if (!tracker.owners.size) tracker.dispose();
-    }
-    return undefined;
-  }
   if (!tracker) {
     const perf = root.performance;
     const began = startOf();
@@ -215,6 +237,6 @@ export function trackPerformance(action: 'watch' | 'stop', owner: string, bindin
     tracker = created;
     root[KEY] = created;
   }
-  tracker.owners.set(owner, Date.now() + 15_000);
+  tracker.owners.set(owner, Date.now() + ttl);
   return tracker.about;
 }

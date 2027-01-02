@@ -10,6 +10,10 @@ import '../core/client.dart';
 /// Late frames sent a second, the latest; the rest are counted.
 const int _perBatch = 10;
 
+/// What is kept while Capybara is not there, the newest: the client keeps only so many events, and the app's own logs
+/// and requests matter more.
+const int _maxHeld = 100;
+
 /// Frames further apart than this had nothing to draw between them.
 const int _idleMicros = 250000;
 
@@ -27,6 +31,7 @@ final class PerformancePlugin extends CapybaraPlugin {
   Timer? _timer;
   Timer? _waiting;
   final List<FrameTiming> _frames = [];
+  final List<(String, Map<String, Object?>, int)> _held = [];
   double? _rate;
   late final int _startedAt;
 
@@ -35,7 +40,7 @@ final class PerformancePlugin extends CapybaraPlugin {
 
   @override
   void Function()? setup(PluginContext context) {
-    _context = context;
+    _context = context..onConnected(_sendHeld);
     _startedAt = _now().millisecondsSinceEpoch;
     _listen();
     return () {
@@ -47,7 +52,23 @@ final class PerformancePlugin extends CapybaraPlugin {
         // The app never got as far as a binding.
       }
       _context = null;
+      _held.clear();
     };
+  }
+
+  void _send(String kind, Map<String, Object?> payload) {
+    final context = _context;
+    if (context == null) return;
+    if (context.connected) return context.emit(kind, payload);
+    _held.add((kind, payload, _now().millisecondsSinceEpoch));
+    if (_held.length > _maxHeld) _held.removeRange(0, _held.length - _maxHeld);
+  }
+
+  void _sendHeld() {
+    for (final (kind, payload, ts) in _held) {
+      _context?.emit(kind, payload, ts: ts);
+    }
+    _held.clear();
   }
 
   // The package starts before the app sets its binding up, and must not set up one of its own: the app's could be
@@ -80,8 +101,7 @@ final class PerformancePlugin extends CapybaraPlugin {
 
   void _flush() {
     _timer = null;
-    final context = _context;
-    if (context == null || _frames.isEmpty) return;
+    if (_context == null || _frames.isEmpty) return;
     try {
       // Another display, or a phone that saves power, has another rate.
       if (_refreshRate() != _rate) _describe();
@@ -109,7 +129,7 @@ final class PerformancePlugin extends CapybaraPlugin {
         busy += gap;
         gaps++;
       }
-      context.emit('perf.samples', {
+      _send('perf.samples', {
         'source': 'flutter',
         'samples': [
           {
@@ -130,7 +150,7 @@ final class PerformancePlugin extends CapybaraPlugin {
           (a, b) => a.timestampInMicroseconds(FramePhase.buildStart) - b.timestampInMicroseconds(FramePhase.buildStart),
         );
       for (final (index, frame) in sent.indexed) {
-        context.emit('perf.frame', {
+        _send('perf.frame', {
           'type': 'flutter',
           'start': _pageTime(frame),
           'duration': _ms(frame.totalSpan.inMicroseconds),

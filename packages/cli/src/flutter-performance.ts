@@ -115,7 +115,8 @@ export interface FlutterPerformanceHost {
 /** Flutter registers its extensions one by one as it starts: after this long the ones a debug build has are there. */
 const SETTLE_MS = 1_000;
 const SAMPLE_MS = 1_000;
-/** A frame dated this far from when it was heard of means the engine's clock stood still, as while the computer slept. */
+const ANSWER_MS = 1_000;
+/** A frame dated this far from when it was posted means the engine's clock stood still, as while the computer slept. */
 const DRIFT_MS = 2_000;
 
 /**
@@ -125,8 +126,10 @@ const DRIFT_MS = 2_000;
 export function watchFlutterPerformance(host: FlutterPerformanceHost) {
   let stopped = false;
   let rate = DEFAULT_RATE;
-  /** Epoch ms of 0 on the engine's clock. */
+  /** Epoch ms of 0 on the engine's clock, by this computer's. */
   let engineEpoch: number | undefined;
+  /** How far the device's time of day is ahead of this computer's, ms: an emulator's falls behind while the computer sleeps. */
+  let ahead = 0;
   let syncing: Promise<void> | undefined;
   let until = 0;
   let sampling: ReturnType<typeof setInterval> | undefined;
@@ -140,13 +143,29 @@ export function watchFlutterPerformance(host: FlutterPerformanceHost) {
       })
       .catch((error: unknown) => debug('Could not read the clock of a Flutter app', error))
       .finally(() => (syncing = undefined)));
-  const toPage = (micros: number) => (engineEpoch ?? 0) + micros / 1_000 - host.startedAt;
-  const now = () => Math.round((Date.now() - host.startedAt) * 10) / 10;
+  /** The one answer of a VM service that tells the time of day; asked for no requests, it lists none. */
+  const readAhead = async () => {
+    const asked = Date.now();
+    try {
+      const { timestamp } = await host.call<{ timestamp?: unknown }>('ext.dart.io.getHttpProfile', { isolateId: host.isolateId, updatedSince: String(Number.MAX_SAFE_INTEGER) });
+      if (typeof timestamp !== 'number') return;
+      const [least, most] = [timestamp / 1_000 - Date.now(), timestamp / 1_000 - asked];
+      ahead = least > 0 || most < 0 ? (least + most) / 2 : 0;
+    } catch (error) {
+      debug('Could not read the time of day of a Flutter app', error);
+    }
+  };
+  const toPage = (micros: number) => (engineEpoch ?? 0) + ahead + micros / 1_000 - host.startedAt;
+  const deviceNow = () => Date.now() + Math.round(ahead);
+  const send = <K extends EventKind>(kind: K, payload: EventPayloads[K]) => {
+    const ts = deviceNow();
+    host.emit(kind, payload, ts, Math.round((ts - host.startedAt) * 10) / 10);
+  };
 
   const reader = createFrameReader(
     {
-      late: (frame) => host.emit('perf.frame', frame, undefined, now()),
-      second: (values) => host.emit('perf.samples', { source: 'flutter', samples: [{ t: Date.now(), values }] }),
+      late: (frame) => send('perf.frame', frame),
+      second: (values) => send('perf.samples', { source: 'flutter', samples: [{ t: deviceNow(), values }] }),
     },
     { rate: () => rate, toPage },
   );
@@ -172,8 +191,9 @@ export function watchFlutterPerformance(host: FlutterPerformanceHost) {
       ...(display && { refreshRate: display }),
       controls,
     };
-    host.emit('perf.env', env, undefined, now());
+    send('perf.env', env);
   };
+  void readAhead();
   void sync().then(describe);
 
   const endSampling = () => {
@@ -188,7 +208,7 @@ export function watchFlutterPerformance(host: FlutterPerformanceHost) {
       const { heapUsage, heapCapacity, externalUsage } = await host.call<Record<'heapUsage' | 'heapCapacity' | 'externalUsage', unknown>>('getMemoryUsage', { isolateId: host.isolateId });
       if (typeof heapUsage !== 'number' || stopped) return;
       const values = { jsHeap: heapUsage, ...(typeof heapCapacity === 'number' && { jsHeapTotal: heapCapacity }), ...(typeof externalUsage === 'number' && { external: externalUsage }) };
-      host.emit('perf.samples', { source: 'flutter', samples: [{ t: Date.now(), values }] });
+      send('perf.samples', { source: 'flutter', samples: [{ t: deviceNow(), values }] });
     } catch {
       // the app is gone
     } finally {
@@ -197,19 +217,24 @@ export function watchFlutterPerformance(host: FlutterPerformanceHost) {
   };
 
   return {
-    /** Takes a `Flutter.Frame`; `heard` is when, epoch ms. */
-    async frame(data: unknown, heard: number, replayed = false): Promise<void> {
-      const frame = host.frames ? parseFrame(data) : undefined;
+    /** Takes a `Flutter.Frame`: `posted` is when by the device, `heard` by this computer, both epoch ms. */
+    async frame(data: unknown, { posted, heard, replayed = false }: { posted: number; heard: number; replayed?: boolean }): Promise<void> {
+      const frame = parseFrame(data);
       if (!frame || stopped) return;
       if (engineEpoch === undefined) await sync();
+      const off = () => Math.abs(posted - ahead - (engineEpoch ?? 0) - (frame.startTime + frame.elapsed) / 1_000) > DRIFT_MS;
       // Flutter posts frames in batches about 100 ms after they were drawn.
-      if (!replayed && Math.abs(heard - ((engineEpoch ?? 0) + (frame.startTime + frame.elapsed) / 1_000)) > DRIFT_MS) await sync();
-      reader.add(frame);
+      if (!replayed && off()) {
+        await sync();
+        if (off()) ahead = posted - heard;
+      }
+      if (host.frames) reader.add(frame);
     },
     /** Page time 0 in microseconds of the engine's clock, which CPU samples go by. */
     async zero(): Promise<number> {
-      await sync();
-      return (host.startedAt - (engineEpoch ?? host.startedAt)) * 1_000;
+      // The app itself answers the second, and may be busy, or paused by a debugger.
+      await Promise.all([sync(), Promise.race([readAhead(), new Promise((done) => setTimeout(done, ANSWER_MS).unref())])]);
+      return (host.startedAt - ahead - (engineEpoch ?? host.startedAt)) * 1_000;
     },
     monitor(ttl: number): number {
       until = Math.max(until, Date.now() + Math.min(Math.max(Number(ttl) || 0, 0), PERF_MAX_MONITOR_MS));

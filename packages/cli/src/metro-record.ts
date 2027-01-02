@@ -26,6 +26,8 @@ export interface MetroRecorderHost extends CdpRecordingHost {
 
 interface TracedEvent {
   name?: string;
+  /** Of the profile it is a part of: each thread has its own, with its own numbers for the functions. */
+  id?: unknown;
   args?: { data?: ProfileChunk };
 }
 
@@ -59,7 +61,7 @@ export class MetroRecorder extends Recorder<MetroRecorderHost> {
   }
 
   private async startProfile(run: Run): Promise<Run['save']> {
-    const chunks: ProfileChunk[] = [];
+    const profiles = new Map<unknown, ProfileChunk[]>();
     let lost = false;
     const complete = new Promise<void>((resolve) =>
       this.listeners.set('Tracing.tracingComplete', (params) => {
@@ -72,7 +74,11 @@ export class MetroRecorder extends Recorder<MetroRecorderHost> {
     );
     this.listeners.set('Tracing.dataCollected', (params) => {
       for (const event of (params as { value?: TracedEvent[] }).value ?? []) {
-        if ((event.name === 'Profile' || event.name === 'ProfileChunk') && event.args?.data) chunks.push(event.args.data);
+        if ((event.name === 'Profile' || event.name === 'ProfileChunk') && event.args?.data) {
+          const chunks = profiles.get(event.id) ?? [];
+          profiles.set(event.id, chunks);
+          chunks.push(event.args.data);
+        }
       }
     });
     await this.host.call('Tracing.start', { categories: 'disabled-by-default-v8.cpu_profiler' }, 10_000).catch((error: unknown) => {
@@ -83,7 +89,8 @@ export class MetroRecorder extends Recorder<MetroRecorderHost> {
       // Refused when it was ended by something else.
       await this.host.call('Tracing.end', {}, SAVE_TIMEOUT_MS).catch((error: unknown) => debug('Could not end a recording through Metro', error));
       await within(complete, SAVE_TIMEOUT_MS, 'The app did not hand the recording over in time');
-      const profile = joinProfileChunks(chunks);
+      // The app's code runs on one thread, save what React Native has it do at once for the one that draws.
+      const [profile] = [...profiles.values()].map(joinProfileChunks).sort((a, b) => (b?.samples.length ?? 0) - (a?.samples.length ?? 0));
       if (!profile) throw new Error('The app gave no samples: its JavaScript engine does not take any');
       await run.writer.write(JSON.stringify(profile));
       const read = fromCpuProfile(profile, run.zero ?? profile.startTime);

@@ -615,11 +615,10 @@ function watchApp(
       case 'Extension':
         if (event.extensionKind === 'Flutter.Frame') {
           const measured = isolateId ? runs.get(isolateId) : undefined;
-          if (measured?.state === 'skipped') void measured.performance?.frame(event.extensionData, event.timestamp ?? Date.now(), replaying);
-          else {
-            const old = replaying;
-            forRun(isolateId, (run) => run.performance?.frame(event.extensionData, event.timestamp ?? Date.now(), old));
-          }
+          const heard = Date.now();
+          const when = { posted: event.timestamp ?? heard, heard, replayed: replaying };
+          if (measured?.state === 'skipped') void measured.performance?.frame(event.extensionData, when);
+          else forRun(isolateId, (run) => run.performance?.frame(event.extensionData, when));
           return;
         }
         if (event.extensionKind !== 'Flutter.Error' || !event.extensionData) return;

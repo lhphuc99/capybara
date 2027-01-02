@@ -119,6 +119,38 @@ void main() {
     expect(fps([_frame(1, at: 0), _frame(2, at: 500000)]), isNull);
   });
 
+  test('keeps a little while Capybara is not there, and leaves the rest of the buffer to the app', () {
+    fakeAsync((async) {
+      final server = FakeServer();
+      final plugin = PerformancePlugin(refreshRate: () => 60, now: () => _start.add(async.elapsed));
+      final client = CapybaraClient(
+        session: {'appName': 'Test', 'platform': 'macos'},
+        targets: () => [Uri.parse('ws://127.0.0.1:7357/client')],
+        plugins: [plugin],
+        connect: server.connect,
+      )..log('info', ['started']);
+      // Ten late frames a second for ten minutes.
+      for (var second = 0; second < 600; second++) {
+        plugin.onTimings([for (var i = 0; i < 10; i++) _frame(second * 10 + i, at: second * 1000000, build: 50000)]);
+        async.elapse(const Duration(seconds: 1));
+      }
+      client.start();
+      async.flushMicrotasks();
+      server.last.receive({'t': 'welcome', 'lastSeq': 0});
+      // The app is at rest by now: nothing it draws brings them along.
+      async.elapse(const Duration(seconds: 1));
+      final events = server.last.events;
+      expect([for (final event in events) event['kind']], containsAllInOrder(['perf.env', 'log', 'perf.frame']));
+      final frames = events.where((event) => event['kind'] == 'perf.frame').toList();
+      expect(frames.length, lessThanOrEqualTo(100));
+      expect((frames.last['payload']! as Map)['number'], 5999);
+      // Dated when it was drawn, not when it was sent.
+      expect(frames.last['ts'], _start.millisecondsSinceEpoch + 600000);
+      client.stop();
+      async.elapse(const Duration(seconds: 1));
+    });
+  });
+
   test('tells of another display rate when it changes', () {
     var rate = 60.0;
     final events = measure((async, plugin) {

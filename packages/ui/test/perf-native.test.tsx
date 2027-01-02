@@ -123,6 +123,13 @@ describe('the Performance tab of a Flutter app', () => {
     event('perf.frame', 1_000, { type: 'flutter', start: 500, duration: 52, build: 44, raster: 7, budget: 16.7, number: 31 }),
   ];
 
+  it('can be watched and recorded with nothing late, and after everything was cleared', async () => {
+    await render([event('perf.env', 500, { source: 'flutter', build: 'development', timeOrigin: ORIGIN, refreshRate: 60, controls: ['monitor', 'profile'] })], FLUTTER);
+    expect(texts('.pf-card')[0]).toBe('Frame rate—once the app draws');
+    await view('Recordings');
+    expect(texts('.pf-rec-new button')).toContain('Record');
+  });
+
   it('is about frames', async () => {
     await render(flutter(), FLUTTER);
     expect(texts('.pf-subbar .tab')).toEqual(['Overview', 'Timeline', 'Late frames1', 'Requests', 'Recordings']);

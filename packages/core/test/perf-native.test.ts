@@ -245,8 +245,22 @@ describe('observeNative', () => {
     run.flush();
     expect(run.events).toEqual([]);
     run.offline(false);
-    run.flush();
+    vi.advanceTimersByTime(10_000);
     expect(run.of('perf.frame')).toHaveLength(1);
+  });
+
+  it('looks less and less often for a Capybara that is not there, and at once for one that is', () => {
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    const run = start();
+    run.offline(true);
+    FakeObserver.push('longtask', { startTime: ZERO + 10, duration: 200 });
+    vi.advanceTimersByTime(60_000);
+    // After 1, 2, 4 and 8 seconds, then every ten.
+    expect(timers.mock.calls.length).toBeLessThanOrEqual(10);
+    run.offline(false);
+    FakeObserver.push('longtask', { startTime: ZERO + 300, duration: 90 });
+    vi.advanceTimersByTime(1_000);
+    expect(run.of('perf.frame')).toHaveLength(2);
   });
 
   it('works from its text alone, as the Metro bridge sends it', () => {

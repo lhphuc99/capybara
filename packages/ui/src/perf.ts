@@ -261,9 +261,11 @@ export type PerfAvailability = 'ready' | 'waiting' | 'old-sdk' | 'off' | 'react-
  * keeps a development checkout (where every package is still at the last release) from reading as outdated.
  */
 export function perfAvailability(info: SessionInfo, slice: PerfSlice, serverVersion?: string): PerfAvailability {
-  const { interactions, shifts, frames, resources, timings, commits, navigations } = slice;
-  if (navigations.length + interactions.length + shifts.length + frames.length + resources.length + timings.length + commits.length > 0) return 'ready';
+  const { interactions, shifts, frames, resources, timings, commits, navigations, samples, recordings } = slice;
+  if (navigations.length + interactions.length + shifts.length + frames.length + resources.length + timings.length + commits.length + samples.length + recordings.length > 0) return 'ready';
   const app = nativeApp(info);
+  // No page load says that it is measured, and one that runs well has nothing slow to tell; it can still be recorded.
+  if (app && Object.values(slice.env).some((env) => env?.controls?.length)) return 'ready';
   if (app === 'flutter') return app;
   if (perfEnv(slice) || info.plugins?.includes('performance')) return 'waiting';
   if (app) return info.sdk.name === METRO_SDK ? 'waiting' : app;

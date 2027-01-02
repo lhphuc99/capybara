@@ -46,6 +46,8 @@ export function appStart(): { zero: number; bundle: number } | undefined {
  */
 export function observeNative(emit: PerfEmit, isConnected: () => boolean, options: NativeObserveOptions): PerfCollector {
   const FLUSH_MS = 1_000;
+  /** Without a connection it is looked for less and less often, as a timer that never ends keeps the app awake. */
+  const MAX_WAIT_MS = 10_000;
   /** Sent per batch; the rest are counted as skipped. */
   const PER_BATCH = { interactions: 20, frames: 10, timings: 100 };
   /** Held while Capybara is not connected yet, oldest dropped first. */
@@ -266,8 +268,15 @@ export function observeNative(emit: PerfEmit, isConnected: () => boolean, option
   /** Touches are told from now on; entries of earlier ones are matched by time alone. */
   const listening = perf.now();
 
+  let wait = FLUSH_MS;
   const schedule = () => {
-    if (!stopped && timer === undefined) timer = setTimeout(flush, FLUSH_MS);
+    if (stopped) return;
+    if (timer !== undefined && wait > FLUSH_MS && isConnected()) {
+      clearTimeout(timer);
+      timer = undefined;
+      wait = FLUSH_MS;
+    }
+    if (timer === undefined) timer = setTimeout(flush, wait);
   };
   const guarded =
     <A extends unknown[]>(handle: (...args: A) => void) =>
@@ -490,9 +499,11 @@ export function observeNative(emit: PerfEmit, isConnected: () => boolean, option
     const now = perf.now();
     const settled = (one: Interaction) => one.end !== undefined || now - one.start > HELD_MS;
     if (!isConnected()) {
+      wait = Math.min(wait * 2, MAX_WAIT_MS);
       schedule();
       return;
     }
+    wait = FLUSH_MS;
     interactions = interactions.filter((one) => !one.cancelled);
     const presses = interactions.filter((one) => one.type === 'press' && !one.told && one.end !== undefined);
     if (presses.length > 0) {

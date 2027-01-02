@@ -62,7 +62,7 @@ const trace = () => {
   ];
 };
 
-function app(answers: Partial<Record<string, (params: any) => unknown>> = {}) {
+function app(answers: Partial<Record<string, (params: any) => unknown>> = {}, traced: () => object[] = trace) {
   const calls: Array<[string, any]> = [];
   const told: PerfRecordingPayload[] = [];
   const recorder: MetroRecorder = new MetroRecorder({
@@ -79,7 +79,7 @@ function app(answers: Partial<Record<string, (params: any) => unknown>> = {}) {
       if (method === 'Runtime.getHeapUsage') return { usedSize: 6_000_000, totalSize: 12_000_000 } as never;
       if (method === 'Tracing.end') {
         queueMicrotask(() => {
-          const events = trace();
+          const events = traced();
           recorder.onEvent('Tracing.dataCollected', { value: events.slice(0, 2) });
           recorder.onEvent('Tracing.dataCollected', { value: events.slice(2) });
           recorder.onEvent('Tracing.tracingComplete', { dataLossOccurred: false });
@@ -110,6 +110,17 @@ describe('recording a React Native app', () => {
     expect(view.profile!.frames.map((frame) => [frame.name, frame.package])).toEqual([['dispatchEvent', 'react-native'], ['onSlowPress', undefined], ['now', undefined]]);
     const file = JSON.parse(gunzipSync(readFileSync(store.path(id)!)).toString());
     expect(file).toMatchObject({ startTime: (ZERO + 1_000) * 1_000, samples: [2, 2, 3, 4, 5, 5, 2] });
+  });
+
+  it('keeps the samples of two threads apart, which number their functions alike', async () => {
+    const { recorder, last } = app({}, () => [
+      ...trace(),
+      { name: 'Profile', id: '0x2', args: { data: { startTime: (ZERO + 1_050) * 1_000 } } },
+      { name: 'ProfileChunk', id: '0x2', args: { data: { cpuProfile: { nodes: [{ id: 1, callFrame: { functionName: '(root)', scriptId: 0 } }, { id: 4, parent: 1, callFrame: { functionName: 'measureLayout', scriptId: 11 } }], samples: [4] }, timeDeltas: [0] } } },
+    ]);
+    const { id } = (await recorder.record('s1', { kind: 'record', what: 'cpu', seconds: 5 })) as { id: string };
+    await recorder.stop(id);
+    expect(last().cpu!.functions.map((one) => one.name)).toEqual(['now', 'onSlowPress', 'react-native']);
   });
 
   it('says so when something else is recording the app', async () => {

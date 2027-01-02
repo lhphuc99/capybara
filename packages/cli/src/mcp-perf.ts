@@ -89,7 +89,7 @@ type ScriptPlace = Extract<CodePlace, { url: string }>;
 /** What a session measured about its performance, for an AI assistant. */
 export async function performanceText(meta: SessionMeta, slice: PerfSlice, options: PerfTextOptions): Promise<string> {
   const lines = [...introLines(meta, slice)];
-  if (isEmpty(slice)) {
+  if (isEmpty(slice) && !(options.section === 'recordings' && options.recordings)) {
     lines.push(emptyText(meta));
     return lines.join('\n');
   }
@@ -368,7 +368,8 @@ function isEmpty(slice: PerfSlice): boolean {
     slice.resources.length === 0 &&
     slice.commits.length === 0 &&
     slice.timings.length === 0 &&
-    slice.samples.length === 0
+    slice.samples.length === 0 &&
+    slice.recordings.length === 0
   );
 }
 

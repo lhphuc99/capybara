@@ -42,6 +42,15 @@ const MAPPED: Record<number, SourcePosition> = {
 };
 const locate = async (positions: ScriptPosition[]) => positions.map((position) => ('offset' in position ? (MAPPED[position.offset] ?? null) : null));
 
+describe('get_performance on an app with nothing measured', () => {
+  it('still tells of its recordings', async () => {
+    const app = { ...meta, info: { ...meta.info, platform: 'ios' as const, sdk: { name: 'metro', version: '0' } } };
+    const options = { redact: redactor(true), recordings: async () => ['Recordings: one CPU profile'] };
+    expect(await performanceText(app, readPerf([]), { ...options, section: 'recordings' })).toContain('one CPU profile');
+    expect(await performanceText(app, readPerf([]), { ...options, section: 'summary' })).toContain('No performance data yet');
+  });
+});
+
 describe('get_performance on a production build', () => {
   it('leaves out names a minifier made, and says the bundle has them', async () => {
     const text = await performanceText(meta, production(), { section: 'summary', redact: redactor(true), locate: async (positions) => positions.map(() => null) });

@@ -97,6 +97,9 @@ describe('the Performance tab badge and availability', () => {
     expect(perfAvailability(web({ platform: 'ios', sdk: { name: 'metro', version: '0' }, plugins: undefined }), empty, '0.9.0')).toBe('waiting');
     expect(perfAvailability(web({ platform: 'ios', sdk: { name: '@capybara-devtools/react-native', version: '0.11.0' }, plugins: ['console'] }), empty, '0.12.0')).toBe('react-native');
     expect(perfAvailability(web({ platform: 'android', sdk: { name: 'dart-vm-service', version: '0.6.0' } }), empty, '0.9.0')).toBe('flutter');
+    // One that draws well has nothing late to list, and can still be watched and recorded, also once cleared.
+    const flutter = { ...empty, env: { flutter: { seq: 1, ts: 1, source: 'flutter' as const, build: 'development' as const, controls: ['monitor' as const, 'profile' as const] } } };
+    expect(perfAvailability(web({ platform: 'android', sdk: { name: 'dart-vm-service', version: '0.6.0' } }), flutter, '0.9.0')).toBe('ready');
   });
 
   it('says what each metric points at, under its value', () => {

@@ -241,9 +241,11 @@ App (RN / web)                                 Máy dev
   - **Mã tiêm vào Hermes chạy nguyên văn, không qua Babel**: ở đó `const`/`let` trong vòng lặp là một biến cho mọi vòng. Không đặt closure trong vòng lặp và luôn gán giá trị đầu cho `let` (từng làm `performance.mark` của app gọi nhầm sang `measure`).
   - **`performance.mark`/`measure` được bọc** chứ không quan sát: entry của RN mất `detail`, mà chỉ `detail` mới phân biệt được số đo của chính React.
   - **Ghi CPU bằng `Tracing`, không bằng `Profiler`**: RN từ chối bản ghi thứ hai bằng câu lỗi rõ, còn `Profiler` thì hai bên lấy mẫu của nhau mà không biết. Chỉ xin category của bộ lấy mẫu. `Tracing.end` từ socket khác không đụng bản ghi đang chạy nên dùng để dò xem app ghi được không.
+  - **Mã thu chỉ gửi vào app một lần**; gia hạn mỗi 2 giây là một câu ngắn, vì biên dịch 27 KB nguồn mỗi lần chiếm luồng JavaScript vài ms.
   - **Heap Hermes** cùng định dạng V8, khác tên: object thường gọi theo thuộc tính (`{id, name, price}`), của engine thì để trong ngoặc và ẩn; đường giữ đi theo tên thuộc tính, bỏ bản sao của React Refresh.
   - **Request làm tài nguyên**: `fetch` của Expo không có entry, nên các lane và danh sách lấy từ tab Network.
   - **Flutter: cầu chỉ hỏi** (`getMemoryUsage`, `getCpuSamples`, `getVMTimelineMicros`, `getFlagList`, `_flutter.listViews`, `_flutter.getDisplayRefreshRate`), không thêm lời gọi nào đổi trạng thái VM. Khung trễ so theo µs với tần số màn hình; khoảng nghỉ không tính vào tốc độ khung.
+  - **Khung hình tính theo giờ của thiết bị**, hỏi qua `getHttpProfile` (câu trả lời duy nhất của VM service có giờ trong ngày): máy ảo trễ giờ sau khi máy tính ngủ.
   - **Mẫu CPU của Dart đổi sang cpuprofile của V8.** VM không lấy mẫu lúc luồng nghỉ và lỡ mẫu tới khoảng 20 ms khi bận: khoảng hụt ngắn được nối khi hai bên cùng ở một chỗ trong code.
   - **App có gói Dart**: gói gửi khung hình, cầu nhập vào phiên của gói để thêm bộ nhớ và bản ghi. Gói lên 0.1.1, không phải 0.2.0, để `^0.1.0` của hai gói phụ vẫn nhận.
 

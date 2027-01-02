@@ -80,7 +80,7 @@ function useReactNativeCards(ctx: PerfContext): Card[] {
         name: 'First render',
         title: 'From the app’s start to React’s first commit. In Expo Go, from when Expo Go opened the project.',
         value: startup?.render,
-        sub: startup ? (startup.render === undefined ? 'nothing rendered yet' : since) : waiting,
+        sub: startup ? (startup.render === undefined ? 'before init() ran, or not yet' : since) : waiting,
       },
       {
         name: 'JavaScript',

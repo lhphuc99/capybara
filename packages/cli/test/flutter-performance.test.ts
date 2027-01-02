@@ -59,7 +59,8 @@ describe('watchFlutterPerformance', () => {
   afterEach(() => void vi.useRealTimers());
 
   const STARTED = 1_800_000_000_000;
-  function app(overrides: Partial<FlutterPerformanceHost> & { debug?: boolean; profiler?: boolean; fps?: number } = {}) {
+  const now = () => ({ posted: Date.now(), heard: Date.now() });
+  function app(overrides: Partial<FlutterPerformanceHost> & { debug?: boolean; profiler?: boolean; fps?: number; ahead?: number } = {}) {
     const asked: string[] = [];
     const sent: Array<{ kind: string; payload: any; mono?: number }> = [];
     /** The engine's clock, which began 50 s before page time 0. */
@@ -74,6 +75,7 @@ describe('watchFlutterPerformance', () => {
         asked.push(method);
         const answers: Record<string, unknown> = {
           getVMTimelineMicros: { timestamp: (Date.now() - STARTED + 50_000 - shift) * 1_000 },
+          ...(overrides.ahead !== undefined && { 'ext.dart.io.getHttpProfile': { type: 'HttpProfile', timestamp: (Date.now() + overrides.ahead) * 1_000, requests: [] } }),
           getIsolate: { extensionRPCs: ['ext.flutter.profileWidgetBuilds', ...(overrides.debug === false ? [] : ['ext.flutter.debugPaint'])] },
           '_flutter.listViews': { views: [{ id: '_flutterView/0x1', isolate: { id: 'isolates/1' } }] },
           '_flutter.getDisplayRefreshRate': params?.viewId === '_flutterView/0x1' ? { fps: overrides.fps ?? 120 } : undefined,
@@ -103,14 +105,41 @@ describe('watchFlutterPerformance', () => {
     await vi.advanceTimersByTimeAsync(1_100);
     // 10 s into the session, heard of 100 ms after it was drawn.
     vi.setSystemTime(STARTED + 10_100);
-    await watch.frame(frame(1, 60_000_000, 44_000), Date.now());
+    await watch.frame(frame(1, 60_000_000, 44_000), now());
     await vi.advanceTimersByTimeAsync(1_000);
     expect(of('perf.frame')[0]!.payload).toMatchObject({ start: 10_000, build: 44 });
     sleep(3_600_000);
     vi.setSystemTime(STARTED + 3_620_100);
-    await watch.frame(frame(2, 70_000_000, 44_000), Date.now());
+    await watch.frame(frame(2, 70_000_000, 44_000), now());
     await vi.advanceTimersByTimeAsync(1_000);
     expect(of('perf.frame')[1]!.payload).toMatchObject({ start: 3_620_000 });
+  });
+
+  it.each([
+    [3_000, true],
+    [400, true],
+    [-3_000, true],
+    // Where the app does not say, its frames do.
+    [3_000, false],
+  ])('goes by the device’s time of day when it is %i ms ahead', async (ahead, told) => {
+    // The app, and so page time 0, is dated by the device.
+    const { asked, watch, of } = app({ fps: 60, startedAt: STARTED + ahead, ...(told && { ahead }) });
+    await vi.advanceTimersByTimeAsync(1_100);
+    const engine = Date.now() - STARTED + 50_000;
+    // A recording can begin before the app draws anything.
+    if (told) expect(Math.abs((await watch.zero()) / 1_000 - 50_000)).toBeLessThan(10);
+    for (let number = 1; number <= 240; number++) {
+      vi.setSystemTime(STARTED + engine - 50_000 + number * 100);
+      // Drawn just now, and heard of 2 ms after it was posted.
+      await watch.frame(frame(number, (engine + number * 100) * 1_000 - 50_500, 44_000, 3_000), { posted: Date.now() - 2 + ahead, heard: Date.now() });
+    }
+    expect(asked.filter((method) => method === 'getVMTimelineMicros').length).toBeLessThanOrEqual(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const late = of('perf.frame');
+    expect(late).toHaveLength(10);
+    for (const { payload } of late) expect(Math.abs(payload.start - (engine - 50_000 + payload.number * 100 - 50.5))).toBeLessThan(10);
+    // A CPU recording is dated the same way: the engine's clock read 50 s at page time 0.
+    expect(Math.abs((await watch.zero()) / 1_000 - 50_000)).toBeLessThan(10);
   });
 
   it('reads memory only while someone watches', async () => {
@@ -124,11 +153,11 @@ describe('watchFlutterPerformance', () => {
 
   it('leaves the frames to the app’s package, and only ever asks', async () => {
     const { asked, watch, of } = app({ frames: false });
-    await watch.frame(frame(1, 60_000_000, 44_000), Date.now());
+    await watch.frame(frame(1, 60_000_000, 44_000), now());
     watch.monitor(1_000);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(of('perf.frame')).toEqual([]);
-    expect(asked.filter((method) => /^(?:set|clear|request)|ext\./.test(method))).toEqual([]);
+    expect(asked.filter((method) => /^(?:set|clear|request)|ext\.(?!dart\.io\.getHttpProfile$)/.test(method))).toEqual([]);
   });
 });
 

@@ -52,6 +52,8 @@ const COMMITS_PER_BATCH = 20;
 /** Commits held while Capybara is not connected. */
 const COMMITS_WAITING = 200;
 const BATCH_MS = 1_000;
+/** Without a connection it is looked for less and less often, as a timer that never ends keeps the app awake. */
+const MAX_WAIT_MS = 10_000;
 const SAMPLE_MS = 1_000;
 /** Interactions and frames at least this long get a profile: under 10 samples say too little. */
 const PROFILE_FROM_MS = 100;
@@ -196,12 +198,15 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
       let commits: PerfCommit[] = [];
       let skipped = 0;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let wait = BATCH_MS;
       const flush = () => {
         timer = undefined;
         if (!isConnected()) {
-          if (commits.length > 0) timer = setTimeout(flush, BATCH_MS);
+          wait = Math.min(wait * 2, MAX_WAIT_MS);
+          if (commits.length > 0) timer = setTimeout(flush, wait);
           return;
         }
+        wait = BATCH_MS;
         const batch = commits.splice(0).sort((a, b) => b.duration - a.duration);
         skipped += Math.max(0, batch.length - COMMITS_PER_BATCH);
         const sent = batch.slice(0, COMMITS_PER_BATCH).sort((a, b) => a.start - b.start);
@@ -215,7 +220,12 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
           skipped += commits.length - COMMITS_WAITING;
           commits = commits.slice(-COMMITS_WAITING);
         }
-        timer ??= setTimeout(flush, BATCH_MS);
+        if (timer !== undefined && wait > BATCH_MS && isConnected()) {
+          clearTimeout(timer);
+          timer = undefined;
+          wait = BATCH_MS;
+        }
+        timer ??= setTimeout(flush, wait);
       };
       teardowns.push(() => {
         if (timer !== undefined) clearTimeout(timer);

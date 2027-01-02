@@ -72,20 +72,30 @@ function watchStartup(perf: NativePerformance, bundle: number, report: (start: n
     const start = own(perf.rnStartupTiming?.startTime, bundle - LONGEST_START_MS, bundle) ?? 0;
     report(round(start), { bundle: round(bundle - start), ...(end !== undefined && { ran: round(end - start) }), ...(render !== undefined && { render: round(render - start) }) });
   };
-  // A timer runs once the bundle, which this is a part of, is through.
-  const first = setTimeout(() => (ran = pageTime()), 0);
-  const giveUp = setTimeout(finish, WAIT_FOR_RENDER_MS);
+  let late = false;
   const hook = installReactHook((root) => {
-    if (done || render !== undefined || !root?.current?.child) return;
+    if (done || late || render !== undefined || !root?.current?.child) return;
     render = pageTime();
     setTimeout(finish, 0);
   });
+  // `init()` can run long after the start: the commits and timers it sees then are none of the start's.
+  late = onScreen(hook.hook) ?? own(perf.rnStartupTiming?.endTime, bundle, pageTime()) !== undefined;
+  // A timer runs once the bundle, which this is a part of, is through.
+  const first = setTimeout(() => (late ? finish() : (ran = pageTime())), 0);
+  const giveUp = setTimeout(finish, WAIT_FOR_RENDER_MS);
   return () => {
     done = true;
     clearTimeout(first);
     clearTimeout(giveUp);
     hook.undo();
   };
+}
+
+/** Whether React has rendered the app already; undefined where no renderer has told the hook of itself. */
+function onScreen(hook: ReturnType<typeof installReactHook>['hook']): boolean | undefined {
+  const renderers = hook?.renderers instanceof Map ? [...hook.renderers.keys()] : [];
+  if (renderers.length === 0 || typeof hook?.getFiberRoots !== 'function') return undefined;
+  return renderers.some((id) => [...(hook.getFiberRoots!(id) ?? [])].some((root) => (root as { current?: { child?: unknown } }).current?.child != null));
 }
 
 /** What React Native's renderer tells of each native event; made for measuring, and not part of its public exports. */

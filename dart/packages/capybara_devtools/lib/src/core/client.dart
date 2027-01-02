@@ -35,6 +35,9 @@ final class PluginContext {
 
   /// Events reach the server now. Plugins that only count changes while offline look here.
   bool get connected => _client.connected;
+
+  /// Has [callback] called each time the server begins to take this session's events.
+  void onConnected(void Function() callback) => _client._whenConnected.add(callback);
 }
 
 final class _Buffered {
@@ -96,6 +99,7 @@ final class CapybaraClient {
   final SocketConnector? _connect;
   final void Function(String message) _diagnostic;
   final List<void Function()> _teardowns = [];
+  final List<void Function()> _whenConnected = [];
   List<Uri> Function() _targets;
 
   // Events are encoded once when recorded, so sending them again after a reconnect costs nothing extra.
@@ -271,6 +275,9 @@ final class CapybaraClient {
         _sentSeq = lastSeq is int ? lastSeq : 0;
         _ready = true;
         _flush();
+        for (final callback in _whenConnected) {
+          callback();
+        }
       case 'command':
         unawaited(_handleCommand(socket, message));
       case 'reject':

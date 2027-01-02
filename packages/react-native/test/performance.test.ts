@@ -67,6 +67,26 @@ describe('reactNativePerformance', () => {
     stop();
   });
 
+  it('does not take a commit long after the start for the first render, when init() ran late', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.stubGlobal('window', globalThis);
+    const mounted = { current: { child: {} } };
+    const late = (hook: unknown, end?: number) => {
+      vi.stubGlobal('__REACT_DEVTOOLS_GLOBAL_HOOK__', hook);
+      const perf = runtime({ now: 100_000, native: 40_000, bundle: 40_045, end });
+      const { sent, stop } = observe(reactNativePerformance(false));
+      perf.now = () => 135_000;
+      (globalThis as any).__REACT_DEVTOOLS_GLOBAL_HOOK__.onCommitFiberRoot(1, mounted);
+      vi.advanceTimersByTime(1);
+      stop();
+      return sent.map((one) => (one.payload as { startup: object }).startup);
+    };
+    // React told the hook of what it has rendered; without a hook, the bundle having run says as much.
+    expect(late({ renderers: new Map([[1, {}]]), getFiberRoots: () => new Set([mounted]), onCommitFiberRoot() {} }, 40_245)).toEqual([{ bundle: 45, ran: 245 }]);
+    expect(late({ renderers: new Map([[1, {}]]), getFiberRoots: () => new Set([mounted]), onCommitFiberRoot() {} })).toEqual([{ bundle: 45 }]);
+    expect(late(undefined, 40_245)).toEqual([{ bundle: 45, ran: 245 }]);
+  });
+
   it('says what this React Native does not time', () => {
     runtime({ types: ['mark', 'measure'] });
     expect(reactNativePerformance(true)).toMatchObject({ build: 'production' });
