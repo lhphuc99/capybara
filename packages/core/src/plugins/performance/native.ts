@@ -381,7 +381,8 @@ export function observeNative(emit: PerfEmit, isConnected: () => boolean, option
         if (time < options.zero) continue;
         // Entries are the process's, and another React Native app can run in it, as Expo Go's own screens do.
         const foreign = options.events !== undefined && time > listening;
-        let interaction: Interaction | undefined;
+        // Hermes keeps the last round's where nothing is given.
+        let interaction: Interaction | undefined = undefined;
         if (/^(?:touchstart|pointerdown)$/.test(name)) {
           interaction = nearest('press', time, (one) => one.start) ?? (foreign ? undefined : begin('press', time));
         } else if (/^(?:touchend|pointerup|click)$/.test(name)) {
@@ -422,10 +423,13 @@ export function observeNative(emit: PerfEmit, isConnected: () => boolean, option
   /**
    * Calls are watched rather than entries observed: an entry comes without its `detail`, and React's own measures, one
    * for each component of a commit, can only be told by it.
+   *
+   * A function for each, not the body of a loop: injected code reaches Hermes as it is written, and there a `const`
+   * of a loop is one variable for all its rounds, so both functions would call the last one's original.
    */
-  for (const kind of ['mark', 'measure'] as const) {
+  const watchCalls = (kind: 'mark' | 'measure') => {
     const original = perf[kind];
-    if (typeof original !== 'function') continue;
+    if (typeof original !== 'function') return;
     const own = Object.prototype.hasOwnProperty.call(perf, kind);
     const file = guarded((name: unknown, entry: any, given: any) => {
       const detail = entry?.detail ?? given?.detail;
@@ -452,14 +456,16 @@ export function observeNative(emit: PerfEmit, isConnected: () => boolean, option
     try {
       perf[kind] = wrapper;
     } catch {
-      continue;
+      return;
     }
     undo.push(() => {
       if (perf[kind] !== wrapper) return;
       if (own) perf[kind] = original;
       else delete perf[kind];
     });
-  }
+  };
+  watchCalls('mark');
+  watchCalls('measure');
 
   // ---------------------------------------------------------------------------
   // Batches

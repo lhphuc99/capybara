@@ -2,7 +2,7 @@
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
 //   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, around, mocks, server, chrome, logs, storage, state, performance,
-//   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
+//   performance-app, performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -11,6 +11,7 @@ import WebSocket from 'ws';
 import { delay, launchChrome, until } from './chrome.mjs';
 import { checkout } from './demo-checkout.mjs';
 import { apps } from './demo-data.mjs';
+import { nativeShop } from './demo-native.mjs';
 import { demoRecording } from './demo-recording.mjs';
 import { shopPage, shopServer } from './demo-server.mjs';
 
@@ -214,6 +215,15 @@ const scenes = {
       await page.waitFor('.pf-flame canvas');
       await page.click('.pf-rec-task .link-button');
       await delay(400);
+    },
+  },
+  'performance-app': {
+    app: nativeShop,
+    height: 760,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Performance');
+      await page.waitFor('.pf-fix-row');
+      await delay(300);
     },
   },
   'performance-timeline': {

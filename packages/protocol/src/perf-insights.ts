@@ -1353,9 +1353,10 @@ const PRESS_RULES: Rule[] = [
     rule: 'press-processing',
     group: 'press',
     dev: 'report',
-    find(facts) {
-      const entry = slowInteraction(facts);
-      if (!entry || entry.processing < Math.max(entry.inputDelay, entry.presentation)) return [];
+    find({ interactions }) {
+      const entry = longest(interactions, (one) => one.processing);
+      // What it shows after can take longer still, and has a rule of its own.
+      if (!entry || entry.processing < 100 || entry.duration < 200) return [];
       const handler = entry.target?.handler;
       return [
         {

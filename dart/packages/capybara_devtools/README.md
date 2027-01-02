@@ -1,6 +1,6 @@
 # capybara_devtools
 
-Sends a Flutter app's logs, errors, requests, WebSocket messages, storage and state to
+Sends a Flutter app's logs, errors, requests, WebSocket messages, storage, state and late frames to
 [Capybara](https://capybara.lhphuc.com), the local devtools for React Native, Flutter and web apps.
 
 Capybara already reads apps started with `flutter run` without this package, through the Dart VM service. The
@@ -10,7 +10,8 @@ package adds what that cannot see:
 - WebSocket messages, and requests from the app's first moment on, also on a phone that `flutter run` did not start;
 - the app's storage, which can be edited from Capybara, and its state, with what each change did;
 - values logged with `Capybara.log`, shown as trees you can open;
-- builds without a debugger, such as a build for testers made with `--dart-define=CAPYBARA_ENABLED=true`;
+- builds without a debugger, such as a build for testers made with `--dart-define=CAPYBARA_ENABLED=true`, how they draw
+  included: the frame rate, and each frame that took longer than the display gives one;
 - phones on Wi‑Fi, with `--dart-define=CAPYBARA_HOST=<your computer's address>`.
 
 ## Install

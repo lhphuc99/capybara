@@ -25,7 +25,7 @@ export function AppCards({ ctx }: { ctx: PerfContext }) {
   const reactNative = useReactNativeCards(ctx);
   const flutter = useFlutterCards(ctx);
   return (
-    <div className="pf-vitals">
+    <div className="pf-vitals pf-app">
       {(ctx.app === 'flutter' ? flutter : reactNative).map(({ name, title, value, sub, pill, tone, open }) => {
         const shown = typeof value === 'number' ? milliseconds(value) : value;
         const body = (
