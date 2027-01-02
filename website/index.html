@@ -149,6 +149,33 @@
 
             <article class="showcase-row">
               <div class="showcase-text">
+                <h3>Try the app with another answer</h3>
+                <p>
+                  Start from a real answer and change it, or have the next request fail, wait or be blocked, without touching the
+                  server: the quickest way to a loading, empty or error state. Mocked requests are marked, and one switch
+                  turns every mock off.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/mocks-dark.webp 1x, ./src/assets/screenshots/mocks-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/mocks-light.webp"
+                    srcset="./src/assets/screenshots/mocks-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="The Mocks pane beside the list of requests: one rule answers GET /api/recommendations with 500 after 1.5 seconds, one an assistant set changes the body of the shipping rates, and one failed a single request to /api/rewards. Each request a rule was for carries a tag in the list."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
                 <h3>Read a page without the SDK</h3>
                 <p>
                   Capybara opens your page in a Chrome of its own and reads it as the browser sees it: every file it loads, the

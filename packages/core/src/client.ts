@@ -5,6 +5,7 @@ import {
   type EventKind,
   type EventPayloads,
   type LogLevel,
+  type MockBook,
   type SerializedValue,
   type ServerToClient,
   type SessionInfo,
@@ -34,6 +35,8 @@ export interface Plugin {
   setup?(ctx: PluginContext): void | (() => void);
   /** Handlers for commands sent from the UI, keyed by method name. */
   commands?: Record<string, (params: any) => unknown>;
+  /** The app's mock rules, whenever Capybara sends them; undefined once the connection to it is lost. */
+  mocks?(book: MockBook | undefined): void;
 }
 
 export interface ClientOptions {
@@ -215,6 +218,9 @@ export function createClient(options: ClientOptions): CapybaraClient {
         case 'command':
           void handleCommand(message.id, message.plugin, message.method, message.params);
           break;
+        case 'mocks':
+          for (const plugin of plugins) plugin.mocks?.({ rules: message.rules, ...(message.off && { off: true }) });
+          break;
         case 'reject':
           originalConsole.warn(`[capybara] Server rejected this app: ${message.reason}`);
           connection.stop();
@@ -222,6 +228,7 @@ export function createClient(options: ClientOptions): CapybaraClient {
       }
     },
     onClose: () => {
+      for (const plugin of plugins) plugin.mocks?.(undefined);
       ready = false;
       if (flushTimer !== null) {
         clearTimeout(flushTimer);

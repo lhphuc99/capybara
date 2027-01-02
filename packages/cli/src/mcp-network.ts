@@ -31,6 +31,8 @@ export interface NetworkQuery {
   method?: string;
   status?: string;
   errors?: boolean;
+  /** Those a mock rule was for. */
+  mocked?: boolean;
   /** `stream`: responses whose body streamed, and EventSources. What the browser loaded it as, for pages read through Chrome. */
   type?: NetworkEntry['initiator'] | NetworkResource | 'stream';
   minDuration?: number;
@@ -45,6 +47,7 @@ export function filterRequests(requests: NetworkEntry[], query: NetworkQuery, re
     if (query.method && entry.method.toUpperCase() !== query.method.toUpperCase()) return false;
     if (query.type && !isOfType(entry, query.type)) return false;
     if (query.errors && !isError(entry)) return false;
+    if (query.mocked && !entry.mock) return false;
     if (status && !status(entry)) return false;
     if (query.minDuration !== undefined && (entry.duration ?? 0) < query.minDuration) return false;
     if (query.after !== undefined && entry.seq <= query.after) return false;
@@ -138,12 +141,15 @@ function statusLabel(entry: NetworkEntry): string {
   return entry.status === undefined ? 'pending' : String(entry.status);
 }
 
-/** What the browser added to a request: the redirects it followed, the preflight it sent. */
+const MOCKED = { respond: 'answered by a mock', modify: 'changed by a mock', delay: 'delayed by a mock', fail: 'failed by a mock', block: 'blocked by a mock', skipped: 'a mock did not apply' } as const;
+
+/** What the browser added to a request: the redirects it followed, the preflight it sent; and what a mock did to it. */
 function requestTags(entry: NetworkEntry): string {
   const tags: string[] = [];
   const hops = entry.redirects?.length ?? 0;
   if (hops > 0) tags.push(`${hops} redirect${hops === 1 ? '' : 's'}`);
   if (entry.preflight) tags.push(preflightFailed(entry) ? 'preflight failed' : 'preflight');
+  if (entry.mock) tags.push(MOCKED[entry.mock.action]);
   return tags.length > 0 ? `  {${tags.join(', ')}}` : '';
 }
 
@@ -253,6 +259,10 @@ export function requestDetail(entry: NetworkEntry, redact: Redactor, body: BodyM
         : `${entry.status}${entry.statusText ? ` ${entry.statusText}` : ''}${entry.streaming ? ', body still arriving' : ''}`;
   lines.push(`Status: ${status} · ${duration(entry.duration)} · ${entry.initiator} · started ${clock(entry.ts)} · request id ${entry.id}`);
   if (entry.throttled) lines.push('Slowed down by Capybara: the network throttling set with set_performance_conditions (or in the UI) added to its time.');
+  if (entry.mock) {
+    const { action, label, rule, why } = entry.mock;
+    lines.push(`${MOCKED[action][0]!.toUpperCase()}${MOCKED[action].slice(1)}: ${redact.url(label)} (rule ${rule})${why ? `. ${why}` : action === 'respond' ? '. The server was not asked.' : ''}`);
+  }
   lines.push(...calledFromLines(site, redact));
   if (entry.operation) {
     const { kind, batch, persisted } = entry.operation;

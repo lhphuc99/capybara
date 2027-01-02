@@ -213,6 +213,7 @@ function restartChrome() {
     version: app.getVersion(),
     join: (sessionId, options) => server.join(sessionId, options),
     setPerfControl: (sessionId, control) => server.setPerfControl(sessionId, control),
+    setMockControl: (sessionId, apply) => server.setMockControl(sessionId, apply),
     webVitals: join(app.getAppPath(), 'dist', 'web-vitals.attribution.iife.js'),
     adb: findAdb(),
     addresses: lanAddresses,

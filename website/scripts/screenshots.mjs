@@ -1,7 +1,7 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, around, chrome, logs, storage, state, performance,
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, around, mocks, chrome, logs, storage, state, performance,
 //   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -105,6 +105,21 @@ const scenes = {
       await page.waitFor('.around-item');
       await page.evaluate(`document.querySelector('.around-item.anchor').scrollIntoView({ block: 'center' }); true`);
       await delay(300);
+    },
+  },
+  // Mock rules, and the requests they were for: an API that is slow and broken, one answer changed, one failed.
+  mocks: {
+    app: { ...apps.web, session: { ...apps.web.session, plugins: [...apps.web.session.plugins, 'mock'] } },
+    height: 620,
+    mocks: [
+      { rule: { match: { kind: 'exact', url: '/api/rewards', method: ['GET'] }, action: 'fail', times: 1 }, for: '/api/rewards' },
+      { rule: { match: { kind: 'contains', url: '/api/shipping/' }, action: 'modify', body: '[{"service":"express","price":0}]', note: 'Free shipping, for the banner', by: 'mcp' }, for: '/api/shipping/rates' },
+      { rule: { match: { kind: 'exact', url: '/api/recommendations', method: ['GET'] }, action: 'respond', status: 500, delayMs: 1_500, body: '{"error":"Model unavailable"}' }, for: '/api/recommendations' },
+    ],
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Network');
+      await page.click('.toolbar .btn', 'Mocks');
+      await page.waitFor('.mock-rule');
     },
   },
   // A page without the SDK, read through Capybara's Chrome: every kind of request, and a request's cookies.
@@ -253,6 +268,30 @@ async function mapSites(server, { session, sites }) {
   await delay(100);
 }
 
+/** Sets a scene's mock rules as the UI does, and has the app say which of its requests each was for. */
+async function setMocks(port, app, { app: { session, events }, mocks }) {
+  const viewer = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
+  const answers = new Map();
+  viewer.on('message', (data) => {
+    const message = JSON.parse(String(data));
+    if (message.t === 'result') answers.get(message.id)?.(message.result);
+  });
+  await new Promise((resolve, reject) => viewer.once('open', resolve).once('error', reject));
+  const marks = [];
+  for (const [index, mock] of mocks.entries()) {
+    const id = `mock-${index}`;
+    const kept = new Promise((resolve) => answers.set(id, resolve));
+    viewer.send(JSON.stringify({ t: 'mock', id, sessionId: session.id, op: 'set', rule: mock.rule }));
+    const rule = await kept;
+    const request = events.find((event) => event.kind === 'network.request' && event.payload.url.includes(mock.for));
+    marks.push({ ts: request.ts, kind: 'network.mock', payload: { id: request.payload.id, rule: rule.id, action: rule.action, label: mock.for } });
+  }
+  viewer.close();
+  const last = Math.max(...events.map((event) => event.seq));
+  app.send(JSON.stringify({ t: 'events', events: marks.map((event, index) => ({ seq: last + 1 + index, ...event })) }));
+  await delay(200);
+}
+
 function startRewardsApi() {
   const api = http.createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' }).end('{"points":120}');
@@ -281,6 +320,7 @@ try {
         if (scene.chrome) server.setChrome({ status: () => ({ state: 'open', browsers: [{ id: 'b1', kind: 'own', name: 'Chrome 158', tabs: 1 }] }), act: async () => null, subscribe: () => () => {} });
         const app = await connectApp(port, scene.app);
         await mapSites(server, scene.app);
+        if (scene.mocks) await setMocks(port, app, scene);
         const page = await chrome.newPage();
         const width = scene.width ?? 1280;
         try {

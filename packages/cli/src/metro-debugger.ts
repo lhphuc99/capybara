@@ -7,7 +7,7 @@ export interface CallOptions {
   /** A target's session on a browser socket (`Target.attachToTarget` with `flatten`). */
   sessionId?: string;
   /** Runs as a successful answer comes, before any event that came after it on the socket is passed on. */
-  onReply?(): void;
+  onReply?(result: unknown): void;
 }
 
 export type CdpCall = <T>(method: string, params?: object, options?: CallOptions) => Promise<T>;
@@ -89,7 +89,7 @@ export class CdpClient {
           reject(new CdpError(reply.error.message, reply.error.code));
           return;
         }
-        options.onReply?.();
+        options.onReply?.(reply.result);
         resolve(reply.result as T);
       });
       // Browsers refuse any key but these four, without saying which call it was.

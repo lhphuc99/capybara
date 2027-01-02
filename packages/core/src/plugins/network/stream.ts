@@ -288,7 +288,7 @@ interface Failure {
  * reason in Chrome, an AbortError ("Fetch is aborted") in Safari, whatever the reason. On a body made from a stream,
  * Chrome would reject them with "Failed to fetch" instead.
  */
-function restoreIdentity(target: Response, source: Response, failure: Failure, signal: AbortSignal | undefined): void {
+export function restoreIdentity(target: Response, source: Pick<Response, 'url' | 'type' | 'redirected' | 'headers'>, failure: Failure, signal: AbortSignal | undefined): void {
   const own = (name: string, value: unknown) => defineOwn(target, name, value);
   own('url', source.url);
   own('type', source.type);

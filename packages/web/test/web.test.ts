@@ -82,6 +82,13 @@ describe('webStorage', () => {
     storage.clear();
     other.setItem('other', '1');
     expect(onChange.mock.calls).toEqual([['set', 'theme'], ['remove', 'theme'], ['clear', undefined]]);
+    // The mock rules kept for the page's next load are the SDK's own, not the app's.
+    const mocks = fresh.mockStore(storage);
+    mocks.write('{"rules":[]}');
+    expect([mocks.read(), storage.length, adapter.keys()]).toEqual(['{"rules":[]}', 1, []]);
+    mocks.write(null);
+    expect(storage.length).toBe(0);
+    expect(onChange).toHaveBeenCalledTimes(3);
     unsubscribe();
     storage.setItem('after', '1');
     expect(onChange).toHaveBeenCalledTimes(3);

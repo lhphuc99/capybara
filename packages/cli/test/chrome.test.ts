@@ -49,6 +49,7 @@ async function setup({ running = true, options = {} }: { running?: boolean; opti
     onHint: (hint) => hints.push(hint),
     onLog: (line) => logs.push(line),
     setPerfControl: (id, control) => server.setPerfControl(id, control),
+    setMockControl: (id, apply) => server.setMockControl(id, apply),
     browsers: () => [],
     // No adb of this computer's: the devices on it are not the test's.
     adb: join(dataDir, 'no-adb'),
@@ -194,7 +195,7 @@ describe('Chrome bridge', () => {
       url: 'http://localhost:5173/',
       runtime: 'Chrome 158 · no SDK',
       userAgent: 'Mozilla/5.0 (Macintosh) Chrome/158.0.0.0',
-      plugins: ['console', 'errors', 'network', 'performance', 'storage', 'app'],
+      plugins: ['console', 'errors', 'network', 'mock', 'performance', 'storage', 'app'],
     });
     expect(first!.info.attachedLate).toBeUndefined();
     await until(() => kinds().includes('network.response'));
@@ -369,6 +370,7 @@ describe('Chrome bridge', () => {
           // Started before the answer: the SDK had recorded it.
           fake.emit('Network.requestWillBeSent', fetchRequest('before', 'http://localhost:5173/api/before'), sessionId);
           setTimeout(() => fake.emit('Network.requestWillBeSent', fetchRequest('after', 'http://localhost:5173/api/after', 4), sessionId), 0);
+          return { result: { value: Date.now() + 15_000 } };
         }
         return { result: { value: true } };
       };
@@ -378,6 +380,24 @@ describe('Chrome bridge', () => {
       await until(() => recorded().some((event) => event.kind === 'network.request'));
       await delay(100);
       expect(recorded().filter((event) => event.kind === 'network.request').map((event) => (event.payload as { id: string }).id)).toEqual(['after']);
+    });
+
+    it('records what starts between the page getting the flag and its answer being heard', async () => {
+      const { fake, server, port } = await setup();
+      await sdkSession(port, 'sdk-5');
+      fake.probes.set('T1', { sdk: 'sdk-5', network: NETWORK, flagged: false });
+      const probe = JSON.stringify({ sdk: 'sdk-5', title: 'Shop', userAgent: 'Chrome', timeOrigin: 1, entryTypes: [], hidden: false, network: NETWORK, flagged: false });
+      fake.handlers['Runtime.evaluate'] = (params, sessionId) => {
+        if (String(params.expression).includes('entryTypes')) return { result: { value: probe } };
+        if (!String(params.expression).includes('flag.until = Date.now() +')) return { result: { value: true } };
+        // The page got it 40 ms before this answer is heard, and its SDK left the request 20 ms later.
+        const got = Date.now() - 40;
+        setTimeout(() => fake.emit('Network.requestWillBeSent', fetchRequest('between', 'http://localhost:5173/api/between', 4, (got + 20) / 1000), sessionId), 0);
+        return { result: { value: got + 15_000 } };
+      };
+      fake.attachPage('http://localhost:5173/', { waiting: false });
+      const recorded = () => server.recorded().find((one) => one.info.id === 'sdk-5')?.events ?? [];
+      await until(() => recorded().some((event) => event.kind === 'network.request' && (event.payload as { id: string }).id === 'between'));
     });
 
     it('records only what an older SDK does not, and says so with the session', async () => {
@@ -600,7 +620,7 @@ describe('Chrome bridge', () => {
     writeFileSync(join(dataDir, 'Chrome', 'DevToolsActivePort'), `${fake.port}\n${fake.path}`);
     let answer: () => void = () => {};
     fake.handlers['Target.setAutoAttach'] = () => new Promise<object>((resolve) => (answer = () => resolve({})));
-    const bridge = startChromeBridge({ port: 1, version: '0.0.0-test', join: () => undefined, setPerfControl: () => {}, dataDir, browsers: () => [], adb: join(dataDir, 'no-adb') });
+    const bridge = startChromeBridge({ port: 1, version: '0.0.0-test', join: () => undefined, setPerfControl: () => {}, setMockControl: () => {}, dataDir, browsers: () => [], adb: join(dataDir, 'no-adb') });
     cleanup.push(async () => {
       await fake.close();
       rmSync(dataDir, { recursive: true, force: true });
@@ -886,5 +906,91 @@ describe('Chrome bridge: slowing a page down', () => {
     const events = () => server.recorded().find((recorded) => recorded.info.id === 'sdk-1')!.events;
     await until(() => latestEnv(events())?.conditions);
     expect(latestEnv(events())).toMatchObject({ source: 'chrome', conditions: { cpu: 2 }, controls: ['cpu', 'network', 'cache', 'overlays', 'monitor'] });
+  });
+});
+
+describe('Chrome bridge: mock rules', () => {
+  const paused = (fake: FakeChrome, sessionId: string, url: string, requestId: string, extra: object = {}) =>
+    fake.emit('Fetch.requestPaused', { requestId: `f-${requestId}`, networkId: requestId, resourceType: 'Fetch', request: { url, method: 'GET', headers: {} }, ...extra }, sessionId);
+  const sent = (fake: FakeChrome, sessionId: string, url: string, requestId: string) =>
+    fake.emit('Network.requestWillBeSent', { requestId, loaderId: 'L', type: 'Fetch', timestamp: 3, wallTime: Date.now() / 1000, request: { url, method: 'GET', headers: {} }, initiator: { type: 'script' } }, sessionId);
+  async function mocker(port: number) {
+    const ui = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
+    cleanup.push(() => ui.close());
+    const answers = new Map<string, (message: any) => void>();
+    ui.on('message', (data) => {
+      const message = JSON.parse(String(data));
+      if (message.t === 'result') answers.get(message.id)?.(message);
+    });
+    await new Promise((resolve) => ui.once('open', resolve));
+    let n = 0;
+    return (sessionId: string, op: object) =>
+      new Promise<any>((resolve, reject) => {
+        const id = `m${++n}`;
+        answers.set(id, (message) => (message.ok ? resolve(message.result) : reject(new Error(message.error))));
+        ui.send(JSON.stringify({ t: 'mock', id, sessionId, ...op }));
+      });
+  }
+  const respond = (url: string) => ({ op: 'set', rule: { match: { kind: 'exact', url }, action: 'respond', status: 500 } });
+
+  it('go on through a reload, mark their requests, and end where the tab goes to another site', async () => {
+    const { fake, port, sessions } = await setup();
+    const { sessionId } = await loadedTab(fake, sessions);
+    const mock = await mocker(port);
+    const first = sessions()[0]!.info;
+    expect(first.plugins).toContain('mock');
+    await mock(first.id, respond('/api/cart'));
+    await until(() => fake.callsOf('Fetch.enable', sessionId).length === 1);
+    expect(fake.callsOf('Fetch.disable')).toHaveLength(0);
+    // Paused before the browser tells of it: the mark waits for the request it is about.
+    paused(fake, sessionId, 'http://localhost:5173/api/cart', 'R1');
+    await until(() => fake.callsOf('Fetch.fulfillRequest', sessionId).length === 1);
+    sent(fake, sessionId, 'http://localhost:5173/api/cart', 'R1');
+    const marked = (index: number) => sessions()[index]?.events.filter((event) => event.kind === 'network.mock').map((event) => event.payload);
+    await until(() => marked(0)?.length);
+    expect(marked(0)).toEqual([{ id: 'R1', rule: expect.any(String), action: 'respond', label: '/api/cart → 500' }]);
+
+    // The reload's first request goes out before the page has a session again.
+    fake.navigate(sessionId, 'http://localhost:5173/', 'L2');
+    paused(fake, sessionId, 'http://localhost:5173/api/cart', 'R2');
+    await until(() => fake.callsOf('Fetch.fulfillRequest', sessionId).length === 2);
+    sent(fake, sessionId, 'http://localhost:5173/api/cart', 'R2');
+    fake.domContent(sessionId);
+    await until(() => marked(1)?.length);
+    expect(fake.callsOf('Fetch.disable')).toHaveLength(0);
+
+    // The document of another site is not the app's, though its address has what a rule looks for.
+    paused(fake, sessionId, 'http://localhost:9000/api/cart', 'R3', { resourceType: 'Document', frameId: fake.targetOf.get(sessionId) });
+    await until(() => fake.callsOf('Fetch.continueRequest', sessionId).length === 1);
+    fake.navigate(sessionId, 'http://localhost:9000/api/cart', 'L3');
+    await until(() => fake.callsOf('Fetch.disable', sessionId).length === 1);
+  });
+
+  it('are the bridge’s to apply for an SDK that leaves its requests to it, and not for an older one', async () => {
+    const { fake, port, server } = await setup();
+    const app = async (id: string, plugins: string[]) => {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/client`);
+      cleanup.push(() => socket.close());
+      await new Promise((resolve) => socket.once('open', resolve));
+      socket.send(JSON.stringify({ t: 'hello', protocol: 1, session: { id, appName: id, platform: 'web', url: 'http://localhost:5173/', sdk: { name: '@capybara-devtools/web', version: '0.11.0' }, startedAt: 1, plugins } }));
+      await until(() => server.recorded().some((one) => one.info.id === id));
+    };
+    const load = async (id: string, loaderId: string, network: Record<string, unknown> | null) => {
+      const { sessionId, targetId } = fake.attachPage('about:blank');
+      await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+      fake.probes.set(targetId, { sdk: id, network, flagged: network !== null });
+      fake.navigate(sessionId, 'http://localhost:5173/', loaderId);
+      fake.domContent(sessionId);
+      return sessionId;
+    };
+    const mock = await mocker(port);
+    await app('new', ['network', 'mock']);
+    const sessionId = await load('new', 'L1', { version: 1, ignoreUrls: [], redactHeaders: [], maxBodySize: 1_000 });
+    await mock('new', respond('/api/cart'));
+    await until(() => fake.callsOf('Fetch.enable', sessionId).length === 1);
+    await app('old', ['network']);
+    await load('old', 'L2', null);
+    await delay(50);
+    await expect(mock('old', respond('/api/cart'))).rejects.toThrow('update its Capybara SDK');
   });
 });

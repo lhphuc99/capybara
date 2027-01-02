@@ -8,6 +8,7 @@ import type {
   NetworkErrorPayload,
   NetworkHop,
   NetworkInitiator,
+  NetworkMockPayload,
   NetworkPreflightPayload,
   NetworkResource,
   NetworkSetCookie,
@@ -89,6 +90,8 @@ export interface NetworkEntry {
   setCookies?: NetworkSetCookie[];
   /** The browser slowed it down as Capybara asked. */
   throttled?: true;
+  /** A mock rule changed what the app got, or could not. */
+  mock?: Omit<NetworkMockPayload, 'id'>;
 }
 
 /** A place in the app's code that logged or made requests, as the session's events tell it. */
@@ -297,6 +300,14 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         // What the browser told of the request so far was of this hop, which the hop now carries.
         const { wireRequestHeaders: _sent, wireResponseHeaders: _received, wireStatus: _status, cookies: _cookies, setCookies: _set, ...entry } = list[index]!;
         list[index] = { ...entry, redirects: [...(entry.redirects ?? []), p.hop] };
+        break;
+      }
+      case 'network.mock': {
+        const { id, ...mock } = event.payload;
+        const index = findRequest(network, id);
+        if (index < 0) break;
+        const list = editableNetwork();
+        list[index] = { ...list[index]!, mock };
         break;
       }
       case 'network.preflight': {

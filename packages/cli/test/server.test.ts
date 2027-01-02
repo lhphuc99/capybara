@@ -1112,6 +1112,117 @@ describe('a performance baseline', () => {
   });
 });
 
+describe('mock rules', () => {
+  const draft = { match: { kind: 'contains', url: '/api/cart' }, action: 'respond', status: 500 };
+  const mocks = (ui: ReturnType<typeof connect>) => ui.messages.filter((m) => m.t === 'mocks').at(-1);
+  async function connectMockable(id = 'app-1', info: Record<string, unknown> = { plugins: ['network', 'mock'] }) {
+    const app = connect('/client');
+    await app.opened;
+    app.send({ t: 'hello', protocol: 1, session: { ...session(id), ...info } });
+    await app.next((m) => m.t === 'welcome');
+    return app;
+  }
+
+  it('reach the app after its welcome and whenever they change, and go on through its reload', async () => {
+    await start();
+    const ui = viewer();
+    expect((await ui.next((m) => m.t === 'init')).server.mock).toBe(true);
+    const app = await connectMockable();
+    expect(await app.next((m) => m.t === 'mocks')).toEqual({ t: 'mocks', rules: [] });
+    ui.send({ t: 'mock', id: 'a', sessionId: 'app-1', op: 'set', rule: draft });
+    const { result } = await ui.next((m) => m.t === 'result');
+    expect(result).toMatchObject({ ...draft, enabled: true, by: 'ui' });
+    expect(await app.next((m) => m.t === 'mocks' && m.rules.length === 1)).toEqual({ t: 'mocks', rules: [result] });
+    expect(mocks(ui)).toEqual({ t: 'mocks', app: 'Shop ios', rules: [result] });
+    // The reload is a session of its own, of the same app.
+    const reloaded = await connectMockable('app-2');
+    expect(await reloaded.next((m) => m.t === 'mocks')).toEqual({ t: 'mocks', rules: [result] });
+    const second = viewer();
+    expect((await second.next((m) => m.t === 'init')).mocks).toEqual({ 'Shop ios': { rules: [result] } });
+
+    ui.send({ t: 'mock', id: 'b', sessionId: 'app-2', op: 'off' });
+    expect(await app.next((m) => m.t === 'mocks' && m.off)).toMatchObject({ rules: [{ id: result.id, enabled: true }] });
+    ui.send({ t: 'mock', id: 'c', sessionId: 'app-2', op: 'on' });
+    ui.send({ t: 'mock', id: 'd', sessionId: 'app-2', op: 'set', rule: { ...draft, id: result.id, status: 404 } });
+    await ui.next((m) => m.t === 'result' && m.id === 'd');
+    expect(mocks(ui)).toMatchObject({ rules: [{ id: result.id, status: 404 }] });
+    expect(mocks(ui).off).toBeUndefined();
+    ui.send({ t: 'mock', id: 'e', sessionId: 'app-2', op: 'remove', ruleId: result.id });
+    await ui.next((m) => m.t === 'result' && m.id === 'e');
+    expect(mocks(ui).rules).toEqual([]);
+    ui.send({ t: 'mock', id: 'f', sessionId: 'app-2', op: 'remove', ruleId: result.id });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'f')).toMatchObject({ ok: false, error: 'This rule is gone' });
+  });
+
+  it('are refused with why: one that cannot be, and an app nothing can mock', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectMockable();
+    ui.send({ t: 'mock', id: 'a', sessionId: 'app-1', op: 'set', rule: { ...draft, status: 99 } });
+    expect(await ui.next((m) => m.t === 'result')).toMatchObject({ ok: false, error: expect.stringContaining('200 to 599') });
+    const old = await connectMockable('old', { appName: 'Old', plugins: ['network'] });
+    ui.send({ t: 'mock', id: 'b', sessionId: 'old', op: 'set', rule: draft });
+    expect(await ui.next((m) => m.t === 'result' && m.id === 'b')).toMatchObject({ ok: false, error: expect.stringContaining('update its Capybara SDK') });
+    expect(old.messages.map((m) => m.t)).toEqual(['welcome']);
+    // Read through Chrome too, its requests can be mocked there.
+    const applied: unknown[] = [];
+    server!.join('old', { plugins: ['mock'], onCommand: async () => null });
+    server!.setMockControl('old', (book) => applied.push(book));
+    ui.send({ t: 'mock', id: 'c', sessionId: 'old', op: 'set', rule: draft });
+    const { result } = await ui.next((m) => m.t === 'result' && m.id === 'c');
+    expect(applied).toEqual([{ rules: [] }, { rules: [result] }]);
+  });
+
+  it('turn themselves off after as many requests as asked', async () => {
+    const said: string[] = [];
+    await start({ onMocks: (line) => said.push(line) });
+    const ui = viewer();
+    await ui.opened;
+    const app = await connectMockable();
+    ui.send({ t: 'mock', id: 'a', sessionId: 'app-1', op: 'set', rule: { ...draft, times: 2 } });
+    const { result } = await ui.next((m) => m.t === 'result');
+    const mocked = (seq: number, action = 'respond') => ({ seq, ts: seq, kind: 'network.mock', payload: { id: 'r', rule: result.id, action, label: '' } });
+    await deliver(app, ui, [mocked(1), mocked(2, 'skipped')]);
+    await app.next((m) => m.t === 'mocks' && m.rules[0]?.used === 1 && m.rules[0].enabled);
+    await deliver(app, ui, [mocked(3)]);
+    await app.next((m) => m.t === 'mocks' && m.rules[0]?.used === 2 && !m.rules[0].enabled);
+    ui.send({ t: 'mock', id: 'b', sessionId: 'app-1', op: 'enable', ruleId: result.id });
+    await ui.next((m) => m.t === 'result' && m.id === 'b');
+    expect(mocks(ui).rules[0]).toMatchObject({ enabled: true });
+    expect(mocks(ui).rules[0].used).toBeUndefined();
+    expect(said.map((line) => line.split(':')[0])).toEqual(['Mocks are on for Shop ios', 'Mocks are off for Shop ios.', 'Mocks are on for Shop ios']);
+  });
+
+  it('are taken over with the baselines by the server in the background', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectMockable();
+    ui.send({ t: 'mock', id: 'a', sessionId: 'app-1', op: 'set', rule: draft });
+    const { result } = await ui.next((m) => m.t === 'result');
+    const kept = server!.kept();
+    expect(kept).toEqual({ baselines: {}, mocks: { 'Shop ios': { rules: [result] } } });
+    await server!.close();
+    await start({ kept });
+    const app = await connectMockable();
+    expect(await app.next((m) => m.t === 'mocks')).toEqual({ t: 'mocks', rules: [result] });
+  });
+
+  it.skipIf(!lan)('can be read from other devices but changed only from this computer, even with remote UI', async () => {
+    await start({ remoteUi: true });
+    await connectMockable();
+    const device = connect('/viewer', { origin: `http://127.0.0.1:${port}` }, { localAddress: lan });
+    expect((await device.next((m) => m.t === 'init')).server.mock).toBe(false);
+    device.send({ t: 'mock', id: 'd', sessionId: 'app-1', op: 'set', rule: draft });
+    expect(await device.next((m) => m.t === 'result')).toEqual({ t: 'result', id: 'd', ok: false, error: 'Only the computer Capybara runs on can mock requests' });
+    const ui = viewer();
+    await ui.opened;
+    ui.send({ t: 'mock', id: 'a', sessionId: 'app-1', op: 'set', rule: draft });
+    expect(await device.next((m) => m.t === 'mocks')).toMatchObject({ app: 'Shop ios', rules: [draft] });
+  });
+});
+
 describe('sources that join a session', () => {
   it('answer the commands of the plugins they name, while the app answers the rest', async () => {
     await start();

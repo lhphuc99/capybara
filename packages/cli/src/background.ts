@@ -3,11 +3,11 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CapybaraEvent } from '@capybara-devtools/protocol';
-import type { RecordedSession } from './server.js';
+import type { KeptOfApps, RecordedSession } from './server.js';
 
 /** Where the process `startInBackground` starts writes its output; set only in that process. */
 export const BACKGROUND_LOG = 'CAPYBARA_BACKGROUND_LOG';
-/** Set in that process when it is to take over sessions (`receiveSessions`). */
+/** Set in that process when it is to take over sessions (`receiveHandover`). */
 const HANDOVER = 'CAPYBARA_HANDOVER';
 /** Events per message, as all of a session can be more than fits in one string. */
 const HANDOVER_EVENTS = 200;
@@ -15,11 +15,13 @@ const HANDOVER_EVENTS = 200;
 type HandoverMessage =
   | { t: 'session'; session: Omit<RecordedSession, 'events'> }
   | { t: 'events'; events: CapybaraEvent[] }
+  | { t: 'kept'; kept: KeptOfApps }
   | { t: 'end' };
 
 /** What the server in a terminal hands to the one that takes its place in the background. */
 export interface Handover {
   sessions: RecordedSession[];
+  kept?: KeptOfApps;
   /** Lets go of the port once the sessions are across, just before the new server takes it. */
   release(): Promise<void>;
 }
@@ -34,7 +36,7 @@ export interface BackgroundStart {
 /**
  * Runs the CLI at `script` with `args` in a process of its own, which outlives this one and the terminal, with its
  * output in a log file of a new temporary folder. With `handover`, that process takes over its sessions
- * (`receiveSessions`). Resolves once it says the server runs (`reportStarted`), or has exited, which removes the
+ * (`receiveHandover`). Resolves once it says the server runs (`reportStarted`), or has exited, which removes the
  * folder again. Ctrl+C before then stops it.
  */
 export function startInBackground(script: string, args: string[], handover?: Handover): Promise<BackgroundStart> {
@@ -85,13 +87,14 @@ export function startInBackground(script: string, args: string[], handover?: Han
   });
 }
 
-async function handOver(child: ChildProcess, { sessions, release }: Handover) {
+async function handOver(child: ChildProcess, { sessions, kept, release }: Handover) {
   // Once the child is gone each send fails, and its exit says why.
   const send = (message: HandoverMessage) => new Promise<void>((resolve) => child.send(message, () => resolve()));
   for (const { events, ...session } of sessions) {
     await send({ t: 'session', session });
     for (let i = 0; i < events.length; i += HANDOVER_EVENTS) await send({ t: 'events', events: events.slice(i, i + HANDOVER_EVENTS) });
   }
+  if (kept) await send({ t: 'kept', kept });
   // The port stays taken until now, however long the sessions took, as another Capybara (the desktop app) would
   // take it as soon as it is free. The child takes it on the end.
   await release();
@@ -99,22 +102,24 @@ async function handOver(child: ChildProcess, { sessions, release }: Handover) {
 }
 
 /**
- * In the process `startInBackground` started: the sessions it is to take over, before it starts its server, or
- * undefined when it was given none.
+ * In the process `startInBackground` started: what it is to take over, before it starts its server, or undefined when
+ * it was given nothing.
  */
-export function receiveSessions(): Promise<RecordedSession[] | undefined> {
+export function receiveHandover(): Promise<Pick<Handover, 'sessions' | 'kept'> | undefined> {
   if (!process.env[HANDOVER] || !process.send) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const sessions: RecordedSession[] = [];
+    let kept: KeptOfApps | undefined;
     const done = () => {
       process.off('message', onMessage);
       process.off('disconnect', done);
-      resolve(sessions);
+      resolve({ sessions, kept });
     };
     const onMessage = (value: unknown) => {
       const message = value as HandoverMessage;
       if (message.t === 'session') sessions.push({ ...message.session, events: [] });
       else if (message.t === 'events') sessions.at(-1)?.events.push(...message.events);
+      else if (message.t === 'kept') kept = message.kept;
       else done();
     };
     process.on('message', onMessage);

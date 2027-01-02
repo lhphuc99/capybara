@@ -9,6 +9,7 @@ import {
   sameApp,
   type ClearScope,
   type CommandResult,
+  type MockBook,
   type NetworkEntry,
   type PerfBaseline,
   type ServerInfo,
@@ -39,9 +40,11 @@ export interface State {
   selectedId?: string;
   /** What each app measured when its performance baseline was taken, by `perfAppKey`. */
   baselines: Record<string, PerfBaseline>;
+  /** The mock rules of each app that has some, by `perfAppKey`. */
+  mocks: Record<string, MockBook>;
 }
 
-let state: State = { status: 'connecting', sessions: {}, baselines: {} };
+let state: State = { status: 'connecting', sessions: {}, baselines: {}, mocks: {} };
 const listeners = new Set<() => void>();
 let notifyTimer: number | undefined;
 
@@ -92,7 +95,7 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       const keep = state.selectedId && sessions[state.selectedId] ? state.selectedId : undefined;
       const selectedId = keep ?? pickDefault(sessions);
       historyParts.clear();
-      setState({ ...state, server: message.server, sessions, selectedId, baselines: message.baselines ?? {} });
+      setState({ ...state, server: message.server, sessions, selectedId, baselines: message.baselines ?? {}, mocks: message.mocks ?? {} });
       if (selectedId) requestHistory(selectedId);
       break;
     }
@@ -102,6 +105,12 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
     case 'baseline': {
       const { [message.app]: _previous, ...others } = state.baselines;
       setState({ ...state, baselines: message.baseline ? { ...others, [message.app]: message.baseline } : others });
+      break;
+    }
+    case 'mocks': {
+      const { t: _, app, ...book } = message;
+      const { [app]: _previous, ...others } = state.mocks;
+      setState({ ...state, mocks: book.rules.length > 0 ? { ...others, [app]: book } : others });
       break;
     }
     case 'session': {

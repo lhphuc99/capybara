@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getActiveClient, initClient, type PlatformSetup } from '../src/index.js';
+import { answerFetch, answerXhr, getActiveClient, initClient, type PlatformSetup } from '../src/index.js';
 import { networkPlugin } from '../src/plugins/network.js';
 
 vi.mock('../src/plugins/network.js', async (importOriginal) => {
@@ -56,6 +56,18 @@ describe('initClient', () => {
     expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'storage', 'state', 'custom']);
     client?.stop();
     expect(initClient({ logs: false, network: false, state: false }, false, platform())?.session.plugins).toEqual([]);
+  });
+
+  it('takes mock rules where the platform can, in a production build only when told to, and never when told not to', () => {
+    const plugins = (options: Parameters<typeof initClient>[0], production: boolean) => {
+      const client = initClient(options, production, platform({ mocks: { answers: () => ({ fetch: answerFetch, xhr: answerXhr }) } }));
+      client?.stop();
+      return client?.session.plugins?.includes('mock');
+    };
+    expect(plugins({}, false)).toBe(true);
+    expect(plugins({ allowProduction: true }, true)).toBe(false);
+    expect(plugins({ allowProduction: true, network: { mock: true } }, true)).toBe(true);
+    expect(plugins({ network: { mock: false } }, false)).toBe(false);
   });
 
   it('can reload the app where the platform says how', () => {

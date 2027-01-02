@@ -30,12 +30,13 @@ afterEach(() => {
 /** Takes over sessions as the CLI does, with the real background.ts, which Node runs by stripping its types. */
 const RECEIVING_CLI = `
 import { existsSync } from 'node:fs';
-import { receiveSessions, reportStarted } from ${JSON.stringify(new URL('../src/background.ts', import.meta.url).href)};
-const sessions = await receiveSessions();
+import { receiveHandover, reportStarted } from ${JSON.stringify(new URL('../src/background.ts', import.meta.url).href)};
+const handover = await receiveHandover();
 console.log('released ' + existsSync(process.argv[2]));
 console.log('log ' + process.env.${BACKGROUND_LOG});
 console.log('pid ' + process.pid);
-console.log('sessions ' + JSON.stringify(sessions ?? null));
+console.log('sessions ' + JSON.stringify(handover?.sessions ?? null));
+console.log('kept ' + JSON.stringify(handover?.kept ?? null));
 reportStarted();
 setInterval(() => {}, 60_000);
 `;

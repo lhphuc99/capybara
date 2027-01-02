@@ -4,6 +4,7 @@ import { createClient, getActiveClient, type CapybaraClient, type ClientOptions,
 import { appPlugin } from './plugins/app.js';
 import { consolePlugin } from './plugins/console.js';
 import { networkPlugin, type NetworkPluginOptions } from './plugins/network.js';
+import { createMocks, type MockOptions } from './plugins/network/mock.js';
 import { performancePlugin, type PerformancePlatform, type PerformancePluginOptions } from './plugins/performance/index.js';
 import { statePlugin, type StatePluginOptions } from './plugins/state/index.js';
 import { storagePlugin, type StorageAdapter, type StorageProvider } from './plugins/storage.js';
@@ -60,6 +61,8 @@ export interface PlatformSetup {
    * `loads` those that loaded too. Part of the network plugin's options.
    */
   images?: (isIgnored: (url: string) => boolean, loads: boolean) => Plugin;
+  /** How requests are answered as mock rules say, and where the rules are kept for the next load; without it nothing is mocked. */
+  mocks?: MockOptions;
   /** Keys a log's stack cheaply on an engine where formatting stacks is dear, as Hermes. */
   stackKeyer?: StackKeyer;
 }
@@ -81,7 +84,10 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
   if (options.network !== false) {
     const network = typeof options.network === 'object' ? options.network : {};
     const ignoreUrls = [...setup.networkNoise, ...(network.ignoreUrls ?? [])];
-    plugins.push(networkPlugin({ ...network, ignoreUrls }));
+    // In a production build, an app mocked by mistake is somebody's app.
+    const mock = setup.mocks && (network.mock ?? !production) ? createMocks(setup.mocks) : undefined;
+    plugins.push(networkPlugin({ ...network, ignoreUrls }, mock?.mocks));
+    if (mock) plugins.push(mock.plugin);
     if (setup.images && network.images !== false) {
       const isIgnored = (url: string) =>
         ignoreUrls.some((pattern) => {
