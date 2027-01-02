@@ -119,7 +119,7 @@ export function PerfEmpty({ availability, session }: { availability: Exclude<Per
         <EmptyPanel title="No frames yet">
           <p>
             {isPubPackage(sdk.name) && !session.meta.info.plugins?.includes('performance')
-              ? 'Update capybara_devtools to 0.2 for frame times, or leave the package out: Capybara then reads them through flutter run.'
+              ? 'Update capybara_devtools to 0.1.1 for frame times, or leave the package out: Capybara then reads them through flutter run.'
               : 'Frames show up here as the app draws them. An app at rest draws none: scroll, or open another screen.'}
           </p>
         </EmptyPanel>

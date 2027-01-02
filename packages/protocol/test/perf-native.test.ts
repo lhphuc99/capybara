@@ -113,11 +113,14 @@ describe('a Flutter app', () => {
       const { perf } = applySessionEvents(emptySessionModel(), events);
       return perfInsights({ slice: perf, navigation: undefined, production: false, app: 'flutter' }).insights;
     };
-    const [build] = insights([frame(100, 40, 5), frame(200, 42, 5), frame(300, 48, 5)]);
-    expect(build).toMatchObject({ rule: 'jank-build', group: 'frames', stake: { ms: 48 } });
+    const [build] = insights([frame(2_100, 40, 5), frame(2_200, 42, 5), frame(2_300, 48, 5)]);
+    expect(build).toMatchObject({ rule: 'jank-build', group: 'frames', title: 'Building widgets makes frames late, up to 48 ms' });
+    expect(build!.stake.ms).toBeCloseTo(40 + 42 + 48 - 3 * 16.7);
     expect(build!.why).toContain('3 frames took longer than the 16.7 ms');
-    expect(insights([frame(100, 2, 90)])).toMatchObject([{ rule: 'jank-raster' }]);
+    expect(insights([frame(2_100, 2, 90)])).toMatchObject([{ rule: 'jank-raster' }]);
     // One frame a little late is nothing to chase.
-    expect(insights([frame(100, 20, 5)])).toEqual([]);
+    expect(insights([frame(2_100, 20, 5)])).toEqual([]);
+    // Nor the first ones of an app, which load its fonts and shaders.
+    expect(insights([frame(100, 2, 90), frame(200, 2, 90), frame(300, 2, 90)])).toEqual([]);
   });
 });

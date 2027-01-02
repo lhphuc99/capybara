@@ -120,7 +120,8 @@ function useFlutterCards(ctx: PerfContext): Card[] {
   const { frames } = ctx.lists;
   return useMemo(() => {
     const seconds = samples.filter((sample) => typeof sample.values.frames === 'number').map((sample) => sample.values);
-    const last = seconds.at(-1);
+    // A frame or two, as a blinking cursor makes, says nothing of how the app draws.
+    const last = seconds.filter((values) => values.fps !== undefined).at(-1) ?? seconds.at(-1);
     const total = seconds.reduce((sum, values) => sum + values.frames!, 0);
     const late = seconds.reduce((sum, values) => sum + (values.jank ?? 0), 0);
     const worst = longest(
@@ -133,9 +134,9 @@ function useFlutterCards(ctx: PerfContext): Card[] {
     return [
       {
         name: 'Frame rate',
-        title: 'Frames drawn in the last second the app drew in. An app at rest draws none, which is not slow.',
-        value: last ? [String(Math.round(last.fps ?? last.frames!)), 'fps'] : undefined,
-        sub: last ? (ctx.env?.refreshRate ? `the display does ${Math.round(ctx.env.refreshRate)}` : 'when it last drew') : waiting,
+        title: 'How fast frames followed one another when the app last moved. An app at rest draws none, which is not slow.',
+        value: last?.fps === undefined ? undefined : [String(Math.round(last.fps)), 'fps'],
+        sub: last ? (ctx.env?.refreshRate ? `the display does ${Math.round(ctx.env.refreshRate)}` : 'when it last moved') : waiting,
       },
       {
         name: 'Late frames',

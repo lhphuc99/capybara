@@ -15,6 +15,7 @@ import {
   baselineOf,
   emptySessionModel,
   perfAppKey,
+  isFlutterSession,
   nativeApp,
   perfEnv,
   perfInsights,
@@ -52,7 +53,7 @@ import { createMocks } from './mocks.js';
 import { createRecordingStore, type StoredRecording } from './recordings.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
-import { createSiteMapper, locateInBundle, siteIgnorePatterns, type SiteContext } from './sites.js';
+import { createSiteMapper, dartPlace, locateInBundle, siteIgnorePatterns, type SiteContext } from './sites.js';
 import { mapScriptPositions } from './source-maps.js';
 import { isBundleUrl, localServer, localWebOrigin, needsSymbolication, symbolicateEvents } from './symbolicate.js';
 
@@ -1105,6 +1106,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     const asked = positions.slice(0, PERF_MAX_LOCATE);
     const origin = localWebOrigin(session.info);
     if (origin) return mapScriptPositions(asked, origin, signal);
+    if (isFlutterSession(session.info)) return asked.map((one) => dartPlace(one, session.info.dartPackages));
     // An app's whole JavaScript is one bundle, which its Metro maps.
     const inBundle = asked.filter((one): one is Extract<ScriptPosition, { line: number }> => Boolean(one) && 'line' in one && typeof one.url === 'string' && isBundleUrl(one.url));
     if (inBundle.length === 0) throw new Error('Only pages and apps served from this computer can be mapped to their source files');

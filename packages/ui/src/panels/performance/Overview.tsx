@@ -102,7 +102,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
           ))}
         </Panel>}
         <Panel
-          title={ctx.app === 'flutter' ? 'Latest frames' : ctx.app ? 'Longest tasks' : 'Longest frames'}
+          title={ctx.app === 'flutter' ? 'Worst frames' : ctx.app ? 'Longest tasks' : 'Longest frames'}
           rows={frames.length}
           note={count(lists.frames.length, ctx.app === 'flutter' ? 'late' : 'over 50 ms')}
           onAll={open('frames')}
@@ -289,17 +289,19 @@ function Monitor({ ctx }: { ctx: PerfContext }) {
   const sampling = ctx.env !== undefined && ctx.env.source !== 'chrome';
   // Chrome's own reading of a page Capybara reads through it: with the CPU, and for a page without the SDK.
   const chrome = ctx.slice.env.chrome?.controls?.includes('monitor') === true;
+  // A Flutter app's memory is its VM's to tell, with its package or without.
+  const vm = ctx.slice.env.flutter?.controls?.includes('monitor') === true;
 
   useEffect(() => {
-    if (!connected || (!sampling && !chrome)) return;
+    if (!connected || (!sampling && !chrome && !vm)) return;
     const ask = () => {
-      if (sampling) void perfCommand(sessionId, 'monitor', { ttl: LEASE_MS }).catch(() => undefined);
-      if (chrome) void perfAction(sessionId, { kind: 'monitor', ttl: LEASE_MS }).catch(() => undefined);
+      if (sampling && ctx.env?.source !== 'flutter') void perfCommand(sessionId, 'monitor', { ttl: LEASE_MS }).catch(() => undefined);
+      if (chrome || vm) void perfAction(sessionId, { kind: 'monitor', ttl: LEASE_MS }).catch(() => undefined);
     };
     ask();
     const timer = window.setInterval(ask, RENEW_MS);
     return () => window.clearInterval(timer);
-  }, [sessionId, connected, sampling, chrome]);
+  }, [sessionId, connected, sampling, chrome, vm, ctx.env?.source]);
 
   const page = useMemo(() => ctx.slice.samples.filter((sample) => sample.source !== 'chrome').slice(-60), [ctx.slice.samples]);
   const browser = useMemo(() => ctx.slice.samples.filter((sample) => sample.source === 'chrome').slice(-60), [ctx.slice.samples]);

@@ -1,4 +1,4 @@
-import { packageOf, type CodeSiteMappedPayload, type CodeSitePayload, type SiteFrame, type SourcePosition } from '@capybara-devtools/protocol';
+import { packageOf, type CodeSiteMappedPayload, type CodeSitePayload, type DartPackages, type ScriptPosition, type SiteFrame, type SourcePosition } from '@capybara-devtools/protocol';
 import { mapPlaces, type MappedPlace } from './source-maps.js';
 import { mapDiskPlaces } from './disk-source-maps.js';
 import { nextPlaces } from './next-frames.js';
@@ -238,6 +238,14 @@ function trimmed(frames: SiteFrame[]): SiteFrame[] {
     }
   }
   return frames.slice(0, Math.min(MAX_FRAMES, Math.max(MIN_FRAMES, end)));
+}
+
+/** A place in a Flutter app's own code, as the VM names its libraries; null for one in a package or the SDK. */
+export function dartPlace(position: ScriptPosition, packages: DartPackages | undefined): SourcePosition | null {
+  if (!('line' in position) || typeof position.url !== 'string') return null;
+  const [, name, path] = /^package:([^/]+)\/(.+)$/.exec(position.url) ?? [];
+  if (!name || !path || !packages?.app.includes(name)) return null;
+  return { file: `lib/${path}`, line: position.line, column: position.column };
 }
 
 /** Places in bundles of a Metro on this computer, as the files they came from; null for one it did not map. */

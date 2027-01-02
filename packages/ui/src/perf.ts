@@ -105,7 +105,11 @@ export function formatMetric(name: PerfMetricName, value: number): string {
 
 /** A page time, in seconds since the page began to load. */
 export function formatAt(start: number): string {
-  return `${(start / 1_000).toFixed(2)} s`;
+  const seconds = start / 1_000;
+  if (Math.abs(seconds) < 100) return `${seconds.toFixed(2)} s`;
+  // An app runs for longer than a page is looked at: `12:04.5`.
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${(Math.floor((seconds - minutes * 60) * 10) / 10).toFixed(1).padStart(4, '0')}`;
 }
 
 export interface Delta {

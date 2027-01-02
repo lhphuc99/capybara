@@ -15,6 +15,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'performance.dart';
 import 'state.dart';
 
 /// tool/mock_server.mjs on this computer. The Android emulator reaches the computer's loopback at 10.0.2.2; a phone on
@@ -89,6 +90,9 @@ final Map<String, Action> actions = {
   'state.clear': () async => cart.add(CartCleared()),
   'state.theme': () async => theme.toggle(),
   'state.settings': () async => settings.change(),
+  'perf.jank': () => showWorkload('jank'),
+  'perf.blur': () => showWorkload('blur'),
+  'perf.list': () => showWorkload('list', time: const Duration(seconds: 1)),
   'storage.prefs': _writePreferences,
   'storage.secure': () =>
       const FlutterSecureStorage().write(key: 'authToken', value: 'secret-${_random.nextInt(1 << 32)}'),
@@ -105,7 +109,7 @@ final Map<String, Action> actions = {
 
 /// Lets a debugger press the buttons: `ext.example.run` with `{action: id}` runs one, `ext.example.actions` lists them.
 void registerExampleExtensions() {
-  if (!kDebugMode) return;
+  if (kReleaseMode) return;
   developer.registerExtension('ext.example.actions', (method, params) async {
     return developer.ServiceExtensionResponse.result(jsonEncode({'actions': actions.keys.toList()}));
   });

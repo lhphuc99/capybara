@@ -11,7 +11,7 @@ import type {
   PerfShiftEntry,
   PerfSlice,
 } from './perf-model.js';
-import { describeScript, frameworkName, inNavigation, inpInteraction, METRIC_THRESHOLDS, rendererName, topComponents, type ComponentTotals } from './perf-model.js';
+import { describeScript, frameBlocking, frameworkName, inNavigation, inpInteraction, METRIC_THRESHOLDS, rendererName, topComponents, type ComponentTotals } from './perf-model.js';
 import { resourceGroup } from './perf-timeline.js';
 import { mainReason, type PropChangeKind } from './render-why.js';
 
@@ -1417,12 +1417,15 @@ const PRESS_RULES: Rule[] = [
   },
 ];
 
+const FIRST_FRAMES_MS = 1_500;
+
 const JANK_RULES: Rule[] = (['build', 'raster'] as const).map((part) => ({
   rule: `jank-${part}` as const,
   group: 'frames',
   dev: 'note',
   find({ frames }) {
-    const late = frames.flatMap((frame) => (frame.type === 'flutter' && frame[part] > frame.budget && frame[part] >= (part === 'build' ? frame.raster : frame.build) ? [frame] : []));
+    // The first frames of any app are slow: fonts and shaders are loaded for them.
+    const late = frames.flatMap((frame) => (frame.type === 'flutter' && frame.start >= FIRST_FRAMES_MS && frame[part] > frame.budget && frame[part] >= (part === 'build' ? frame.raster : frame.build) ? [frame] : []));
     const worst = longest(late, (frame) => frame[part]);
     // One slow frame is a stutter nobody finds again; an animation drops several.
     if (!worst || (late.length < 3 && worst[part] < worst.budget * 4)) return [];
@@ -1439,7 +1442,7 @@ const JANK_RULES: Rule[] = (['build', 'raster'] as const).map((part) => ({
           part === 'build'
             ? ['Keep setState low in the tree, mark widgets const, and build long lists with ListView.builder.', 'Move heavy computing out of build, to an isolate (compute, Isolate.run) or to before it is needed.']
             : [SKIA_COSTS],
-        stake: { ms: worst[part] },
+        stake: { ms: sum(late.map(frameBlocking)) },
         evidence: late.slice(0, 5).map((frame) => ({ view: 'frames' as const, label: `Frame at ${ms(frame.start)}`, entry: frame })),
         caveat: 'A debug build of Flutter is much slower than what people get: check with flutter run --profile.',
       },

@@ -399,10 +399,10 @@ function flutterLines(slice: PerfSlice): string[] {
   if (seconds.length === 0) return ['No frames yet: an app at rest draws none.'];
   const total = seconds.reduce((sum, values) => sum + values.frames!, 0);
   const late = seconds.reduce((sum, values) => sum + (values.jank ?? 0), 0);
-  const last = seconds.at(-1)!;
+  const last = seconds.filter((values) => values.fps !== undefined).at(-1) ?? seconds.at(-1)!;
   const rate = perfEnv(slice)?.refreshRate;
   return [
-    `Frames: ${late} of ${total} late (${Math.round((late / total) * 1_000) / 10}%)${rate ? `, on a display of ${Math.round(rate)} Hz, which gives each ${duration(1_000 / rate)}` : ''}. When the app last drew: ${Math.round(last.fps ?? last.frames!)} fps${last.build === undefined ? '' : `, build ${duration(last.build)} and raster ${duration(last.raster ?? 0)} for 9 of 10 frames`}.`,
+    `Frames: ${late} of ${total} late (${Math.round((late / total) * 1_000) / 10}%)${rate ? `, on a display of ${Math.round(rate)} Hz, which gives each ${duration(1_000 / rate)}` : ''}. When the app last moved: ${last.fps === undefined ? 'too few frames to tell a rate' : `${Math.round(last.fps)} fps`}${last.build === undefined ? '' : `, build ${duration(last.build)} and raster ${duration(last.raster ?? 0)} for 9 of 10 frames`}.`,
   ];
 }
 

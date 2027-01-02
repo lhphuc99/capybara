@@ -12,6 +12,7 @@ import 'core/socket.dart';
 import 'network/plugin.dart';
 import 'network/recorder.dart';
 import 'network/websocket.dart';
+import 'performance/plugin.dart';
 import 'state/plugin.dart';
 import 'state/registry.dart';
 import 'storage/storage.dart';
@@ -33,6 +34,7 @@ final class CapybaraOptions {
     this.port,
     this.enabled = true,
     this.network = true,
+    this.performance = true,
     this.ignoreUrls = const [],
   });
 
@@ -52,6 +54,9 @@ final class CapybaraOptions {
   /// Records requests made through dart:io's `HttpClient`: `package:http`'s default client, dio's default adapter,
   /// `Image.network`. False leaves only those of [CapybaraHttpClient] and [Capybara.webSocket].
   final bool network;
+
+  /// Sends how the app draws, for Capybara's Performance tab: its frame rate, and the frames that were late.
+  final bool performance;
 
   /// Requests and WebSockets whose URL contains one of these strings, or matches one of these patterns, are not
   /// recorded.
@@ -264,7 +269,7 @@ abstract final class Capybara {
       () => CapybaraClient(
         session: _sessionInfo(options, caller),
         targets: _targets,
-        plugins: [?network, _storage, _state],
+        plugins: [?network, _storage, _state, if (options.performance) PerformancePlugin()],
         connect: connectForTesting ?? HostInfo.connect,
         diagnostic: (message) => Zone.root.print('[capybara] $message'),
       ),
@@ -351,6 +356,9 @@ abstract final class Capybara {
             'connected': client?.connected ?? false,
             'target': client?.target?.toString(),
             'session': client?.session['id'],
+            'startedAt': client?.session['startedAt'],
+            // Capybara's bridge then leaves the frames to the package.
+            'frames': client != null && _options.performance,
           }),
         );
       });

@@ -205,7 +205,7 @@ function restartFlutter() {
   own?.server.setFlutterAttach(undefined);
   if (!own || !settings.flutter) return;
   const { server, port } = own;
-  flutterBridge = startFlutterBridge({ port, version: app.getVersion(), onHint: (hint) => server.hint(hint), addresses: lanAddresses });
+  flutterBridge = startFlutterBridge({ port, server, version: app.getVersion(), onHint: (hint) => server.hint(hint), addresses: lanAddresses });
   server.setFlutterAttach(flutterBridge.attach);
 }
 

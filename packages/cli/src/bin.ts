@@ -214,6 +214,7 @@ let flutterBridge: FlutterBridge | undefined;
 if (values.flutter || flutterUris.length > 0) {
   flutterBridge = startFlutterBridge({
     port: started.port,
+    server,
     version,
     vmServiceUris: flutterUris,
     scan: values.flutter,
