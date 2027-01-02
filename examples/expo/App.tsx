@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from 'react-native';
 import { useSelector } from 'react-redux';
 import useSWR, { useSWRConfig } from 'swr';
+import { Performance } from './Performance';
 import { Providers, useAuth } from './providers';
 import {
   addItem,
@@ -168,6 +169,7 @@ function Examples() {
         </View>
       ))}
       <LiveState color={colors.muted} />
+      <Performance colors={colors} />
       <Text style={[styles.status, { color: colors.muted, borderColor: colors.border }]}>{status}</Text>
     </ScrollView>
   );

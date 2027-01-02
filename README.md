@@ -35,7 +35,7 @@ When a newer version is on npm, `npx capybara-devtools` says so when it starts, 
 
 ### React Native / Expo — no SDK needed
 
-Start Metro on the same computer, open your development app on a simulator or phone, then run `npm run desktop` or `npm start` here. Capybara discovers apps on Metro ports **8081 and 8082** and streams console logs, exceptions and network requests into the UI. The Storage tab also reads AsyncStorage and discoverable MMKV instances. No Capybara package installation or code changes in your app are needed. The State tab still needs the [SDK](#state-redux-zustand-tanstack-query-swr-react-context).
+Start Metro on the same computer, open your development app on a simulator or phone, then run `npm run desktop` or `npm start` here. Capybara discovers apps on Metro ports **8081 and 8082** and streams console logs, exceptions, network requests and [what makes the app slow](#why-an-app-is-slow-react-native-flutter) into the UI. The Storage tab also reads AsyncStorage and discoverable MMKV instances. No Capybara package installation or code changes in your app are needed. The State tab still needs the [SDK](#state-redux-zustand-tanstack-query-swr-react-context).
 
 - Requires Hermes and **React Native 0.85 or later**, whose Metro inspector targets advertise `supportsMultipleDebuggers`. On older versions a new debugger disconnects the existing one, so Capybara skips those targets; use the SDK there. Release builds do not expose Metro's inspector.
 - **Expo Go on Android cannot be read through Metro**: its JavaScript engine does not support debugging, so Capybara opens no session for it and the CLI prints a hint once. Use the SDK or a development build there. Expo Go on iOS works.
@@ -80,7 +80,8 @@ How it works and what to know:
 - It only reads, apart from switching on dart:io's HTTP profiling for the app (what DevTools' Network tab does), which it switches off again when it stops, if it was the one that switched it on. The app keeps request and response bodies in memory while profiling is on.
 - Requests made before Capybara attached are missing, and the Network tab says so; a hot restart (R in `flutter run`) records them from the start. Each hot restart is a new session, as a reload is for a web page.
 - Not through the VM service: WebSocket messages (the handshake shows as a request with status 101), storage and state. These need the Capybara package for Flutter (below). Errors in async code nobody awaited appear only in the device log.
-- Release builds have no VM service, so Capybara reads nothing from them; profile builds show logs and requests.
+- How the app draws, its memory and CPU recordings: [Why an app is slow](#why-an-app-is-slow-react-native-flutter).
+- Release builds have no VM service, so Capybara reads nothing from them; profile builds show logs, requests and performance.
 - An app started some other way, or with `--no-dds`, does not show up on its own. Give Capybara the address `flutter run` prints ("A Dart VM Service on … is available at: http://127.0.0.1:…/…=/"):
 
   ```bash
@@ -453,7 +454,7 @@ Numbers from a development build run higher than in production: Vite serves ever
 - An interaction is measured as INP measures it: its slowest event, with the events painted in the same frame. The time a key or mouse button is held down is not part of it.
 - `init({ performance: false })` turns it off. It adds about 17 KB (brotli) to a bundle with the SDK, a third of it the `web-vitals` library.
 - The facts read from the page take a millisecond or two while it loads and when it moves; what to fix is worked out in Capybara, not in the page.
-- React Native and Flutter apps are not measured yet.
+- Apps have a Performance tab of their own: [React Native and Flutter](#why-an-app-is-slow-react-native-flutter).
 
 #### Vue, Svelte and Angular
 
@@ -539,6 +540,40 @@ These flows, with the rest of the tab, also ran with mouse and keyboard input on
 
 **What measuring costs the page**, measured on Chrome 158 on an M3 Pro Mac: sampling call stacks adds under 2% to a long click (the same page with and without the header, 30 clicks each: medians 984 and 968 ms) and nothing measurable to a quick one (24 and 24 ms); reading the page's facts takes 0.1 to 1.5 ms at a time, while it loads and when something on it moves; the performance part of the SDK adds about 17 KB (brotli) to a bundle, a third of it the `web-vitals` library.
 
+### Why an app is slow (React Native, Flutter)
+
+The **Performance** tab and `get_performance` work for apps too, with what each platform times itself. **What to fix** lists what costs the most, with why and what to do; the **Timeline** puts everything on one axis with the app's requests, state changes and errors; **Around this** shows what happened beside one entry.
+
+**React Native**, with the [SDK](#optional-react-native-sdk-storage-editing) or read through Metro without it:
+
+- **Presses** of 16 ms or more, from the touch until the native views it changed are mounted: waiting for the JavaScript thread, your handler, and rendering and mounting. Each names what was pressed by its text, your component, the handler and its line in your source. Scrolls and swipes are no presses.
+- **Long tasks**: whatever kept the JavaScript thread for more than 50 ms, when no touch is handled, with the press or the part of the start it belongs to.
+- **Marks and measures** of `performance.mark()` and `measure()`, and the app's requests.
+- With the SDK also how the app **started** (its JavaScript, React's first render), **render times** by commit and component with why each rendered, as [on the web](#why-a-page-is-slow-web), and the frame rate of the JavaScript thread. **Set baseline** compares presses before and after a change.
+- **Memory** of the JavaScript engine once a second, while the overview is open.
+- **Recordings**: a CPU profile with every call over time and the functions' lines in your source, and heap snapshots to compare, which find what leaked and the variable that holds it. They work as [for a page](#record-a-page), through Metro's debugger.
+
+What to know:
+
+- Presses and long tasks take the New Architecture of a recent React Native: checked with 0.86 in Expo Go on an iOS simulator and in a development build on an Android emulator. Older versions say so in the tab, and keep the rest.
+- Recording takes a development build, or Expo Go on iOS, opened from Metro on this computer. Expo Go on Android cannot be recorded, nor can a release build. React Native takes one recording at a time: while another debugger records the app, Capybara says so.
+- A development build runs several times slower than what people get. In a release build, `init({ allowProduction: true, host: '<this computer's address>' })` measures presses, long tasks and memory; React gives no render times there.
+- React Native does not tell JavaScript how the UI thread does, so there is no frame rate of the UI thread.
+- The SDK's listeners add about 0.05 ms to a press (the example's screen of 327 React nodes, on an Android emulator). `init({ performance: false })` turns them off.
+
+**Flutter**, read through the Dart VM service, or with the [package](#flutter--the-capybara-package) from version 0.1.1:
+
+- **Late frames**: each frame whose build (Dart, on the UI thread) or raster (drawing) took longer than your display gives a frame, 16.7 ms at 60 Hz and 8.3 ms at 120 Hz, with the time of both. Above them the frame rate while the app moved, how many frames were late, and what 9 of 10 frames take.
+- **Memory** of the Dart heap and what it holds outside, once a second, while the overview is open.
+- **Recordings**: a CPU profile of the UI thread, with your functions at their line in `lib/`, and Flutter's and Dart's by package. The app has to be started with `flutter run` or an IDE, which turn the VM's profiler on.
+
+What to know:
+
+- The tab says when it is a debug build: those are much slower than what people get. Measure with `flutter run --profile`, which Capybara reads the same way. Building 3,000 rows at once, the example's worst frame took 1.4 to 2.7 s in debug and 0.4 to 0.6 s in profile, on the same emulator.
+- Capybara only asks the VM service: it clears nothing and turns nothing on that other tools use. Another tool that clears the samples while a recording runs leaves it with less.
+- The package sends frames itself, so they come from a build without the VM service too, e.g. one for testers with `--dart-define=CAPYBARA_ENABLED=true`. `CapybaraOptions(performance: false)` turns it off.
+- Checked with Flutter 3.47.8 on an iOS simulator and an Android emulator, in debug and, on Android, in profile mode.
+
 ### Optional React Native SDK (storage editing)
 
 As on [the web](#web-react-vite-nextjs-client), call `init()` in a file of its own and import it on the first line of the app's entry file:
@@ -610,7 +645,7 @@ Packages land in `apps/desktop/release/`, named like `Capybara-0.1.0-win-x64.exe
 
 ## AI assistants (MCP)
 
-`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and the performance of web pages. When you ask it to, the assistant can also change the app's storage, mock its requests, refetch or reset its queries, clear what Capybara recorded, and keep a performance baseline to check its fix against. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
+`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and performance. When you ask it to, the assistant can also change the app's storage, mock its requests, refetch or reset its queries, clear what Capybara recorded, and keep a performance baseline to check its fix against. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
 
 ```bash
 claude mcp add capybara -- npx capybara-devtools mcp    # Claude Code
@@ -647,8 +682,8 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_state` | The app's state stores with their ids and latest change, or one store's current state, whole or at a `path` such as `cart.items[0]` |
 | `get_state_actions` | Changes to the stores, newest last: the action and the paths it changed, with skipped and missed changes marked; one change in full by `seq`. Works after the app disconnects |
 | `get_queries` | TanStack Query and SWR entries, filtered by status (`error`, `pending`, `success`, `fetching`, `stale`) or key; one entry's data by `key` |
-| `get_performance` | Why a web page is slow: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, render times of React, Vue and Angular, what web workers did for long, and marks; with a baseline, how each changed since and what is fixed. `section` picks one list (`recordings` the recorded ones, `recording` the functions of one) and `search` filters it |
-| `record_performance` | Record a page read through Chrome, wait until it is over and sum it up: a trace (long tasks with the function behind each), a CPU profile, coverage by source file, or a heap snapshot. With `reload`, a page load; anything else has to be done in the page meanwhile |
+| `get_performance` | Why a web page, a React Native app or a Flutter app is slow. For a page: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, render times of React, Vue and Angular, what web workers did for long, and marks; with a baseline, how each changed since and what is fixed. For an app: how it started, its slowest presses or late frames, long tasks, renders, memory and what to fix. `section` picks one list (`recordings` the recorded ones, `recording` the functions of one) and `search` filters it |
+| `record_performance` | Record a page read through Chrome, or an app run from Metro or with `flutter run`, wait until it is over and sum it up: a trace (long tasks with the function behind each), a CPU profile, coverage by source file, or a heap snapshot; a React Native app a CPU profile or a heap snapshot, a Flutter app a CPU profile. With `reload`, a page load; anything else has to be done in the page meanwhile |
 | `get_heap_summary` | The objects of a heap snapshot by class; with `compare_with`, what grew since an earlier one; with `holders`, what keeps the objects of a class there. Never the content of strings |
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
 | `set_performance_conditions` | Slow a page read through Chrome down, as **Slow down** does: its CPU, its network (Fast 4G, Slow 4G, 3G, offline) and its cache; `reset` brings it back to full speed |
@@ -671,7 +706,7 @@ npm run example:nextjs  # Next.js App Router, its server recorded too, http://lo
 npm run example:expo    # Expo Go; no Capybara SDK unless EXPO_PUBLIC_CAPYBARA_SDK=1
 ```
 
-Each example has a store of each state library and a React Context, with buttons that change them. The web and Next.js examples also have a Performance section, with one kind of slowness per control: a slow click, a filter that renders 3,000 rows again on each key, a banner that shifts the layout, a slow timer, marks and measures, and with `?perf=lcp` a large image that arrives late; "Fast version" does the same work the cheap way, to compare before and after. In the web example, more `?perf=` switches each make one thing the Performance tab says to fix, e.g. `?perf=lazy,unsized` (the page lists them). `VITE_CAPYBARA=1` (`NEXT_PUBLIC_CAPYBARA=1` in Next.js) keeps the SDK in a production build to measure it. The Flutter example app is in [`dart/example`](dart/README.md), with a mock API (`node dart/example/tool/mock_server.mjs`) and a script that presses its buttons through the Dart VM service. The Expo example loads no Capybara SDK by default, so it shows what Capybara reads through Metro, AsyncStorage included. Start it with `EXPO_PUBLIC_CAPYBARA_SDK=1 npm run example:expo` to load the SDK, for the State tab and storage that updates as the app writes it.
+Each example has a store of each state library and a React Context, with buttons that change them. The web and Next.js examples also have a Performance section, with one kind of slowness per control: a slow click, a filter that renders 3,000 rows again on each key, a banner that shifts the layout, a slow timer, marks and measures, and with `?perf=lcp` a large image that arrives late; "Fast version" does the same work the cheap way, to compare before and after. In the web example, more `?perf=` switches each make one thing the Performance tab says to fix, e.g. `?perf=lazy,unsized` (the page lists them). `VITE_CAPYBARA=1` (`NEXT_PUBLIC_CAPYBARA=1` in Next.js) keeps the SDK in a production build to measure it. The Expo and Flutter examples have a few such buttons too: a slow press and a leak, a heavy animation and a list built all at once. The Flutter example app is in [`dart/example`](dart/README.md), with a mock API (`node dart/example/tool/mock_server.mjs`) and a script that presses its buttons through the Dart VM service. The Expo example loads no Capybara SDK by default, so it shows what Capybara reads through Metro, AsyncStorage included. Start it with `EXPO_PUBLIC_CAPYBARA_SDK=1 npm run example:expo` to load the SDK, for the State tab and storage that updates as the app writes it.
 
 ## Packages
 

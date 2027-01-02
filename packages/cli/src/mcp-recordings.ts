@@ -5,6 +5,7 @@ import {
   RECORDING_NAMES,
   topFunctions,
   WORK_GROUPS,
+  nativeApp,
   type HeapAnswer,
   type HeapClass,
   type HeapGrowthRow,
@@ -29,7 +30,7 @@ const WORK_NAMES: Record<keyof WorkTimes, string> = { script: 'JavaScript', styl
 
 const workText = (work: WorkTimes) => WORK_GROUPS.filter((group) => (work[group] ?? 0) >= 0.5).map((group) => `${WORK_NAMES[group]} ${duration(work[group]!)}`).join(', ') || 'nothing';
 const placeOf = (at: SourcePosition | undefined) => (at ? ` at ${at.file}:${at.line}` : '');
-const functionText = (one: RecordedFunction) => `${one.name} ${duration(one.self)}${placeOf(one.at) || (one.kind === 'package' && one.package !== one.name ? ` (${one.package ?? 'a package'})` : one.kind === 'browser' ? (one.line === undefined ? ' (the browser’s own)' : ' (code without a file)') : '')}`;
+const functionText = (one: RecordedFunction) => `${one.name} ${duration(one.self)}${placeOf(one.at) || (one.kind === 'package' && one.package !== one.name ? ` (${one.package ?? 'a package'})` : one.kind === 'browser' ? (one.line === undefined ? ' (native code)' : ' (code without a file)') : '')}`;
 
 /** One recording: what it came to, and how to look further into it. */
 export function recordingText(recording: PerfRecordingPayload, redact: Redactor, url: string): string[] {
@@ -74,7 +75,7 @@ export async function recordingsText(
   { recording: id, from, to }: { recording?: string; from?: number; to?: number },
 ): Promise<string[]> {
   if (id === undefined) {
-    if (slice.recordings.length === 0) return ['Nothing is recorded of this page. record_performance records a trace, a CPU profile, coverage or a heap snapshot of a page read through Chrome.'];
+    if (slice.recordings.length === 0) return ['Nothing is recorded yet. record_performance records a trace, a CPU profile, coverage or a heap snapshot of a page read through Chrome, a CPU profile or a heap snapshot of a React Native app run from Metro, and a CPU profile of a Flutter app started with flutter run.'];
     return [...slice.recordings].slice(-MAX_LISTED).flatMap((one) => recordingText(one, redact, connection.recordingUrl(one.id)));
   }
   const recording = pick(slice.recordings, id);
@@ -105,10 +106,10 @@ const pathText = (path: HeapPath, redact: Redactor) =>
 
 export function heapText(answer: HeapAnswer, redact: Redactor, { limit = 25, search }: { limit?: number; search?: (name: string) => boolean } = {}): string[] {
   const own = <T extends HeapClass>(rows: T[]) => rows.filter((row) => (search ? search(row.name) : !row.engine));
-  if ('paths' in answer) return answer.paths.length === 0 ? ['Nothing of that class is there, or nothing new since the other snapshot.'] : ['The shortest way from the page’s window to its newest objects; cutting it anywhere lets them go:', ...answer.paths.map((path) => pathText(path, redact))];
+  if ('paths' in answer) return answer.paths.length === 0 ? ['Nothing of that class is there, or nothing new since the other snapshot.'] : ['The shortest way from the global object to its newest objects; cutting it anywhere lets them go:', ...answer.paths.map((path) => pathText(path, redact))];
   if ('growth' in answer) {
     const rows = own(answer.growth.rows);
-    return [`The heap went from ${formatBytes(answer.growth.sizeBefore)} to ${formatBytes(answer.growth.size)}. What grew, the most first:`, ...rows.slice(0, limit).map(growthLine), ...(rows.length === 0 ? ['- nothing of the page’s own'] : []), 'holders names what keeps the objects of one class there.'];
+    return [`The heap went from ${formatBytes(answer.growth.sizeBefore)} to ${formatBytes(answer.growth.size)}. What grew, the most first:`, ...rows.slice(0, limit).map(growthLine), ...(rows.length === 0 ? ['- nothing of its own code'] : []), 'holders names what keeps the objects of one class there.'];
   }
   const rows = own(answer.overview.classes);
   return [
@@ -135,7 +136,7 @@ export function registerHeapTool(server: McpServer, { connection, redact, run, p
     {
       title: 'Read a heap snapshot',
       description:
-        'Reads a heap snapshot record_performance took of a page: its objects by class with their number and size. With compare_with, an earlier snapshot of the same page load, what grew and how many objects are new, which is how a leak shows. With holders, the name of a class, what keeps its newest objects there: the chain of properties from the page’s window down. Never tells the content of strings.',
+        'Reads a heap snapshot record_performance took of a page or a React Native app: its objects by class with their number and size. With compare_with, an earlier snapshot of the same page load, what grew and how many objects are new, which is how a leak shows. With holders, the name of a class, what keeps its newest objects there: the chain of properties from the page’s window down. Never tells the content of strings.',
       inputSchema: {
         session,
         recording: z.string().optional().describe('The snapshot, by its id. Default: the newest.'),
@@ -167,12 +168,12 @@ export function registerRecordTool(server: McpServer, { connection, redact, run,
   server.registerTool(
     'record_performance',
     {
-      title: 'Record a page',
+      title: 'Record a page or an app',
       description:
-        'Records a page read through Chrome, waits until it is over, and sums it up with functions and files of the app’s source. what: trace (the default) is all the main thread does, with the long tasks and the function behind each; cpu, which functions run; coverage, how much of each script and style sheet is used; heap, a snapshot of every object, for get_heap_summary. Use reload to record a page load. Anything else has to be done in the page while it records: by the user, or by a tool that can press in it. It records the page and changes nothing in it, though a heap snapshot holds the page still for a moment.',
+        'Records a page read through Chrome, waits until it is over, and sums it up with functions and files of the app’s source. what: trace (the default) is all the main thread does, with the long tasks and the function behind each; cpu, which functions run; coverage, how much of each script and style sheet is used; heap, a snapshot of every object, for get_heap_summary. Use reload to record a page load. A React Native app run from Metro records cpu (the default there) or heap, a Flutter app started with flutter run cpu. Anything else has to be done in the page or app while it records: by the user, or by a tool that can press in it. It records the page and changes nothing in it, though a heap snapshot holds the page still for a moment.',
       inputSchema: {
         session,
-        what: z.enum(['trace', 'cpu', 'coverage', 'heap']).optional().describe('What to record. Default trace.'),
+        what: z.enum(['trace', 'cpu', 'coverage', 'heap']).optional().describe('What to record. Default trace, and cpu for an app.'),
         seconds: z.number().min(1).max(RECORDING_MAX_SECONDS).optional().describe(`For how long; ${RECORDING_DEFAULT_SECONDS} by default. Not for heap.`),
         reload: z.boolean().optional().describe('Reload the page as the recording begins, to have its load in it. The page comes back as a new session.'),
         confirm: z.boolean().optional().describe('Take a snapshot of a heap over 300 MB, which holds the page still for seconds and makes a file of about 1 GB. Ask the user first.'),
@@ -183,15 +184,20 @@ export function registerRecordTool(server: McpServer, { connection, redact, run,
       run(async () => {
         const meta = await pickSession(args.session);
         if (!meta.connected) throw new Error(`${sessionHeader(meta)} is not connected, so it cannot be recorded.`);
-        const what = args.what ?? 'trace';
+        const app = nativeApp(meta.info);
+        const what = args.what ?? (app ? 'cpu' : 'trace');
+        if (app && (what === 'trace' || what === 'coverage' || (app === 'flutter' && what === 'heap'))) throw new Error(`${sessionHeader(meta)} is an app: it records ${app === 'flutter' ? 'cpu' : 'cpu or heap'}.`);
         const seconds = args.seconds ?? RECORDING_DEFAULT_SECONDS;
         const answer = await connection
-          .record(meta.info.id, { kind: 'record', what, ...(what !== 'heap' && { seconds, reload: args.reload === true }), ...(args.confirm && { confirm: true }) }, (what === 'heap' ? 180 : seconds + 90) * 1_000)
+          .record(meta.info.id, { kind: 'record', what, ...(what !== 'heap' && { seconds, ...(!app && { reload: args.reload === true }) }), ...(args.confirm && { confirm: true }) }, (what === 'heap' ? 180 : seconds + 90) * 1_000)
           .catch((error: unknown) => {
+            if (app && /neither slow this app down/.test(String(error))) {
+              throw new Error(`${sessionHeader(meta)} cannot be recorded: that takes ${app === 'flutter' ? 'the app to run with flutter run' : 'Metro, with a development build opened from it'}, on the computer Capybara runs on.`);
+            }
             if (/(?:cannot|neither) slow this app down/.test(String(error))) throw new Error(`${sessionHeader(meta)} is not read through Chrome, which recording takes. Open the page in Capybara's Chrome: capybara --chrome <url>, or Open in Chrome in the UI.`);
             throw error;
           });
-        if ('heap' in answer) return `The page holds ${formatBytes(answer.heap)}: a snapshot of that holds it still for seconds and makes a file about three times as large. Ask the user, then pass confirm: true.`;
+        if ('heap' in answer) return `The ${app ? 'app' : 'page'} holds ${formatBytes(answer.heap)}: a snapshot of that holds it still for seconds and makes a file about three times as large. Ask the user, then pass confirm: true.`;
         const { recording, sessionId } = answer;
         const lines = recordingText(recording, redact, connection.recordingUrl(recording.id));
         return [`Recorded ${sessionHeader(meta)}${sessionId === meta.info.id ? '' : `, which came back as session ${sessionId}`}.`, ...lines].join('\n');

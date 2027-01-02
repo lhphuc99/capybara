@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { CLIENT_GLOBAL } from '@capybara-devtools/core';
-import { CLIENT_PATH, MAX_SOCKET_MESSAGE_SIZE, METRO_SDK, type SessionInfo } from '@capybara-devtools/protocol';
+import { CLIENT_PATH, MAX_SOCKET_MESSAGE_SIZE, METRO_SDK, type PerfControlName, type SessionInfo } from '@capybara-devtools/protocol';
 import { isDevServerRequest, platformOf } from './cdp.js';
 import { debug } from './debug.js';
 import { CdpClient, CdpError, connect, METHOD_NOT_FOUND, type CdpEvent, type EvaluateResult } from './metro-debugger.js';
 import { relayEvent, releaseEvent, type ConsoleCall, type Request, type SiteTable } from './metro-events.js';
 import { watchMetroMMKV } from './metro-mmkv.js';
 import { MAX_HELD_EVENTS, openSession, type Session } from './metro-relay.js';
+import { watchMetroPerformance, type MetroPerformance } from './metro-performance.js';
+import { MetroRecorder, recordable } from './metro-record.js';
 import { metroStorage } from './metro-storage.js';
 import { watchMetroWebSockets } from './metro-websocket.js';
+import type { CapybaraServer } from './server.js';
 
 /** Expo moves to 8082 when 8081 is taken. */
 export const DEFAULT_METRO_PORTS = [8081, 8082];
@@ -21,6 +24,8 @@ export interface MetroBridgeOptions {
   version?: string;
   /** Milliseconds between looks for apps. Default 2000. */
   pollInterval?: number;
+  /** The server itself, when it runs in this process: recordings are kept by it, and it tells apps with the SDK of theirs. */
+  server?: Pick<CapybaraServer, 'join' | 'recordings' | 'setPerfControl'>;
   /** Told once per Metro target that cannot be read, with what to do instead. */
   onHint?: (message: string) => void;
 }
@@ -41,6 +46,7 @@ const STARTUP_LIMIT_MS = 30_000;
  */
 const PROBE_APP = `JSON.stringify({
   sdk: typeof globalThis.${CLIENT_GLOBAL} === 'object' && globalThis.${CLIENT_GLOBAL} !== null,
+  session: globalThis.${CLIENT_GLOBAL} && globalThis.${CLIENT_GLOBAL}.session ? String(globalThis.${CLIENT_GLOBAL}.session.id) : null,
   ready: typeof globalThis.RN$AppRegistry !== 'undefined',
   name: (function () {
     try {
@@ -87,6 +93,8 @@ interface Run {
   session?: Session;
   mmkv?: ReturnType<typeof watchMetroMMKV>;
   sockets?: ReturnType<typeof watchMetroWebSockets>;
+  performance?: MetroPerformance;
+  recorder?: { take: MetroRecorder; end(): void };
   requests: Map<string, Request>;
   groups: { depth: number };
   sites: SiteTable;
@@ -120,7 +128,7 @@ export function startMetroBridge(options: MetroBridgeOptions): MetroBridge {
         hinted.add(key);
         options.onHint?.(message);
       };
-      apps.set(key, watchApp(target, metroPort, capybaraUrl, version, () => apps.delete(key), hint));
+      apps.set(key, watchApp(target, metroPort, capybaraUrl, version, () => apps.delete(key), hint, options.server));
     }
   };
 
@@ -159,6 +167,7 @@ function watchApp(
   version: string,
   onEnd: () => void,
   onUnreadable: (hint: string) => void,
+  server: MetroBridgeOptions['server'],
 ): { close(): void } {
   let metadata: AppMetadata = {};
   let run: Run | undefined;
@@ -246,10 +255,11 @@ function watchApp(
     clearTimeout(current.retry);
     for (const event of current.held) releaseEvent(event, release);
     current.held = [];
+    current.recorder?.end();
     current.session?.close();
     for (const request of current.requests.values()) clearTimeout(request.streaming);
     current.requests.clear();
-    return Promise.all([current.mmkv?.stop(), current.sockets?.stop()]).then(() => {});
+    return Promise.all([current.mmkv?.stop(), current.sockets?.stop(), current.performance?.stop()]).then(() => {});
   };
 
   const decide = async (current: Run) => {
@@ -280,6 +290,7 @@ function watchApp(
       for (const event of current.held) releaseEvent(event, release);
       current.held = [];
       if (probe === 'unreadable') onUnreadable(unreadableHint());
+      else if (probe?.session) void joinSdk(current, probe.session);
       return;
     }
     // The app may have started its SDK after answering, e.g. when `Running "App"` arrived meanwhile.
@@ -304,12 +315,62 @@ function watchApp(
       ignoreProtocols: [],
       maxMessage: MAX_SOCKET_MESSAGE_SIZE,
     });
-    current.session = openSession(capybaraUrl, sessionInfo(probe?.name, current.late === true), end, (command) => {
+    const info = sessionInfo(probe?.name, current.late === true);
+    current.session = openSession(capybaraUrl, info, end, (command) => {
+      if (command.plugin === 'performance' && command.method === 'monitor' && current.performance) {
+        return Promise.resolve({ until: current.performance.monitor((command.params as { ttl?: number } | undefined)?.ttl ?? 0) });
+      }
       if (command.plugin !== 'storage') return Promise.reject(new Error('This plugin is unavailable through Metro'));
       return metroStorage(call, current.contextId, () => run === current, command.method, command.params);
     });
+    const { session } = current;
+    // Asked for first, so that what can be recorded is there with the first word of what is measured.
+    const controls = controlsOf(current, info.id);
+    current.performance = watchMetroPerformance(call, current.contextId, {
+      env: (env) => void controls.then((can) => session.emit('perf.env', can.length > 0 ? { ...env, controls: can } : env)),
+      samples: (values) => session.emit('perf.samples', { source: 'hermes', samples: [{ t: Date.now(), values }] }),
+    });
     for (const event of current.held) enqueue(current, event);
     current.held = [];
+  };
+
+  /** Has this app recorded when a viewer asks, and answers with what can be. */
+  const controlsOf = async (current: Run, sessionId: string): Promise<PerfControlName[]> => {
+    if (!server) return [];
+    const can = await recordable(call);
+    if (run !== current || can.length === 0) return [];
+    const recorder = new MetroRecorder({ ...server.recordings, contextId: current.contextId, call: (method, params, timeout) => call(method, params, { ...(timeout !== undefined && { timeout }) }) });
+    server.setPerfControl(sessionId, {
+      async act(action) {
+        if (action.kind === 'record') return recorder.record(sessionId, action);
+        if (action.kind === 'stop') return recorder.stop(action.id);
+        throw new Error('Only a page in Chrome can be slowed down');
+      },
+    });
+    current.recorder = {
+      take: recorder,
+      end: () => {
+        recorder.end();
+        server.setPerfControl(sessionId, undefined);
+      },
+    };
+    return can;
+  };
+
+  /** An app with the SDK reports itself; what only its debugger can do is added to its session. */
+  const joinSdk = async (current: Run, sessionId: string) => {
+    if (!server) return;
+    // It may still be connecting, or be connected to another Capybara.
+    for (let wait = 250; run === current; wait = Math.min(wait * 2, 10_000)) {
+      const sink = server.join(sessionId);
+      if (sink) {
+        const controls = await controlsOf(current, sessionId);
+        if (controls.length > 0) sink.emit('perf.env', { source: 'metro', controls });
+        sink.close();
+        return;
+      }
+      await new Promise((done) => setTimeout(done, wait).unref());
+    }
   };
 
   const enqueue = (current: Run, event: CdpEvent) => {
@@ -332,6 +393,10 @@ function watchApp(
       case 'Runtime.executionContextsCleared':
         void endRun();
         return;
+    }
+    if (event.method.startsWith('Tracing.') || event.method.startsWith('HeapProfiler.')) {
+      run?.recorder?.take.onEvent(event.method, event.params);
+      return;
     }
     const relevant =
       event.method === 'Runtime.consoleAPICalled' ||
@@ -404,9 +469,17 @@ function isRunningLog(event: ConsoleCall): boolean {
   return typeof first === 'string' && first.startsWith('Running "');
 }
 
-function parseProbe(value: unknown): { sdk: boolean; ready: boolean; name: string | null } | undefined {
+interface Probe {
+  sdk: boolean;
+  /** The SDK's session id. */
+  session?: string | null;
+  ready: boolean;
+  name: string | null;
+}
+
+function parseProbe(value: unknown): Probe | undefined {
   try {
-    return typeof value === 'string' ? (JSON.parse(value) as { sdk: boolean; ready: boolean; name: string | null }) : undefined;
+    return typeof value === 'string' ? (JSON.parse(value) as Probe) : undefined;
   } catch {
     return undefined;
   }

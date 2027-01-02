@@ -17,6 +17,7 @@ import { useRef, type CSSProperties, type ReactNode } from 'react';
 import { ResizeHandle, usePaneWidth } from '../../components/ResizeHandle';
 import { perfCommand } from '../../connection';
 import { formatTime } from '../../format';
+import { formatAt } from '../../perf';
 import { ofSession } from '../../keep';
 import type { SessionState } from '../../store';
 import { showToast } from '../../toast';
@@ -26,6 +27,8 @@ export type View = 'overview' | 'timeline' | 'interactions' | 'shifts' | 'frames
 /** What every part of the tab reads: the session, the navigation shown and its entries. */
 export interface PerfContext {
   sessionId: string;
+  /** Set for an app, which has no page: presses, long tasks or frames, and its start instead of Web Vitals. */
+  app?: 'react-native' | 'flutter';
   session: SessionState;
   connected: boolean;
   slice: PerfSlice;
@@ -72,6 +75,10 @@ export function clockOf(ctx: PerfContext, entry: { start: number; origin?: numbe
   return at === undefined ? undefined : formatTime(at);
 }
 
+/** When something began, for a detail's table. */
+export const startedText = (ctx: PerfContext, start: number, clock: string | undefined) =>
+  `${formatAt(start)} after ${ctx.app ? 'the app’s start' : 'load'}${clock ? ` · ${clock}` : ''}`;
+
 /** Names a list of the tab, to find it as it was left and to jump to its rows. */
 export const listName = (ctx: PerfContext, list: PerfRowList | 'components') => ofSession(ctx.sessionId, `performance:${list}`);
 
@@ -90,6 +97,7 @@ export async function highlight(ctx: PerfContext, selector: string): Promise<voi
 }
 
 export function HighlightButton({ ctx, selector, label = 'Highlight in page' }: { ctx: PerfContext; selector: string; label?: string }) {
+  if (ctx.app) return null;
   return (
     <button
       type="button"

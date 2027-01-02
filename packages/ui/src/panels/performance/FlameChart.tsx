@@ -11,6 +11,8 @@ const ROW = 18;
 /** The browser's own lanes above the calls. */
 const LANES = 3;
 const LANE_LABELS = ['Interactions', 'Tasks', 'Browser'];
+/** An app's recording has its long tasks, which the app timed itself, and nothing of a browser's. */
+const APP_LANE_LABELS = { 'react-native': ['Presses', 'Long tasks', ''], flutter: ['', 'Late frames', ''] };
 const AXIS = 20;
 const LONG_TASK_MS = 50;
 const KEYS = new Set(['ArrowLeft', 'ArrowRight', '+', '=', '-', '0']);
@@ -64,16 +66,17 @@ export function FlameChart({ ctx, view, window: shown, length, onWindow }: { ctx
     return () => observer.disconnect();
   }, []);
 
+  const labels = ctx.app ? APP_LANE_LABELS[ctx.app] : LANE_LABELS;
   useEffect(() => {
     const context = canvas.current?.getContext('2d');
     if (!context || width === 0) return;
-    const draw = () => paint(context, { width, height, rows, lanes, names, matched, shown, chosen });
+    const draw = () => paint(context, { width, height, rows, lanes, labels, names, matched, shown, chosen });
     draw();
     // The theme is an attribute of the page: its colours are read again as it changes.
     const observer = new MutationObserver(draw);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     return () => observer.disconnect();
-  }, [width, height, rows, lanes, names, matched, shown, chosen]);
+  }, [width, height, rows, lanes, labels, names, matched, shown, chosen]);
 
   const span = shown.to - shown.from;
   const timeAt = (x: number) => shown.from + (x / Math.max(width, 1)) * span;
@@ -200,7 +203,7 @@ function ChosenCall({ ctx, profile, row, index, onZoom, onClose }: { ctx: PerfCo
       <strong>{mapped.name}</strong>
       <span className="note">
         {formatMs(to - from)} on the stack, from {formatMs(from)}
-        {mapped.kind === 'package' ? ` · ${mapped.package ?? 'a package'}` : mapped.kind === 'browser' ? ' · the browser’s own' : ''}
+        {mapped.kind === 'package' ? ` · ${mapped.package ?? 'a package'}` : mapped.kind === 'browser' ? ` · ${ctx.app ? 'native code' : 'the browser’s own'}` : ''}
       </span>
       <span className="pf-tl-actions">
         {place && position !== null ? <PlaceLink sessionId={ctx.sessionId} place={place} position={position} /> : null}
@@ -217,18 +220,22 @@ function ChosenCall({ ctx, profile, row, index, onZoom, onClose }: { ctx: PerfCo
 
 /** The session's interactions at the time, the main thread's tasks, and what the browser itself did in them. */
 function useLanes(ctx: PerfContext, view: RecordingView, start: number, length: number): LaneBox[][] {
-  const { interactions } = ctx.slice;
+  const { interactions, frames } = ctx.slice;
+  const { app } = ctx;
   return useMemo(
     () => [
       interactions
         .filter((one) => one.start + one.duration > start && one.start < start + length)
         .map((one) => ({ from: one.start - start, to: one.start - start + one.duration, label: `${one.type} ${one.target?.text ? `“${one.target.text}”` : (one.target?.selector ?? '')}`, color: '--chart-2' })),
-      (view.tasks ?? []).map(([from, duration]) => ({ from, to: from + duration, label: duration >= LONG_TASK_MS ? 'Long task' : 'Task', color: duration >= LONG_TASK_MS ? '--chart-4' : '--text-faint' })),
+      (app
+        ? frames.filter((one) => one.start + one.duration > start && one.start < start + length).map((one): [number, number] => [one.start - start, one.duration])
+        : (view.tasks ?? [])
+      ).map(([from, duration]) => ({ from, to: from + duration, label: app === 'flutter' ? 'Late frame' : duration >= LONG_TASK_MS ? 'Long task' : 'Task', color: app || duration >= LONG_TASK_MS ? '--chart-4' : '--text-faint' })),
       (Object.entries(view.work ?? {}) as Array<[WorkGroup, Array<[number, number]>]>)
         .flatMap(([group, spans]) => spans.map(([from, duration]) => ({ from, to: from + duration, label: WORK_LABELS[group].label, color: WORK_LABELS[group].variable })))
         .sort((a, b) => a.from - b.from),
     ],
-    [interactions, view.tasks, view.work, start, length],
+    [app, interactions, frames, view.tasks, view.work, start, length],
   );
 }
 
@@ -237,13 +244,14 @@ interface Painted {
   height: number;
   rows: FlameRow[];
   lanes: LaneBox[][];
+  labels: readonly string[];
   names: Array<ReturnType<typeof profileFrame>>;
   matched: boolean[] | undefined;
   shown: TimeWindow;
   chosen: { row: number; index: number } | null;
 }
 
-function paint(context: CanvasRenderingContext2D, { width, height, rows, lanes, names, matched, shown, chosen }: Painted): void {
+function paint(context: CanvasRenderingContext2D, { width, height, rows, lanes, labels, names, matched, shown, chosen }: Painted): void {
   const { canvas } = context;
   const ratio = globalThis.devicePixelRatio || 1;
   if (canvas.width !== width * ratio || canvas.height !== height * ratio) {
@@ -311,8 +319,8 @@ function paint(context: CanvasRenderingContext2D, { width, height, rows, lanes, 
     context.strokeRect(x, AXIS + (LANES + chosen.row) * ROW + 1, Math.max(2, (row.to[chosen.index]! - row.from[chosen.index]!) * scale), ROW - 2);
   }
   // Over what is drawn, as the lanes have no column of their own to be named in.
-  LANE_LABELS.forEach((text, index) => {
-    if (lanes[index]!.length > 0) return;
+  labels.forEach((text, index) => {
+    if (!text || lanes[index]!.length > 0) return;
     context.fillStyle = color('--text-faint');
     context.fillText(`${text}: none`, 4, AXIS + index * ROW + ROW / 2);
   });

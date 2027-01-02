@@ -5,7 +5,7 @@ import { formatAt, formatMs, formatScore, shiftSearchText, targetLabel, targetTe
 import { HBar } from './charts';
 import { usePlaces } from '../../source/locate';
 import { PerfList } from './PerfList';
-import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
+import { DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, startedText, type PerfContext } from './shared';
 import { PlaceLink } from '../../source/Source';
 
 export type ShiftFilter = 'all' | 'counted';
@@ -211,7 +211,7 @@ function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShi
           <h3>Shift</h3>
           <KeyValues
             rows={[
-              ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
+              ['Started', startedText(ctx, entry.start, clock)],
               ['Score', formatScore(entry.value)],
               entry.count !== undefined && entry.count > 1 && ['Frames', `${entry.count} shifts over ${formatMs(entry.duration ?? 0)}, taken together`],
               ['After input', entry.hadRecentInput ? 'yes, not counted' : 'no'],

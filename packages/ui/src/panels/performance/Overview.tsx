@@ -25,6 +25,7 @@ import { componentKey, renderNote, rendererOf } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey, shiftTarget } from './Shifts';
 import { timingKey } from './Timings';
+import { AppCards } from './AppCards';
 import { MetricExplain, Vitals } from './Vitals';
 import { ConditionsTag, filtered, supports, type PerfContext, type View } from './shared';
 
@@ -76,16 +77,16 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
 
   return (
     <div className="pf-over">
-      <Vitals ctx={ctx} selected={explained ? metric : null} onSelect={onMetric} />
+      {ctx.app ? <AppCards ctx={ctx} /> : <Vitals ctx={ctx} selected={explained ? metric : null} onSelect={onMetric} />}
       {explained && <MetricExplain ctx={ctx} metric={explained} onClose={() => onMetric(null)} />}
       <InsightsPanel ctx={ctx} />
       <div className="pf-grid3">
-        <Panel
-          title="Slowest interactions"
+        {ctx.app !== 'flutter' && <Panel
+          title={ctx.app ? 'Slowest presses' : 'Slowest interactions'}
           rows={interactions.length}
           note={count(lists.interactions.length, 'in all')}
           onAll={open('interactions')}
-          empty={supports(ctx, 'event') ? 'Click, tap or type in the page.' : 'This browser does not report interactions.'}
+          empty={ctx.app ? (supports(ctx, 'event') ? 'Press something in the app.' : 'This React Native does not time presses.') : supports(ctx, 'event') ? 'Click, tap or type in the page.' : 'This browser does not report interactions.'}
         >
           {interactions.map((entry) => (
             <button key={interactionKey(entry)} type="button" className="pf-prow pf-p-ix" onClick={open('interactions', interactionKey(entry))}>
@@ -99,13 +100,13 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
               <Duration value={entry.duration} rating={rateInteraction(entry.duration)} />
             </button>
           ))}
-        </Panel>
+        </Panel>}
         <Panel
-          title="Longest frames"
+          title={ctx.app === 'flutter' ? 'Worst frames' : ctx.app ? 'Longest tasks' : 'Longest frames'}
           rows={frames.length}
-          note={count(lists.frames.length, 'over 50 ms')}
+          note={count(lists.frames.length, ctx.app === 'flutter' ? 'late' : 'over 50 ms')}
           onAll={open('frames')}
-          empty={supports(ctx, 'long-animation-frame') ? 'No frame has taken over 50 ms.' : 'This browser does not report long frames; Chrome and Edge do, from version 123.'}
+          empty={noFrames(ctx)}
         >
           {frames.map((frame) => (
             <button key={frameKey(frame)} type="button" className="pf-prow pf-p-fr" onClick={open('frames', frameKey(frame))}>
@@ -115,7 +116,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
             </button>
           ))}
         </Panel>
-        <Panel
+        {ctx.app !== 'flutter' && <Panel
           title="Most render time"
           rows={components.length}
           note={lists.commits.length > 0 ? count(lists.commits.length, lists.commits.length === 1 ? 'commit' : 'commits') : undefined}
@@ -132,13 +133,13 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
               <span className="num">{formatMs(component.self)}</span>
             </button>
           ))}
-        </Panel>
+        </Panel>}
         <Panel
-          title="Slowest resources"
+          title={ctx.app ? 'Slowest requests' : 'Slowest resources'}
           rows={resources.length}
           note={hidden > 0 ? `${hidden} dev-server ${hidden === 1 ? 'module' : 'modules'} hidden` : count(lists.resources.length, 'in all')}
           onAll={open('resources')}
-          empty={hidden > 0 ? 'Only dev-server modules so far.' : 'Nothing loaded yet.'}
+          empty={ctx.app ? 'No requests yet.' : hidden > 0 ? 'Only dev-server modules so far.' : 'Nothing loaded yet.'}
         >
           {resources.map((entry) => (
             <button key={resourceKey(entry)} type="button" className="pf-prow pf-p-rs" title={entry.url} onClick={open('resources', resourceKey(entry))}>
@@ -153,7 +154,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
             </button>
           ))}
         </Panel>
-        <Panel
+        {!ctx.app && <Panel
           title="Layout shifts"
           rows={shifts.length + uncounted}
           note={cls ? `CLS ${formatScore(cls.value)}` : count(lists.shifts.length, 'in all')}
@@ -175,8 +176,8 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
               {uncounted === 1 ? '1 shift right after input, not counted' : `${uncounted} shifts right after input, not counted`}
             </div>
           )}
-        </Panel>
-        <Panel title="Timings" rows={timings.length} note="marks and measures" onAll={open('timings')} empty="No performance.mark() or measure() calls.">
+        </Panel>}
+        {ctx.app !== 'flutter' && <Panel title="Timings" rows={timings.length} note="marks and measures" onAll={open('timings')} empty="No performance.mark() or measure() calls.">
           {timings.map((entry) => (
             <button key={timingKey(entry)} type="button" className="pf-prow pf-p-tm" onClick={open('timings', timingKey(entry))}>
               <span>{entry.name}</span>
@@ -185,15 +186,23 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
               <span className="num">{entry.duration === undefined ? '—' : formatMs(entry.duration)}</span>
             </button>
           ))}
-        </Panel>
+        </Panel>}
       </div>
       <WorkersSection ctx={ctx} />
       <Monitor ctx={ctx} />
       {/* Whose numbers these are: they are worth what their source is. */}
       <p className="pf-measured note">
-        Web Vitals are measured in the page by Google’s web-vitals library, the way Chrome measures them, and rated against Google’s thresholds.
-        Interactions, frames, layout shifts and resources are the browser’s own timings; render times are {rendererOf(ctx)}’s.
-        {sampling && ` ${sampling}`}
+        {ctx.app === 'react-native' ? (
+          'Presses and long tasks are React Native’s own timings: a press ends when the views it changed are mounted, a few milliseconds before they are on the screen. Render times are React’s, and requests are the Network tab’s. The frame rate is the JavaScript thread’s; React Native does not tell JavaScript how the UI thread does.'
+        ) : ctx.app === 'flutter' ? (
+          'Frames are Flutter’s own timings. A frame is late when building it or drawing it alone took longer than the display gives a frame. Requests are the Network tab’s.'
+        ) : (
+          <>
+            Web Vitals are measured in the page by Google’s web-vitals library, the way Chrome measures them, and rated against Google’s thresholds.
+            Interactions, frames, layout shifts and resources are the browser’s own timings; render times are {rendererOf(ctx)}’s.
+            {sampling && ` ${sampling}`}
+          </>
+        )}
       </p>
     </div>
   );
@@ -212,6 +221,12 @@ function samplingText(state: NonNullable<PerfEnvPayload['profiler']>['state'] | 
     default:
       return '';
   }
+}
+
+function noFrames(ctx: PerfContext): string {
+  if (ctx.app === 'flutter') return 'No frame was late.';
+  if (ctx.app) return supports(ctx, 'longtask') ? 'Nothing has run for over 50 ms.' : 'This React Native does not report long tasks.';
+  return supports(ctx, 'long-animation-frame') ? 'No frame has taken over 50 ms.' : 'This browser does not report long frames; Chrome and Edge do, from version 123.';
 }
 
 function count(total: number, what: string): string | undefined {
@@ -271,22 +286,24 @@ const RENEW_MS = 10_000;
 /** Numbers the page, or Chrome of the page, samples once a second, only while someone is looking at them. */
 function Monitor({ ctx }: { ctx: PerfContext }) {
   const { sessionId, connected } = ctx;
-  const sampling = ctx.env?.source === 'sdk';
+  const sampling = ctx.env !== undefined && ctx.env.source !== 'chrome';
   // Chrome's own reading of a page Capybara reads through it: with the CPU, and for a page without the SDK.
   const chrome = ctx.slice.env.chrome?.controls?.includes('monitor') === true;
+  // A Flutter app's memory is its VM's to tell, with its package or without.
+  const vm = ctx.slice.env.flutter?.controls?.includes('monitor') === true;
 
   useEffect(() => {
-    if (!connected || (!sampling && !chrome)) return;
+    if (!connected || (!sampling && !chrome && !vm)) return;
     const ask = () => {
-      if (sampling) void perfCommand(sessionId, 'monitor', { ttl: LEASE_MS }).catch(() => undefined);
-      if (chrome) void perfAction(sessionId, { kind: 'monitor', ttl: LEASE_MS }).catch(() => undefined);
+      if (sampling && ctx.env?.source !== 'flutter') void perfCommand(sessionId, 'monitor', { ttl: LEASE_MS }).catch(() => undefined);
+      if (chrome || vm) void perfAction(sessionId, { kind: 'monitor', ttl: LEASE_MS }).catch(() => undefined);
     };
     ask();
     const timer = window.setInterval(ask, RENEW_MS);
     return () => window.clearInterval(timer);
-  }, [sessionId, connected, sampling, chrome]);
+  }, [sessionId, connected, sampling, chrome, vm, ctx.env?.source]);
 
-  const page = useMemo(() => ctx.slice.samples.filter((sample) => sample.source === 'page').slice(-60), [ctx.slice.samples]);
+  const page = useMemo(() => ctx.slice.samples.filter((sample) => sample.source !== 'chrome').slice(-60), [ctx.slice.samples]);
   const browser = useMemo(() => ctx.slice.samples.filter((sample) => sample.source === 'chrome').slice(-60), [ctx.slice.samples]);
   if (!sampling && !chrome) return null;
   const series = (samples: typeof page, name: string) => samples.map((sample) => sample.values[name]).filter((value): value is number => typeof value === 'number');
@@ -303,12 +320,26 @@ function Monitor({ ctx }: { ctx: PerfContext }) {
     ...(sampling ? [{ name: 'Frame rate', values: fps, value: fps.length ? `${Math.round(fps.at(-1)!)} fps` : '—', min: 0, max: 64, none: 'while the page is visible' }] : []),
     ...(chrome && !sampling ? [{ name: 'Layouts', values: layouts, value: layouts.length ? `${layouts.at(-1)} /s` : '—', min: 0, none: '' }] : []),
   ];
+  if (ctx.app) {
+    const memory = (name: string, key: string, none = 'not reported') => {
+      const values = series(page, key);
+      return { name, values, value: values.length ? formatBytes(values.at(-1)) : '—', none };
+    };
+    tiles.splice(
+      0,
+      tiles.length,
+      memory(ctx.app === 'flutter' ? 'Dart heap' : 'JavaScript heap', 'jsHeap'),
+      // Images and other memory held outside the heap, which Dart objects keep alive.
+      ...(ctx.app === 'flutter' ? [memory('External', 'external')] : []),
+      { name: ctx.app === 'flutter' ? 'Frames drawn' : 'JavaScript frame rate', values: fps, value: fps.length ? `${Math.round(fps.at(-1)!)} fps` : '—', min: 0, none: ctx.app === 'flutter' ? 'while the app draws' : 'takes the SDK in the app' },
+    );
+  }
   const any = chrome ? browser.length > 0 : page.length > 0;
 
   return (
     <div className="pf-monitor" style={{ '--tiles': tiles.length } as CSSProperties}>
       <span className="pf-monitor-title">
-        Monitor <span className="note">{connected ? 'while this tab is open · 1 sample/s' : 'the page is not connected'}</span>
+        Monitor <span className="note">{connected ? 'while this tab is open · 1 sample/s' : ctx.app ? 'the app is not connected' : 'the page is not connected'}</span>
       </span>
       {tiles.map((tile) => (
         <div key={tile.name} className="pf-mon-tile">

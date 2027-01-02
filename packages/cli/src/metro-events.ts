@@ -14,6 +14,7 @@ import {
 } from './cdp.js';
 import { debug } from './debug.js';
 import type { CdpCall, CdpEvent, EvaluateResult } from './metro-debugger.js';
+import { parsePerfReport, PERF_BINDING } from './metro-performance.js';
 import type { Session } from './metro-relay.js';
 import { parseWebSocketReport, WEBSOCKET_BINDING } from './metro-websocket.js';
 
@@ -180,6 +181,11 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
     }
     case 'Runtime.bindingCalled': {
       const { name, payload } = event.params as { name?: string; payload?: unknown };
+      if (name === PERF_BINDING) {
+        const report = parsePerfReport(payload);
+        if (report) session.emit(report.kind, report.payload as never, report.ts, report.mono);
+        return;
+      }
       if (name !== WEBSOCKET_BINDING) return;
       const report = parseWebSocketReport(payload);
       if (report) session.emit(report.kind, report.payload as never, report.ts);

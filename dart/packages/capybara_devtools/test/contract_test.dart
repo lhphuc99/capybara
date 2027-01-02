@@ -96,6 +96,15 @@ void main() {
       await capybara.stop();
     });
 
+    test('the server keeps what the package says of how the app draws', () async {
+      addTearDown(Capybara.stop);
+      Capybara.init(CapybaraOptions(appName: 'Frames', host: '127.0.0.1', port: capybara.port));
+      final id = _id(await capybara.session('Frames'));
+      await capybara.waitFor((_) => capybara.events(id).isNotEmpty);
+      final env = capybara.events(id).firstWhere((event) => event['kind'] == 'perf.env')['payload']! as Map;
+      expect(env, allOf(containsPair('source', 'sdk'), containsPair('build', 'development')));
+    });
+
     test('the server shows the session, logs and errors of an app running the package', () async {
       final previous = FlutterError.onError;
       addTearDown(() async {
@@ -105,7 +114,7 @@ void main() {
       FlutterError.onError = (_) {};
       Capybara.run(
         () => print('hello from Dart'),
-        options: CapybaraOptions(appName: 'Contract', host: '127.0.0.1', port: capybara.port),
+        options: CapybaraOptions(appName: 'Contract', host: '127.0.0.1', port: capybara.port, performance: false),
       );
       final id = _id(await capybara.session('Contract'));
       Capybara.log('Saved', level: 'info', data: {'id': 9007199254740993, 'at': DateTime.utc(2026)});

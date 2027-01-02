@@ -7,6 +7,7 @@ import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'actions.dart';
+import 'performance.dart';
 import 'state.dart';
 
 /// `--dart-define=CAPYBARA_SDK=true` runs the app with the Capybara package. Without it Capybara reads the app
@@ -52,6 +53,7 @@ const _sections = {
   'Errors': ['error.build', 'error.assert', 'error.overflow', 'error.async'],
   'HTTP': ['http.images'],
   'WebSocket': ['ws.echo'],
+  'Performance': ['perf.jank', 'perf.blur', 'perf.list'],
   'Storage': ['storage.prefs', 'storage.secure', 'storage.hive'],
   'State': ['state.counter', 'state.cart', 'state.clear', 'state.theme', 'state.settings'],
 };
@@ -77,6 +79,7 @@ class HomeScreen extends StatelessWidget {
                       valueListenable: status,
                       builder: (context, text, _) => Text(text, style: Theme.of(context).textTheme.bodySmall),
                     ),
+                    const Workload(),
                     for (final MapEntry(key: title, value: ids) in _sections.entries) ...[
                       _Heading(title),
                       _Buttons(ids),

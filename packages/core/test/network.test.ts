@@ -726,6 +726,18 @@ describe('networkPlugin: timing', () => {
     teardown();
   });
 
+  it('takes what React Native says: no kind of request, no length, no DNS', async () => {
+    vi.stubGlobal('PerformanceObserver', ResourceObserver);
+    globalThis.fetch = vi.fn(async () => new Response('{}'));
+    const { of, teardown } = harness({ xhr: false });
+    const start = performance.now();
+    await fetch('https://api.test/todos/1');
+    const at = start + 2;
+    ResourceObserver.deliver({ name: 'https://api.test/todos/1', startTime: at, duration: 0, fetchStart: at, requestStart: at, connectStart: at, connectEnd: at + 101, responseStart: at + 102, responseEnd: at + 115, responseStatus: 200, encodedBodySize: -1, decodedBodySize: -1 });
+    expect(of('network.timing')).toEqual([{ id: expect.any(String), queued: 0, waiting: 102, download: 13, total: 115 }]);
+    teardown();
+  });
+
   it('can be turned off, and does nothing where the runtime has no resource entries', async () => {
     vi.stubGlobal('PerformanceObserver', ResourceObserver);
     globalThis.fetch = vi.fn(async () => new Response('{}'));

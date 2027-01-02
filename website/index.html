@@ -16,7 +16,7 @@
     <meta property="og:title" content="Capybara" />
     <meta
       property="og:description"
-      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage, app state and web performance, streamed live to a local UI."
+      content="Debug React Native, Flutter and web apps from one place: logs, network (including WebSockets), storage, app state and performance, streamed live to a local UI."
     />
     <meta property="og:image" content="https://capybara.lhphuc.com/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -397,6 +397,34 @@
                     height="700"
                     loading="lazy"
                     alt="A trace of a page: the time JavaScript, style, layout and paint took, a long task of 528 ms with the function behind it and its line, and its calls drawn over time under the click that caused them."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
+                <h3>Find what slows a React Native or Flutter app</h3>
+                <p>
+                  How long each press takes until its views are there, with the handler behind it and its line; what kept the
+                  JavaScript thread; how the app started and what React rendered. In Flutter, each frame that came late, and
+                  whether building or drawing it took the time. Record a CPU profile of a development build, or a heap snapshot in
+                  React Native, and read it here. Most of this needs nothing installed in the app.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/performance-app-dark.webp 1x, ./src/assets/screenshots/performance-app-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/performance-app-light.webp"
+                    srcset="./src/assets/screenshots/performance-app-light@2x.webp 2x"
+                    width="1280"
+                    height="760"
+                    loading="lazy"
+                    alt="The Performance tab of an iPhone app: its first render after 571 ms, its slowest press of 436 ms, and what to fix first: a handler that keeps the JavaScript thread for 271 ms, with its file and line."
                   />
                 </picture>
               </figure>

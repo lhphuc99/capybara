@@ -1,5 +1,5 @@
 import { PERF_MAX_COMPONENTS, type PerfCommit, type PerfComponentTime } from '@capybara-devtools/protocol';
-import { now } from '../../utils.js';
+import { now, pageTime } from '../../utils.js';
 import type { Fiber, FiberRoot } from '../state/fibers.js';
 import { installReactHook } from '../state/react-hook.js';
 import { WhyCount, whyRendered } from './render-why.js';
@@ -138,7 +138,7 @@ function walk(root: ProfiledFiber, duration: number): PerfCommit {
       return { ...component, self: round(component.self), total: round(component.total), ...(why && why.sampled > 0 && { why: why.result() }) };
     });
   const start = typeof root.actualStartTime === 'number' && root.actualStartTime > 0 ? root.actualStartTime : started - duration;
-  return { start: round(start), duration: round(duration), components, ...(truncated && { truncated: true }) };
+  return { start: round(pageTime(start)), duration: round(duration), components, ...(truncated && { truncated: true }) };
 }
 
 function sampleWhy(whys: Map<string, WhyCount>, name: string, fiber: Fiber, previous: Fiber, above: string | undefined): void {

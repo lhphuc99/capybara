@@ -104,6 +104,7 @@ describe('Flutter apps through the Dart VM service', () => {
     await until(() => expect(t.events('log')).toHaveLength(1));
     const allowed = new Set([
       'setClientName', 'streamListen', 'getVM', 'getIsolate', 'getObject', 'lookupResolvedPackageUris', 's1.flutterVersion',
+      '_flutter.listViews', '_flutter.getDisplayRefreshRate', 'getMemoryUsage', 'getVMTimelineMicros', 'getFlagList', 'getCpuSamples',
       'ext.dart.io.httpEnableTimelineLogging', 'ext.dart.io.getHttpProfile', 'ext.dart.io.getHttpProfileRequest',
     ]);
     expect(t.vm.calls.map((call) => call.method).filter((method) => !allowed.has(method))).toEqual([]);

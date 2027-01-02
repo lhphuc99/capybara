@@ -1,4 +1,4 @@
-import { PERF_MAX_MONITOR_MS, type PerfCommit, type PerfEnvPayload, type PerformanceCommands } from '@capybara-devtools/protocol';
+import { PERF_MAX_MONITOR_MS, type PerfCommit, type PerfEnvPayload, type PerformanceCommands, type PerfSamplesPayload } from '@capybara-devtools/protocol';
 import { getActiveClient, type Plugin, type PluginContext } from '../../client.js';
 import { awaitFrameworks, type FrameworkLoader } from './await-frameworks.js';
 import type { FrameworkReader } from './frameworks.js';
@@ -8,6 +8,7 @@ import { watchRenders } from './renders.js';
 
 export { readFrameworks, type FrameworkHost, type FrameworkReader } from './frameworks.js';
 export { observePerformance, type ObserveOptions, type PerfCollector, type PerfCollectorKind, type PerfEmit, type WebVitalsLike } from './observe.js';
+export { appStart, observeNative, type NativeObserveOptions, type RawEvents } from './native.js';
 export { timeTasks } from './tasks.js';
 export { sampleStacks, type SamplerOptions, type StackSampler } from './profile.js';
 
@@ -33,6 +34,10 @@ export interface PerformancePlatform {
   frameworks?: FrameworkLoader;
   /** Starts sampling numbers for `monitor` until `stop`. */
   monitor?: () => { read(): Record<string, number>; stop(): void };
+  /** Whose numbers `monitor` reads. Default `page`. */
+  samples?: PerfSamplesPayload['source'];
+  /** What to say about the measuring from the start, e.g. what this app's runtime lacks. */
+  notes?: () => string[];
   highlight?: (selector: string) => boolean;
   entryTypes?: () => string[];
   timeOrigin?: () => number | undefined;
@@ -47,6 +52,8 @@ const COMMITS_PER_BATCH = 20;
 /** Commits held while Capybara is not connected. */
 const COMMITS_WAITING = 200;
 const BATCH_MS = 1_000;
+/** Without a connection it is looked for less and less often, as a timer that never ends keeps the app awake. */
+const MAX_WAIT_MS = 10_000;
 const SAMPLE_MS = 1_000;
 /** Interactions and frames at least this long get a profile: under 10 samples say too little. */
 const PROFILE_FROM_MS = 100;
@@ -60,6 +67,7 @@ const PROFILE_CHECK_MS = 5_000;
 export function performancePlugin(options: PerformancePluginOptions, platform: PerformancePlatform): Plugin {
   let ctx: PluginContext | undefined;
   let env: PerfEnvPayload = { source: 'sdk', build: platform.build };
+  const samplesOf = platform.samples ?? 'page';
   let until = 0;
   let sampler: StackSampler | undefined;
   let monitorSampler: { read(): Record<string, number>; stop(): void } | undefined;
@@ -81,7 +89,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
   const sample = () => {
     if (!monitorSampler || Date.now() > until) return stopSampling();
     try {
-      ctx?.emit('perf.samples', { source: 'page', samples: [{ t: Date.now(), values: monitorSampler.read() }] });
+      ctx?.emit('perf.samples', { source: samplesOf, samples: [{ t: Date.now(), values: monitorSampler.read() }] });
     } catch {
       stopSampling();
     }
@@ -121,6 +129,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
         ...(platform.timeOrigin?.() !== undefined && { timeOrigin: platform.timeOrigin?.() }),
         ...(platform.entryTypes && { entryTypes: platform.entryTypes() }),
         ...(platform.background?.() && { background: true as const }),
+        ...(platform.notes && platform.notes().length > 0 && { notes: platform.notes() }),
       });
 
       let emit: PerfEmit = context.emit;
@@ -189,12 +198,15 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
       let commits: PerfCommit[] = [];
       let skipped = 0;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let wait = BATCH_MS;
       const flush = () => {
         timer = undefined;
         if (!isConnected()) {
-          if (commits.length > 0) timer = setTimeout(flush, BATCH_MS);
+          wait = Math.min(wait * 2, MAX_WAIT_MS);
+          if (commits.length > 0) timer = setTimeout(flush, wait);
           return;
         }
+        wait = BATCH_MS;
         const batch = commits.splice(0).sort((a, b) => b.duration - a.duration);
         skipped += Math.max(0, batch.length - COMMITS_PER_BATCH);
         const sent = batch.slice(0, COMMITS_PER_BATCH).sort((a, b) => a.start - b.start);
@@ -208,7 +220,12 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
           skipped += commits.length - COMMITS_WAITING;
           commits = commits.slice(-COMMITS_WAITING);
         }
-        timer ??= setTimeout(flush, BATCH_MS);
+        if (timer !== undefined && wait > BATCH_MS && isConnected()) {
+          clearTimeout(timer);
+          timer = undefined;
+          wait = BATCH_MS;
+        }
+        timer ??= setTimeout(flush, wait);
       };
       teardowns.push(() => {
         if (timer !== undefined) clearTimeout(timer);

@@ -235,6 +235,19 @@ App (RN / web)                                 Máy dev
   - **Heap đọc vào mảng số** (`heap-file.ts`), không `JSON.parse`; chỉ giữ một bản trong bộ nhớ, bản trước chỉ giữ tóm tắt. Object mới nhận ra nhờ id của V8 tăng dần, nên **không bao giờ gọi `HeapProfiler.disable`** (nó đánh số lại từ đầu). Số của Blink (id chẵn) và của chuỗi thì không ổn định: đếm theo hiệu. Đường giữ tìm từ `window` trước, bỏ qua cạnh weak, bảng của WeakMap và những gì SDK của Capybara giữ.
   - **Coverage chia theo file nguồn** bằng source map; không tính source map nhúng mà dev server đặt cuối file.
   - Chưa làm: retained size (cần cây dominator), Lighthouse (phase 16, chỉ khi người dùng muốn).
+- **Hiệu năng app React Native và Flutter (M5 của hiệu năng)**: báo cáo, script và log ở `plans/261109-performance/reports/20-run.md` (chỉ ở máy).
+  - **Bộ thu riêng cho React Native** (`native.ts`) thay vì thêm nhánh vào bộ thu web: entry của RN không có `interactionId`, không có phần tử, thời lượng tính tới lúc view được mount. Chạm vào đâu thì lấy từ `RawEventEmitter` của RN (làm ra cho việc đo) rồi tìm fiber theo `nativeTag`, lúc ngón tay còn giữ hoặc ngay trước handler. Vuốt và cuộn bị bỏ theo quãng đường.
+  - **Giờ 0 là lúc app khởi động**, không phải đồng hồ máy: `appStart()` tính một lần rồi giữ trong app, để SDK, mã tiêm qua Metro và bản ghi dùng chung. Android chỉ nói giờ của phần native sau khi bundle chạy xong, nên mốc khởi động có thể hơi âm.
+  - **Mã tiêm vào Hermes chạy nguyên văn, không qua Babel**: ở đó `const`/`let` trong vòng lặp là một biến cho mọi vòng. Không đặt closure trong vòng lặp và luôn gán giá trị đầu cho `let` (từng làm `performance.mark` của app gọi nhầm sang `measure`).
+  - **`performance.mark`/`measure` được bọc** chứ không quan sát: entry của RN mất `detail`, mà chỉ `detail` mới phân biệt được số đo của chính React.
+  - **Ghi CPU bằng `Tracing`, không bằng `Profiler`**: RN từ chối bản ghi thứ hai bằng câu lỗi rõ, còn `Profiler` thì hai bên lấy mẫu của nhau mà không biết. Chỉ xin category của bộ lấy mẫu. `Tracing.end` từ socket khác không đụng bản ghi đang chạy nên dùng để dò xem app ghi được không.
+  - **Mã thu chỉ gửi vào app một lần**; gia hạn mỗi 2 giây là một câu ngắn, vì biên dịch 27 KB nguồn mỗi lần chiếm luồng JavaScript vài ms.
+  - **Heap Hermes** cùng định dạng V8, khác tên: object thường gọi theo thuộc tính (`{id, name, price}`), của engine thì để trong ngoặc và ẩn; đường giữ đi theo tên thuộc tính, bỏ bản sao của React Refresh.
+  - **Request làm tài nguyên**: `fetch` của Expo không có entry, nên các lane và danh sách lấy từ tab Network.
+  - **Flutter: cầu chỉ hỏi** (`getMemoryUsage`, `getCpuSamples`, `getVMTimelineMicros`, `getFlagList`, `_flutter.listViews`, `_flutter.getDisplayRefreshRate`), không thêm lời gọi nào đổi trạng thái VM. Khung trễ so theo µs với tần số màn hình; khoảng nghỉ không tính vào tốc độ khung.
+  - **Khung hình tính theo giờ của thiết bị**, hỏi qua `getHttpProfile` (câu trả lời duy nhất của VM service có giờ trong ngày): máy ảo trễ giờ sau khi máy tính ngủ.
+  - **Mẫu CPU của Dart đổi sang cpuprofile của V8.** VM không lấy mẫu lúc luồng nghỉ và lỡ mẫu tới khoảng 20 ms khi bận: khoảng hụt ngắn được nối khi hai bên cùng ở một chỗ trong code.
+  - **App có gói Dart**: gói gửi khung hình, cầu nhập vào phiên của gói để thêm bộ nhớ và bản ghi. Gói lên 0.1.1, không phải 0.2.0, để `^0.1.0` của hai gói phụ vẫn nhận.
 
 ## Lộ trình
 
@@ -259,6 +272,10 @@ App (RN / web)                                 Máy dev
 
 **Đã xong và đã chạy thử**
 
+- Hiệu năng app React Native và Flutter, M5 (02/01/2027, chưa phát hành): thiết kế ở Quyết định kỹ thuật; log ở `plans/261109-performance/reports/20-logs`. macOS 27.2, M3 Pro:
+  - React Native 0.86.3, app mẫu dựng thành bản debug trên máy ảo Android (API 34), chạm thật bằng adb: có SDK 19/19, không SDK 17/17 (chạm ba phần, tên nút, handler và dòng code, tác vụ dài, mark/measure, CPU profile cùng đồng hồ với lần chạm trong 2 ms, hai heap tìm đúng 1.000 object rò và biến giữ chúng, bộ nhớ chỉ đọc khi có người xem). Expo Go iOS (RN 0.86.2) có và không SDK, chạm bằng công cụ simulator; app desktop bản dev 5/5.
+  - Flutter 3.47.8: iOS simulator debug 10/10; Android debug có gói 11/11, profile có gói 11/11, profile không gói 10/10. Dựng 3.000 dòng một lúc: 1,4–2,7 s ở debug, 0,4–0,6 s ở profile.
+  - SDK React Native thêm khoảng 0,05 ms mỗi lần chạm (327 fiber, máy ảo Android); app đứng yên không gửi số đo nào.
 - Server Next.js và Node, mốc W6 (01/01/2027, chưa phát hành): gói `@capybara-devtools/node`, tab Server, phiên của server, map stack từ đĩa, MCP, hướng dẫn cài. Thiết kế ở Quyết định kỹ thuật; log ở `plans/261209-web-debugging/reports/32-logs`. Chrome 159, macOS 27.2, M3 Pro, Next.js 16.4.2, Node 22.13:
   - Next dev, Turbopack và webpack, mỗi bên 24/24: trang, RSC, server action theo tên và file, route handler, cache, lỗi và log chỉ về `app/…:dòng`, ba lần sửa file server. Chuyển route, 50 request cùng lúc, mở bằng IP LAN, sửa `next.config.ts` 6/6 (thêm Node 21.1 6/6); `--import` 2/2; không có Capybara 2/2; `next build` không còn mã của gói 3/3.
   - Server `http` thường 16/16 trên Node 22.13 và 22.23; Express (TypeScript đã biên dịch) và Hono sau một trang Vite 7/7; giao diện bằng chuột thật 15/15; 0.11.1 với SDK mới và ngược lại 3/3.
@@ -498,6 +515,7 @@ App (RN / web)                                 Máy dev
 
 **Chưa kiểm tra**
 
+- Hiệu năng app, M5: iPhone và Android thật, React Native dưới 0.86 và kiến trúc cũ, bản release với `allowProduction`, app nhiều React Native host, React Native DevTools ghi cùng lúc (chỉ thử hai debugger của mình); Flutter trên macOS có cửa sổ (màn hình khoá nên hệ thống bóp còn 1 khung/giây), Windows, Linux, web, bản release có `CAPYBARA_ENABLED`, Flutter dưới 3.47.
 - Hiệu năng web, M3: Windows và Linux (quyền file, đường dẫn dữ liệu), Edge, điện thoại Android thật, trang có iframe khác site, trace của trang chuyển sang tiến trình khác giữa chừng (chỉ có test), so coverage với công cụ của trình duyệt.
 - Hiệu năng web, M1c: bấm thật trên Safari với Vue, Svelte, Angular (màn hình khoá; trên Safari mới gọi thẳng bộ đọc, 24/24), Nuxt, SvelteKit và các bản SSR, Vue 2, Svelte 4, Angular dưới 20; phần tử LCP và phần tử bị xô trên ba framework; shared worker, worker lồng nhau trong app thật, worker trong Android WebView, Firefox.
 - W6: Windows và Linux, Node 20 và 24, Pages Router, runtime edge, Nuxt và SvelteKit, Fastify, server chạy nhiều tiến trình, `next dev` chạy lâu nhiều giờ.

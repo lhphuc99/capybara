@@ -236,7 +236,7 @@ void main() {
     final before = HttpOverrides.current;
     Capybara.run(() {});
     final socket = await welcomed();
-    expect(socket.sent.first['session'], containsPair('plugins', ['network', 'storage', 'state']));
+    expect(socket.sent.first['session'], containsPair('plugins', ['network', 'storage', 'state', 'performance']));
 
     final client = HttpClient();
     final response = await (await client.getUrl(Uri.parse('http://127.0.0.1:${api.port}/ping'))).close();
@@ -255,7 +255,7 @@ void main() {
     final before = HttpOverrides.current;
     Capybara.run(() {}, options: const CapybaraOptions(network: false));
     final socket = await welcomed();
-    expect(socket.sent.first['session'], containsPair('plugins', ['storage', 'state']));
+    expect(socket.sent.first['session'], containsPair('plugins', ['storage', 'state', 'performance']));
     expect(HttpOverrides.current, same(before));
   });
 

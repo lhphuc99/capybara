@@ -195,7 +195,7 @@ function restartMetro() {
   metroBridge = undefined;
   if (!own || !settings.metro) return;
   const { server, port } = own;
-  metroBridge = startMetroBridge({ port, metroPorts: settings.metroPorts, version: app.getVersion(), onHint: (hint) => server.hint(hint) });
+  metroBridge = startMetroBridge({ port, metroPorts: settings.metroPorts, version: app.getVersion(), server, onHint: (hint) => server.hint(hint) });
 }
 
 /** Reads Flutter apps through the Dart VM service, or stops reading them. */
@@ -205,7 +205,7 @@ function restartFlutter() {
   own?.server.setFlutterAttach(undefined);
   if (!own || !settings.flutter) return;
   const { server, port } = own;
-  flutterBridge = startFlutterBridge({ port, version: app.getVersion(), onHint: (hint) => server.hint(hint), addresses: lanAddresses });
+  flutterBridge = startFlutterBridge({ port, server, version: app.getVersion(), onHint: (hint) => server.hint(hint), addresses: lanAddresses });
   server.setFlutterAttach(flutterBridge.attach);
 }
 

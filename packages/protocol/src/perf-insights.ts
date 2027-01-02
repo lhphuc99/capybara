@@ -11,7 +11,7 @@ import type {
   PerfShiftEntry,
   PerfSlice,
 } from './perf-model.js';
-import { describeScript, frameworkName, inNavigation, inpInteraction, METRIC_THRESHOLDS, rendererName, topComponents, type ComponentTotals } from './perf-model.js';
+import { describeScript, frameBlocking, frameworkName, inNavigation, inpInteraction, METRIC_THRESHOLDS, rendererName, topComponents, type ComponentTotals } from './perf-model.js';
 import { resourceGroup } from './perf-timeline.js';
 import { mainReason, type PropChangeKind } from './render-why.js';
 
@@ -51,9 +51,16 @@ export type PerfInsightRule =
   | 'uncompressed'
   | 'duplicate-requests'
   | 'unused-code'
-  | 'page-weight';
+  | 'page-weight'
+  | 'press-input-delay'
+  | 'press-processing'
+  | 'press-mount'
+  | 'startup'
+  | 'jank-build'
+  | 'jank-raster';
 
-export type PerfInsightGroup = 'LCP' | 'INP' | 'CLS' | 'load';
+/** The last three are a native app's. */
+export type PerfInsightGroup = 'LCP' | 'INP' | 'CLS' | 'load' | 'press' | 'start' | 'frames';
 
 export type PerfInsightEvidence =
   | { view: 'interactions'; label: string; entry: PerfInteractionEntry }
@@ -89,6 +96,8 @@ export interface PerfInsightsInput {
   production: boolean;
   /** The page's address, which tells its own server from others. */
   pageUrl?: string;
+  /** Set for an app, which has rules of its own (`nativeApp`). */
+  app?: 'react-native' | 'flutter';
 }
 
 export interface PerfInsights {
@@ -503,6 +512,15 @@ const interactionName = (entry: PerfInteractionEntry) => `${entry.type === 'keyd
 const interactionEvidence = (entry: PerfInteractionEntry) => ({ view: 'interactions' as const, label: `${entry.type} at ${ms(entry.start)}`, entry });
 
 const VIRTUALIZE = 'Keep long lists virtualized, so only the rows in view render.';
+const NATIVE_LIST = 'Show long lists in a FlatList or FlashList, which render only the rows near the screen.';
+
+/** A rule's words for a page, as an app's. */
+const native = (draft: Draft): Draft => ({
+  ...draft,
+  stake: { ms: draft.stake.ms },
+  why: draft.why.replace('to the page at once', 'to the screen at once'),
+  fix: draft.fix.map((step) => (step === VIRTUALIZE ? NATIVE_LIST : step)),
+});
 const STABLE_KIND: Partial<Record<PropChangeKind, string>> = { function: 'a new function', object: 'a new object', children: 'new elements' };
 
 /** How each framework is told to skip a component that has nothing new to show. */
@@ -1306,6 +1324,138 @@ const NETWORK_RULES: Rule[] = [
   },
 ];
 
+const SKIA_COSTS = 'Blurs, large shadows, clips with soft edges and opacity over big areas cost the raster thread most: shrink them, or draw them once and keep the picture (RepaintBoundary, a pre-blurred image).';
+
+const PRESS_RULES: Rule[] = [
+  {
+    rule: 'press-input-delay',
+    group: 'press',
+    dev: 'report',
+    find({ interactions, frames }) {
+      const entry = longest(interactions, (one) => one.inputDelay);
+      if (!entry || entry.inputDelay < 100) return [];
+      const busy = frames.filter((frame) => frame.start <= entry.start + entry.inputDelay && frame.start + frame.duration > entry.start - 1);
+      // An app that did nothing for a while takes a moment to wake, which is not the app's code.
+      if (busy.length === 0) return [];
+      return [
+        {
+          id: `press-input-delay:${entry.target?.selector ?? entry.type}`,
+          title: `${interactionName(entry)} waits ${ms(entry.inputDelay)} before its handler runs`,
+          why: `The JavaScript thread was busy when it was pressed: a task of ${ms(busy[0]!.duration)} was running.`,
+          fix: ['Split long work so that touches get their turn between the parts, e.g. await new Promise((done) => setTimeout(done)).', 'Move work that needs no answer now out of the way: InteractionManager.runAfterInteractions, or a worklet or native module for heavy computing.'],
+          stake: { ms: entry.inputDelay },
+          evidence: [interactionEvidence(entry), ...busy.map((frame) => ({ view: 'frames' as const, label: `Long task at ${ms(frame.start)}`, entry: frame }))],
+        },
+      ];
+    },
+  },
+  {
+    rule: 'press-processing',
+    group: 'press',
+    dev: 'report',
+    find({ interactions }) {
+      const entry = longest(interactions, (one) => one.processing);
+      // What it shows after can take longer still, and has a rule of its own.
+      if (!entry || entry.processing < 100 || entry.duration < 200) return [];
+      const handler = entry.target?.handler;
+      return [
+        {
+          id: `press-processing:${entry.target?.selector ?? entry.type}`,
+          title: `${interactionName(entry)} spends ${ms(entry.processing)} in its handler`,
+          why: `${handler ? `${handler}${entry.target?.component ? ` in ${entry.target.component}` : ''}` : 'Its handler'} keeps the JavaScript thread for ${ms(entry.processing)}: nothing else the app does in JavaScript, another touch included, runs meanwhile.`,
+          fix: ['Do only what the next screen needs in the handler, and the rest after it, e.g. with setTimeout.', 'Show the answer to the press first (a pressed state, a spinner), then compute.'],
+          stake: { ms: entry.processing },
+          evidence: [interactionEvidence(entry)],
+          ...(entry.target?.source && { source: entry.target.source }),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'press-mount',
+    group: 'press',
+    dev: 'report',
+    find(facts) {
+      const entry = longest(facts.interactions, (one) => one.presentation);
+      if (!entry || entry.presentation < 100) return [];
+      const from = entry.start + entry.inputDelay + entry.processing;
+      const commits = facts.commits.filter((commit) => commit.start < entry.start + entry.duration && commit.start + commit.duration > entry.start);
+      const rendered = sum(commits.map((commit) => commit.duration));
+      const top = topComponents(commits, 1)[0];
+      const mounts = sum(commits.flatMap((commit) => commit.components.map((component) => component.mounts ?? 0)));
+      return [
+        {
+          id: `press-mount:${entry.target?.selector ?? entry.type}`,
+          title: `What ${interactionName(entry).replace(/^P/, 'p')} shows takes ${ms(entry.presentation)} after the handler`,
+          why: `From ${ms(from)}, React renders and the native views are laid out and mounted${rendered > 0 ? `: ${ms(rendered)} of it is rendering${top ? `, most in ${top.name} (${ms(top.self)})` : ''}${mounts > 0 ? `, and ${plural(mounts, 'component')} mounted` : ''}` : ''}.`,
+          fix: [NATIVE_LIST, 'Show the first part at once and the rest after, and memo components whose props stay the same.'],
+          stake: { ms: entry.presentation },
+          evidence: [interactionEvidence(entry), ...commits.map((commit) => ({ view: 'renders' as const, label: `React commit at ${ms(commit.start)}`, entry: commit }))],
+          ...(rendered > 0 && !facts.production && { caveat: 'React’s development build renders several times slower than production.' }),
+        },
+      ];
+    },
+  },
+  {
+    rule: 'startup',
+    group: 'start',
+    dev: 'skip',
+    find({ navigation }) {
+      const startup = navigation?.startup;
+      const script = startup?.ran !== undefined ? startup.ran - startup.bundle : 0;
+      if (script < 500) return [];
+      return [
+        {
+          id: 'startup',
+          title: `The app’s JavaScript takes ${ms(script)} to start`,
+          why: `Its modules run one after another before the first screen${startup?.render !== undefined ? `, which React commits at ${ms(startup.render)}` : ''}.`,
+          fix: ['Load what the first screen does not need later: inline requires, React.lazy, or a require() where it is used.', 'Look for modules that do work as they load, such as large tables or SDKs that start themselves.'],
+          stake: { ms: script },
+          evidence: [],
+        },
+      ];
+    },
+  },
+];
+
+const FIRST_FRAMES_MS = 1_500;
+
+const JANK_RULES: Rule[] = (['build', 'raster'] as const).map((part) => ({
+  rule: `jank-${part}` as const,
+  group: 'frames',
+  dev: 'note',
+  find({ frames }) {
+    // The first frames of any app are slow: fonts and shaders are loaded for them.
+    const late = frames.flatMap((frame) => (frame.type === 'flutter' && frame.start >= FIRST_FRAMES_MS && frame[part] > frame.budget && frame[part] >= (part === 'build' ? frame.raster : frame.build) ? [frame] : []));
+    const worst = longest(late, (frame) => frame[part]);
+    // One slow frame is a stutter nobody finds again; an animation drops several.
+    if (!worst || (late.length < 3 && worst[part] < worst.budget * 4)) return [];
+    const over = `${plural(late.length, 'frame')} took longer than the ${Number(worst.budget.toFixed(1))} ms the display gives one`;
+    return [
+      {
+        id: `jank-${part}`,
+        title: part === 'build' ? `Building widgets makes frames late, up to ${ms(worst.build)}` : `Drawing makes frames late, up to ${ms(worst.raster)}`,
+        why:
+          part === 'build'
+            ? `${over}, most of it in Dart on the UI thread: building and laying out widgets, or other work done there.`
+            : `${over}, most of it on the raster thread, which draws what the widgets painted.`,
+        fix:
+          part === 'build'
+            ? ['Keep setState low in the tree, mark widgets const, and build long lists with ListView.builder.', 'Move heavy computing out of build, to an isolate (compute, Isolate.run) or to before it is needed.']
+            : [SKIA_COSTS],
+        stake: { ms: sum(late.map(frameBlocking)) },
+        evidence: late.slice(0, 5).map((frame) => ({ view: 'frames' as const, label: `Frame at ${ms(frame.start)}`, entry: frame })),
+        caveat: 'A debug build of Flutter is much slower than what people get: check with flutter run --profile.',
+      },
+    ];
+  },
+}));
+
+const NATIVE_RULES: Record<'react-native' | 'flutter', readonly Rule[]> = {
+  'react-native': [...PRESS_RULES, ...INP_RULES.filter((rule) => rule.rule === 'rerender')],
+  flutter: JANK_RULES,
+};
+
 const RULES: readonly Rule[] = [...LCP_RULES, ...INP_RULES, ...FRAME_RULES, ...SHIFT_RULES, ...PAGE_RULES, ...NETWORK_RULES];
 
 const DEV_CAVEAT = 'Measured on a development build, which runs slower than production.';
@@ -1362,14 +1512,15 @@ export function perfInsights(input: PerfInsightsInput): PerfInsights {
   };
   const insights: PerfInsight[] = [];
   const skipped: PerfInsightRule[] = [];
-  for (const rule of RULES) {
+  for (const rule of input.app ? NATIVE_RULES[input.app] : RULES) {
     if (!production && rule.dev === 'skip') {
       // Nothing was left out where nobody recorded it.
       if (rule.rule !== 'unused-code' || coverage) skipped.push(rule.rule);
       continue;
     }
     for (const draft of rule.find(facts)) {
-      const insight: PerfInsight = { ...draft, rule: rule.rule, group: rule.group };
+      const insight: PerfInsight = { ...(input.app ? native(draft) : draft), rule: rule.rule, group: rule.group };
+      if (input.app && insight.group === 'INP') insight.group = 'press';
       // What a caveat warns of is the development build.
       if (production) delete insight.caveat;
       else if (rule.dev === 'note') insight.caveat ??= DEV_CAVEAT;
@@ -1381,7 +1532,14 @@ export function perfInsights(input: PerfInsightsInput): PerfInsights {
 }
 
 /** The Web Vital a rule is about, which has to be measured again before an insight gone since a baseline counts as fixed. */
-export const PERF_INSIGHT_METRIC: Record<PerfInsightRule, PerfMetricName> = {
+export const PERF_INSIGHT_METRIC: Record<PerfInsightRule, PerfMetricName | undefined> = {
+  // An app has no Web Vitals: what was pressed has to be pressed again (`pressedAgain`).
+  'press-input-delay': undefined,
+  'press-processing': undefined,
+  'press-mount': undefined,
+  startup: undefined,
+  'jank-build': undefined,
+  'jank-raster': undefined,
   'lcp-server': 'LCP',
   'lcp-load-delay': 'LCP',
   'lcp-load-duration': 'LCP',
@@ -1452,12 +1610,24 @@ export const PERF_INSIGHT_NAMES: Record<PerfInsightRule, string> = {
   'duplicate-requests': 'requests made twice',
   'unused-code': 'code loaded and not used',
   'page-weight': 'page weight',
+  'press-input-delay': 'an app busy when pressed',
+  'press-processing': 'slow handlers',
+  'press-mount': 'slow screens after a press',
+  startup: 'a slow start',
+  'jank-build': 'widgets slow to build',
+  'jank-raster': 'frames slow to draw',
 };
 
 /** The rule an insight's id names. */
 export function insightRule(id: string): PerfInsightRule | undefined {
   const rule = id.split(':')[0] as PerfInsightRule;
   return rule in PERF_INSIGHT_METRIC ? rule : undefined;
+}
+
+/** Whether what an app's insight was about was pressed again since, which makes its being gone say something. */
+export function pressedAgain(slice: Pick<PerfSlice, 'presses' | 'interactions'>, id: string): boolean {
+  const selector = id.slice(id.indexOf(':') + 1);
+  return [...slice.presses, ...slice.interactions].some((entry) => entry.target?.selector === selector);
 }
 
 /** Insights of a baseline that are gone now, by id. */

@@ -15,6 +15,9 @@ import {
   baselineOf,
   emptySessionModel,
   perfAppKey,
+  isFlutterSession,
+  nativeApp,
+  perfEnv,
   perfInsights,
   wholePage,
   type ChromeAction,
@@ -41,7 +44,7 @@ import {
   type ViewerToServer,
 } from '@capybara-devtools/protocol';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import type { RecordingHost } from './chrome-record.js';
+import type { RecordingHost } from './recorder.js';
 import { capybaraDataDir } from './data-dir.js';
 import { createHeapAnalyzer } from './heap-analysis.js';
 import { checkUrl, diagnoseRequest, urlFromHere } from './diagnose.js';
@@ -50,9 +53,9 @@ import { createMocks } from './mocks.js';
 import { createRecordingStore, type StoredRecording } from './recordings.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
-import { createSiteMapper, siteIgnorePatterns, type SiteContext } from './sites.js';
+import { createSiteMapper, dartPlace, locateInBundle, siteIgnorePatterns, type SiteContext } from './sites.js';
 import { mapScriptPositions } from './source-maps.js';
-import { localServer, localWebOrigin, needsSymbolication, symbolicateEvents } from './symbolicate.js';
+import { isBundleUrl, localServer, localWebOrigin, needsSymbolication, symbolicateEvents } from './symbolicate.js';
 
 export { reverseAndroidPorts } from './adb.js';
 export { DEFAULT_METRO_PORTS, startMetroBridge, type MetroBridge, type MetroBridgeOptions } from './metro.js';
@@ -527,6 +530,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     ...(flutterAttach && { flutter: { attach: viewer !== undefined && localViewers.get(viewer) === true } }),
     stop: options.onStop !== undefined && viewer !== undefined && localViewers.get(viewer) === true,
     edit: viewer !== undefined && localViewers.get(viewer) === true,
+    record: viewer !== undefined && localViewers.get(viewer) === true,
     ...(options.log && viewer !== undefined && localViewers.get(viewer) === true && { log: options.log }),
     clear: [...CLEAR_SCOPES],
     mock: viewer !== undefined && localViewers.get(viewer) === true,
@@ -746,6 +750,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
     session.sites.set(id, kept);
   };
 
+  const siteContextOf = (session: Session): SiteContext =>
+    (session.siteContext ??= { webOrigin: localWebOrigin(session.info), server: serverOf(session), ignore: siteIgnorePatterns(session.info.siteIgnore) });
+
   const keep = (session: Session, event: CapybaraEvent) => {
     if (event.kind === 'thread.start' || event.kind === 'thread.end') {
       const known = session.threads.get(event.payload.id);
@@ -840,8 +847,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   /** Maps a new call site without holding back the events that name it: what it maps to is an event of its own. */
   const mapSite = (session: Session, site: CodeSitePayload) => {
     if (typeof site?.id !== 'number' || typeof site.stack !== 'string') return;
-    session.siteContext ??= { webOrigin: localWebOrigin(session.info), server: serverOf(session), ignore: siteIgnorePatterns(session.info.siteIgnore) };
-    void siteMapper.map(site, session.siteContext).then(
+    void siteMapper.map(site, siteContextOf(session)).then(
       (payload) => {
         if (closed || sessions.get(session.info.id) !== session) return;
         const mapped = { seq: 0, ts: Date.now(), kind: 'code.site.mapped', payload } as CapybaraEvent;
@@ -1096,10 +1102,16 @@ export function createServer(options: ServerOptions): CapybaraServer {
   /** Places of a session's scripts in its source files, null for those a map does not come for in time. */
   const locateIn = async (session: Session | undefined, positions: ScriptPosition[]) => {
     if (!session) throw new Error('This session is gone');
-    const origin = localWebOrigin(session.info);
-    if (!origin) throw new Error('Only pages served from this computer can be mapped to their source files');
     const signal = AbortSignal.any([AbortSignal.timeout(LOCATE_TIMEOUT_MS), closing.signal]);
-    return mapScriptPositions(positions.slice(0, PERF_MAX_LOCATE), origin, signal);
+    const asked = positions.slice(0, PERF_MAX_LOCATE);
+    const origin = localWebOrigin(session.info);
+    if (origin) return mapScriptPositions(asked, origin, signal);
+    if (isFlutterSession(session.info)) return asked.map((one) => dartPlace(one, session.info.dartPackages));
+    // An app's whole JavaScript is one bundle, which its Metro maps.
+    const inBundle = asked.filter((one): one is Extract<ScriptPosition, { line: number }> => Boolean(one) && 'line' in one && typeof one.url === 'string' && isBundleUrl(one.url));
+    if (inBundle.length === 0) throw new Error('Only pages and apps served from this computer can be mapped to their source files');
+    const places = await locateInBundle(inBundle, siteContextOf(session), signal);
+    return asked.map((one) => places[inBundle.indexOf(one as (typeof inBundle)[number])] ?? null);
   };
 
   const locate = async (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'locate' }>) => {
@@ -1133,8 +1145,9 @@ export function createServer(options: ServerOptions): CapybaraServer {
       seq: events.at(-1)?.seq ?? 0,
       url: session.info.url ?? '',
     });
-    const production = (slice.env.sdk ?? slice.env.chrome)?.build === 'production';
-    const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: session.info.url });
+    const production = perfEnv(slice)?.build === 'production';
+    const kind = nativeApp(session.info);
+    const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: session.info.url, ...(kind && { app: kind }) });
     if (insights.length > 0) baseline.insights = insights.map((insight) => insight.id);
     if (Object.keys(baseline.metrics).length === 0 && baseline.interactions.length === 0) return fail('Nothing is measured yet to take a baseline of');
     baselines.delete(app);

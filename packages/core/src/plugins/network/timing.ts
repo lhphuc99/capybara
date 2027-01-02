@@ -23,7 +23,8 @@ export function requestTiming(ctx: PluginContext): RequestTiming | undefined {
   try {
     observer = new Observer((list: { getEntries(): any[] }) => {
       for (const entry of list.getEntries()) {
-        if (entry.initiatorType !== 'fetch' && entry.initiatorType !== 'xmlhttprequest') continue;
+        // React Native times nothing but requests, and does not say so.
+        if (entry.initiatorType !== undefined && entry.initiatorType !== 'fetch' && entry.initiatorType !== 'xmlhttprequest') continue;
         // The latest request to the URL that began before the browser did.
         let index = -1;
         for (let i = tracked.length - 1; i >= 0; i--) {
@@ -62,18 +63,21 @@ export function requestTiming(ctx: PluginContext): RequestTiming | undefined {
 
 function timingOf(id: string, entry: any): NetworkTimingPayload {
   const round = (value: number) => Math.round(value * 10) / 10;
-  const total = round(entry.duration);
+  // React Native gives its entries no duration.
+  const total = round(entry.duration || Math.max(0, entry.responseEnd - entry.startTime) || 0);
   // Another origin's request without Timing-Allow-Origin: every step reads 0.
   if (!(entry.requestStart > 0)) return { id, hidden: true, total, ...(entry.nextHopProtocol && { protocol: entry.nextHopProtocol }) };
-  const dns = entry.domainLookupEnd - entry.domainLookupStart;
-  const connect = entry.connectEnd - entry.connectStart;
+  // React Native has no step for DNS, and its one for connecting lasts until the response on Android: both are in the
+  // wait for it.
+  const dns = typeof entry.domainLookupStart === 'number' ? entry.domainLookupEnd - entry.domainLookupStart : undefined;
+  const connect = dns === undefined ? undefined : entry.connectEnd - entry.connectStart;
   // Safari starts the entry after its service worker is done with it.
   const worker = entry.workerStart > 0 ? Math.max(0, entry.fetchStart - Math.max(entry.workerStart, entry.startTime)) : undefined;
   return {
     id,
-    queued: round(Math.max(0, entry.requestStart - entry.startTime - dns - connect - (worker ?? 0))),
-    dns: round(dns),
-    connect: round(connect),
+    queued: round(Math.max(0, entry.requestStart - entry.startTime - (dns ?? 0) - (connect ?? 0) - (worker ?? 0))),
+    ...(dns !== undefined && { dns: round(dns) }),
+    ...(connect !== undefined && { connect: round(connect) }),
     ...(entry.secureConnectionStart > 0 && { tls: round(entry.connectEnd - entry.secureConnectionStart) }),
     waiting: round(entry.responseStart - entry.requestStart),
     download: round(entry.responseEnd - entry.responseStart),

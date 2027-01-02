@@ -1,3 +1,8 @@
+## 0.1.1
+
+- How the app draws, for Capybara's Performance tab: its frame rate, what building and drawing frames take, and each
+  frame that took longer than the display gives one. `CapybaraOptions(performance: false)` leaves it out.
+
 ## 0.1.0
 
 - First version: sends logs (`print`, `debugPrint`, `Capybara.log`) and errors (Flutter's, and uncaught ones of

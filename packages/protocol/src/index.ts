@@ -85,6 +85,12 @@ export function isFlutterSession(info: Pick<SessionInfo, 'sdk'>): boolean {
   return name === FLUTTER_VM_SDK || (name !== undefined && isPubPackage(name));
 }
 
+/** Which kind of app a session is of when it is no web page: its frames, presses and requests are measured otherwise. */
+export function nativeApp(info: Pick<SessionInfo, 'sdk' | 'platform'>): 'react-native' | 'flutter' | undefined {
+  if (isFlutterSession(info)) return 'flutter';
+  return info.sdk?.name === METRO_SDK || info.sdk?.name === '@capybara-devtools/react-native' || ['ios', 'android', 'windows', 'macos'].includes(info.platform) ? 'react-native' : undefined;
+}
+
 /** Capybara reads the app itself, through Metro, the Dart VM service or Chrome, instead of the app sending through an SDK. */
 export function readsWithoutSdk(info: Pick<SessionInfo, 'sdk'>): boolean {
   const name = info.sdk?.name;
@@ -621,7 +627,9 @@ export type PerfNavigationType =
   | 'back-forward-cache'
   | 'prerender'
   | 'restore'
-  | 'soft-navigation';
+  | 'soft-navigation'
+  /** An app's start, which its page times count from. */
+  | 'startup';
 
 /**
  * A place in the page's code: in a script as the dev server served it, which the server maps to its source file
@@ -721,10 +729,22 @@ export interface PerfEnvPayload {
    * `Document-Policy: js-profiling` header, `unsupported` when the browser has none. `interval` is in ms.
    */
   profiler?: { state: 'on' | 'paused' | 'blocked' | 'unsupported' | 'off'; interval?: number };
+  /** Frames a second the display shows, which a Flutter frame's budget is of. */
+  refreshRate?: number;
+}
+
+/** How an app got to its first screen, in ms from the start of its native side, or of its JavaScript where that is not known. */
+export interface PerfStartup {
+  /** Its JavaScript began to run; 0 when nothing says when the native side started. */
+  bundle: number;
+  /** All of it had run once: its modules, up to registering the app. */
+  ran?: number;
+  /** React's first commit. */
+  render?: number;
 }
 
 /**
- * A page load, a restore from the back/forward cache, or a route change. Entries on the page's clock belong to the
+ * A page load, a restore from the back/forward cache, a route change, or an app's start. Entries on the page's clock belong to the
  * latest navigation that started before them.
  */
 export interface PerfNavigationPayload {
@@ -757,6 +777,8 @@ export interface PerfNavigationPayload {
   notRestored?: string[];
   /** The server's id of the document's request, where its Capybara SDK gave one. */
   serverId?: string;
+  /** `startup` only. */
+  startup?: PerfStartup;
 }
 
 /** The LCP element as the page had it when the browser named it. Sizes are [width, height]. */
@@ -833,11 +855,11 @@ export type PerfMetricPayload =
 export interface PerfInteractionPayload {
   /** Event Timing's `interactionId`, unique within the page. */
   id: number;
-  /** The event that names it, e.g. `click`, `keydown`. */
+  /** The event that names it, e.g. `click`, `keydown`; `press` and `key` in React Native. */
   type: string;
   target?: PerfTarget;
   start: number;
-  /** To the next paint; the browser rounds it to 8 ms and reports none under 16 ms. */
+  /** To the next paint; the browser rounds it to 8 ms and reports none under 16 ms. In React Native, to the native views being mounted. */
   duration: number;
   inputDelay: number;
   processing: number;
@@ -906,7 +928,10 @@ export interface PerfScript {
   pause?: number;
 }
 
-/** A frame or task that kept the page from responding: a long animation frame on the web, a long task in React Native. */
+/**
+ * What kept the app from responding or from drawing on time: a long animation frame on the web, a long task of React
+ * Native's JavaScript thread, a Flutter frame that took longer than the display gives it.
+ */
 export type PerfFramePayload =
   | {
       type: 'loaf';
@@ -919,7 +944,21 @@ export type PerfFramePayload =
       scripts: PerfScript[];
       skipped?: number;
     }
-  | { type: 'longtask'; start: number; duration: number; skipped?: number };
+  | { type: 'longtask'; start: number; duration: number; skipped?: number }
+  | {
+      type: 'flutter';
+      start: number;
+      /** From the display's signal to the frame being drawn. */
+      duration: number;
+      /** What Dart took to build it, on the UI thread. */
+      build: number;
+      /** What the engine took to draw it, on the raster thread. */
+      raster: number;
+      /** What one frame may take at the display's refresh rate; build and raster each have that long. */
+      budget: number;
+      number?: number;
+      skipped?: number;
+    };
 
 /** Something a worker did in one go for 50 ms or more, timed by the SDK: browsers report no long tasks there. */
 export interface PerfTaskPayload {
@@ -1060,6 +1099,8 @@ export interface PerfProfileFrame {
   resource?: number;
   line?: number;
   column?: number;
+  /** The package it is of, where the script does not say: an app's whole JavaScript is one bundle. */
+  package?: string;
 }
 
 /**
@@ -1502,6 +1543,8 @@ export interface ServerInfo {
   log?: string;
   /** This viewer may have source files opened in the editor (`edit`): only viewers on this computer may. Missing from older servers. */
   edit?: boolean;
+  /** This viewer may have pages and apps recorded: only viewers on this computer may. */
+  record?: boolean;
   /**
    * What `clear` clears on its own. Missing from servers before 0.10, which clear `state` and `perf` on their own
    * and everything for any other scope.

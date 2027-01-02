@@ -1,10 +1,16 @@
-import { packageOf, type CodeSiteMappedPayload, type CodeSitePayload, type SiteFrame } from '@capybara-devtools/protocol';
+import { packageOf, type CodeSiteMappedPayload, type CodeSitePayload, type DartPackages, type ScriptPosition, type SiteFrame, type SourcePosition } from '@capybara-devtools/protocol';
 import { mapPlaces, type MappedPlace } from './source-maps.js';
 import { mapDiskPlaces } from './disk-source-maps.js';
 import { nextPlaces } from './next-frames.js';
 import type { ServerPlace } from './server-stacks.js';
 import { parseFrame, parseServerFrame, type Frame } from './stack-frames.js';
 import { isBundleUrl, symbolicateFrames, type MetroPlace } from './symbolicate.js';
+
+interface BundlePosition {
+  url: string;
+  line: number;
+  column: number;
+}
 
 /** What the server knows of a session that a call site is mapped with. */
 export interface SiteContext {
@@ -232,6 +238,24 @@ function trimmed(frames: SiteFrame[]): SiteFrame[] {
     }
   }
   return frames.slice(0, Math.min(MAX_FRAMES, Math.max(MIN_FRAMES, end)));
+}
+
+/** A place in a Flutter app's own code, as the VM names its libraries; null for one in a package or the SDK. */
+export function dartPlace(position: ScriptPosition, packages: DartPackages | undefined): SourcePosition | null {
+  if (!('line' in position) || typeof position.url !== 'string') return null;
+  const [, name, path] = /^package:([^/]+)\/(.+)$/.exec(position.url) ?? [];
+  if (!name || !path || !packages?.app.includes(name)) return null;
+  return { file: `lib/${path}`, line: position.line, column: position.column };
+}
+
+/** Places in bundles of a Metro on this computer, as the files they came from; null for one it did not map. */
+export async function locateInBundle(positions: readonly BundlePosition[], context: SiteContext, signal: AbortSignal): Promise<Array<SourcePosition | null>> {
+  const places = await symbolicateFrames(
+    positions.map((position) => ({ ...position, name: undefined })),
+    signal,
+  );
+  for (const place of places) if (!context.root && place && isAbsolute(place.file)) context.root = rootOf(place.file);
+  return places.map((place) => place ? { file: shown(place.file, context.root), line: place.line, column: place.column, ...(place.name && { name: place.name }) } : null);
 }
 
 const isAbsolute = (file: string) => file.startsWith('/') || /^[A-Za-z]:[\\/]/.test(file);

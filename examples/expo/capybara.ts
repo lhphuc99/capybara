@@ -5,5 +5,10 @@ import { asyncStorage, init } from '@capybara-devtools/react-native';
 // Off unless Expo starts with EXPO_PUBLIC_CAPYBARA_SDK=1: without the SDK, Capybara still reads logs, network and
 // storage through Metro, and edits storage, but not state.
 if (__DEV__ && process.env.EXPO_PUBLIC_CAPYBARA_SDK === '1') {
-  init({ appName: 'Example Expo app', storage: [asyncStorage(AsyncStorage)] });
+  init({
+    appName: 'Example Expo app',
+    storage: [asyncStorage(AsyncStorage)],
+    // For a Capybara on another port than 7357.
+    port: Number(process.env.EXPO_PUBLIC_CAPYBARA_PORT) || undefined,
+  });
 }

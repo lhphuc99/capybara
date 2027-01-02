@@ -20,12 +20,17 @@ import {
   type VmLogRecord,
 } from './flutter-events.js';
 import { createHttpProfileReader } from './flutter-network.js';
+import { watchFlutterPerformance, type FlutterPerformance } from './flutter-performance.js';
+import { FlutterRecorder } from './flutter-record.js';
 import { JsonRpcClient, openJsonRpcSocket } from './json-rpc.js';
 import { MAX_HELD_EVENTS, openSession, type Session } from './metro-relay.js';
+import type { CapybaraServer } from './server.js';
 
 export interface FlutterBridgeOptions {
   /** Port of the Capybara server the apps are reported to. */
   port: number;
+  /** The server itself, when it runs in this process: recordings are kept by it, and it tells apps with the package of theirs. */
+  server?: Pick<CapybaraServer, 'join' | 'recordings' | 'setPerfControl'>;
   /** Reported as the SDK version of these sessions. */
   version?: string;
   /** VM service or DDS addresses to read besides the apps found running (`--flutter-vm-service`). */
@@ -97,6 +102,9 @@ interface Run {
   enabledHttp?: boolean;
   late?: boolean;
   session?: Session;
+  performance?: FlutterPerformance;
+  /** Undoes what was added to the package's session, or lets go of the recorder. */
+  leave?: () => void;
   print?: ReturnType<typeof createPrintReader>;
 }
 
@@ -116,6 +124,12 @@ const ALLOWED = new Set([
   'ext.dart.io.httpEnableTimelineLogging',
   'ext.dart.io.getHttpProfile',
   'ext.dart.io.getHttpProfileRequest',
+  '_flutter.listViews',
+  '_flutter.getDisplayRefreshRate',
+  'getMemoryUsage',
+  'getVMTimelineMicros',
+  'getFlagList',
+  'getCpuSamples',
 ]);
 
 /**
@@ -157,6 +171,7 @@ export function startFlutterBridge(options: FlutterBridgeOptions): FlutterBridge
         addresses: options.addresses ?? (() => []),
         packageCheck: options.packageCheck ?? PACKAGE_CHECK_MS,
         onHint: (message) => options.onHint?.(message),
+        server: options.server,
         onEnd: () => apps.delete(dds),
       });
       apps.set(dds, watcher);
@@ -252,6 +267,7 @@ function watchApp(
     addresses: () => string[];
     packageCheck: number;
     onHint: (message: string) => void;
+    server: FlutterBridgeOptions['server'];
     onEnd: () => void;
   },
 ): AppWatcher {
@@ -274,9 +290,9 @@ function watchApp(
   const rpc = new JsonRpcClient((method, params) => {
     if (method === 'streamNotify') onEvent(params as { streamId: string; event: VmEvent });
   });
-  const call = <T>(method: string, params?: object): Promise<T> =>
+  const call = <T>(method: string, params?: object, timeout?: number): Promise<T> =>
     ALLOWED.has(method) || method === services.get('flutterVersion')
-      ? rpc.call<T>(method, params)
+      ? rpc.call<T>(method, params, timeout)
       : Promise.reject(new Error(`${method} is not called on Flutter apps`));
 
   const label = () => `${meta.packageName ?? 'A Flutter app'}${meta.device ? ` (${meta.device})` : ''}`;
@@ -336,6 +352,8 @@ function watchApp(
     clearTimeout(run.decideTimer);
     clearInterval(run.httpTimer);
     run.print?.flush();
+    run.performance?.stop();
+    run.leave?.();
     run.session?.close();
     run.held = [];
     if (run.enabledHttp) {
@@ -403,8 +421,61 @@ function watchApp(
         .finally(() => (polling = false));
     }, context.httpInterval);
     run.httpTimer.unref();
+    measure(run, { id: info.id, startedAt: isolate.startTime ?? info.startedAt, packages: info.dartPackages, frames: true, emit: session.emit });
     for (const work of run.held) enqueue(work);
     run.held = [];
+  };
+
+  /** Frames, memory and recordings of an app, added to its session: the bridge's own or the one the package opened. */
+  const measure = (run: Run, of: { id: string; startedAt: number; packages: DartPackages | undefined; frames: boolean; emit: Session['emit'] }) => {
+    const { server } = context;
+    const performance = watchFlutterPerformance({ call, isolateId: run.isolateId, startedAt: of.startedAt, emit: of.emit, frames: of.frames, records: server !== undefined });
+    run.performance = performance;
+    if (!server) return;
+    const recorder = new FlutterRecorder({ ...server.recordings, call, isolateId: run.isolateId, zero: () => performance.zero(), packages: of.packages });
+    server.setPerfControl(of.id, {
+      async act(action) {
+        if (action.kind === 'monitor') return { until: performance.monitor(action.ttl) };
+        if (action.kind === 'record') return recorder.record(of.id, action);
+        if (action.kind === 'stop') return recorder.stop(action.id);
+        throw new Error('Only a page in Chrome can be slowed down');
+      },
+    });
+    run.leave = () => {
+      recorder.end();
+      server.setPerfControl(of.id, undefined);
+    };
+  };
+
+  /** An app with the package reports itself; what only the VM service knows is added to its session. */
+  const joinPackage = async (run: Run) => {
+    const { server } = context;
+    if (!server) return;
+    for (let wait = 500; !ended && runs.get(run.isolateId) === run; wait = Math.min(wait * 2, 10_000)) {
+      const status = await call<{ session?: unknown; startedAt?: unknown; frames?: unknown }>('ext.capybara.status', { isolateId: run.isolateId }).catch(() => undefined);
+      const sink = typeof status?.session === 'string' ? server.join(status.session) : undefined;
+      if (sink && runs.get(run.isolateId) === run && !ended) {
+        const isolate = await call<VmIsolate>('getIsolate', { isolateId: run.isolateId }).catch(() => undefined);
+        const info = isolate && (await sessionInfo(run, isolate));
+        measure(run, {
+          id: status!.session as string,
+          // The package dates its frames by when it started.
+          startedAt: typeof status!.startedAt === 'number' ? status!.startedAt : (isolate?.startTime ?? Date.now()),
+          packages: info?.dartPackages,
+          // Packages before 0.1.1 send none.
+          frames: status!.frames !== true,
+          emit: (kind, payload, ts) => sink.emit(kind, payload, ts),
+        });
+        const { leave } = run;
+        run.leave = () => {
+          leave?.();
+          sink.close();
+        };
+        return;
+      }
+      sink?.close();
+      await new Promise((done) => setTimeout(done, wait).unref());
+    }
   };
 
   const skip = (run: Run) => {
@@ -417,6 +488,10 @@ function watchApp(
     clearTimeout(run.packageTimer);
     run.packageTimer = setTimeout(() => void helpPackage(run), context.packageCheck);
     run.packageTimer.unref();
+    run.performance?.stop();
+    run.leave?.();
+    run.performance = run.leave = undefined;
+    void joinPackage(run);
     run.held = [];
     clearInterval(run.httpTimer);
     if (run.enabledHttp) {
@@ -483,6 +558,7 @@ function watchApp(
   // DDS replays each stream's history in turn when it is listened to; held here and sorted by time, the logs
   // of before Capybara attached keep their order across streams.
   let replay: Array<{ streamId: string; event: VmEvent }> | undefined;
+  let replaying = false;
   // Isolate events that come while attaching, routed once the isolates getVM listed have runs: one that exited in
   // the meantime is then ended, not kept.
   let attaching: Array<{ streamId: string; event: VmEvent }> | undefined = [];
@@ -537,6 +613,14 @@ function watchApp(
         });
         return;
       case 'Extension':
+        if (event.extensionKind === 'Flutter.Frame') {
+          const measured = isolateId ? runs.get(isolateId) : undefined;
+          const heard = Date.now();
+          const when = { posted: event.timestamp ?? heard, heard, replayed: replaying };
+          if (measured?.state === 'skipped') void measured.performance?.frame(event.extensionData, when);
+          else forRun(isolateId, (run) => run.performance?.frame(event.extensionData, when));
+          return;
+        }
         if (event.extensionKind !== 'Flutter.Error' || !event.extensionData) return;
         forRun(isolateId, (run) =>
           run.session?.emit('log', flutterErrorPayload(event.extensionData!), event.timestamp ?? Date.now()),
@@ -617,7 +701,9 @@ function watchApp(
       await new Promise((resolve) => setTimeout(resolve, REPLAY_MS));
       const replayed = replay;
       replay = undefined;
+      replaying = true;
       for (const notice of replayed.sort((a, b) => (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0))) route(notice);
+      replaying = false;
     } catch (error) {
       debug(`Could not read ${label()} through the Dart VM service`, error);
       end();

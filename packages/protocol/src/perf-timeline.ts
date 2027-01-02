@@ -10,13 +10,13 @@ import type {
   PerfTimingEntry,
 } from './perf-model.js';
 import type { PageEvent, PageEvents } from './moment.js';
-import { inNavigation } from './perf-model.js';
+import { frameBlocking, inNavigation } from './perf-model.js';
 
 // One time axis for a page load and what ran after it, as the UI's Timeline view and `capybara mcp` show it.
 
 export type TimelineLaneKind = 'document' | 'resources' | 'frames' | 'shifts' | 'interactions' | 'commits' | 'timings' | 'tasks' | 'changes' | 'errors';
 export type TimelineResourceGroup = 'script' | 'style' | 'font' | 'image' | 'fetch' | 'other';
-export type TimelineMarkName = 'TTFB' | 'FCP' | 'LCP' | 'DOMContentLoaded' | 'Load' | 'Route';
+export type TimelineMarkName = 'TTFB' | 'FCP' | 'LCP' | 'DOMContentLoaded' | 'Load' | 'Route' | 'JavaScript' | 'First render';
 
 export type TimelineEntry = PerfResourceEntry | PerfFrameEntry | PerfShiftEntry | PerfInteractionEntry | PerfCommitEntry | PerfTimingEntry | PerfTaskEntry | PageEvent;
 
@@ -131,6 +131,8 @@ export function timelineMarks(navigation: PerfNavigationView): TimelineMark[] {
   add('LCP', metrics.LCP?.value);
   add('DOMContentLoaded', timing?.domContentLoaded);
   add('Load', timing?.load);
+  add('JavaScript', navigation.startup?.bundle);
+  add('First render', navigation.startup?.render);
   return marks.sort((a, b) => a.at - b.at);
 }
 
@@ -180,7 +182,7 @@ function extentOf(navigation: PerfNavigationView | undefined, lists: Lists, mark
   for (const mark of marks) end = Math.max(end, mark.at);
   if (navigation?.timing?.responseEnd !== undefined) end = Math.max(end, start + navigation.timing.responseEnd);
   end = Math.max(end, start + 1);
-  const painted = marks.filter((mark) => mark.name === 'LCP' || mark.name === 'Load' || mark.name === 'FCP').map((mark) => mark.at);
+  const painted = marks.filter((mark) => mark.name === 'LCP' || mark.name === 'Load' || mark.name === 'FCP' || mark.name === 'First render').map((mark) => mark.at);
   const loaded = painted.length > 0 ? Math.min(end, start + (Math.max(...painted) - start) * (1 + LOAD_ROOM)) : end;
   return { start, end, loaded: Math.max(loaded, start + Math.min(TIMELINE_MIN_SPAN, end - start)) };
 }
@@ -291,7 +293,7 @@ export function timelineOf(slice: PerfSlice, navigation: PerfNavigationView | un
   const lane = <T extends TimelineEntry>(kind: TimelineLaneKind, list: readonly T[], range: (entry: T) => readonly [number, number], weight: (entry: T) => number, muted?: (entry: T) => boolean) => {
     lanes.push({ kind, ...boxes(kind, list, range, weight, window, options, muted) });
   };
-  lane('frames', lists.frames, span, (frame) => (frame.type === 'loaf' ? frame.blocking : Math.max(frame.duration - 50, 0)));
+  lane('frames', lists.frames, span, frameBlocking);
   lane('shifts', lists.shifts, (shift) => [shift.start, shift.start] as const, (shift) => shift.value, (shift) => shift.hadRecentInput);
   lane('interactions', lists.interactions, span, (interaction) => interaction.duration);
   lane('commits', lists.commits, span, (commit) => commit.duration);
