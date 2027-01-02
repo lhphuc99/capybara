@@ -129,7 +129,13 @@ function frameInfos(profile: PerfProfilePayload, options: ProfileOptions): (fram
   return (frame) => info.get(frame) ?? info.set(frame, profileFrame(profile, frame, options)).get(frame)!;
 }
 
-/** Each sample's time: until the next sample, at most two intervals so a pause between them is not counted. */
+/**
+ * How long after a sample its stack is taken to have gone on when no other came: a browser that samples every 0.1 ms
+ * misses a few at a time, while one that samples every 10 ms was away for that long.
+ */
+export const profilePause = (interval: number) => Math.max(interval * 2, 10);
+
+/** Each sample's time: until the next sample, but not through a pause between them. */
 function weights(profile: PerfProfilePayload, range: ProfileRange): Array<{ stack: number; ms: number }> {
   const { times, stackOf, start, end, interval } = profile;
   const from = range.from ?? Number.NEGATIVE_INFINITY;
@@ -139,9 +145,16 @@ function weights(profile: PerfProfilePayload, range: ProfileRange): Array<{ stac
     const at = start + times[i]!;
     if (at < from || at > to) continue;
     const next = i + 1 < times.length ? start + times[i + 1]! : Math.min(end, at + interval);
-    out.push({ stack: stackOf[i] ?? -1, ms: Math.max(0, Math.min(next - at, interval * 2)) });
+    out.push({ stack: stackOf[i] ?? -1, ms: Math.max(0, Math.min(next - at, profilePause(interval))) });
   }
   return out;
+}
+
+/** The time of each stack in a range: a long recording takes the same one many thousand times. */
+function stackTimes(profile: PerfProfilePayload, range: ProfileRange): Map<number, number> {
+  const times = new Map<number, number>();
+  for (const { stack, ms } of weights(profile, range)) if (stack >= 0) times.set(stack, (times.get(stack) ?? 0) + ms);
+  return times;
 }
 
 /** The frames of a stack, from the top (what was running) down to where the browser called in. */
@@ -194,8 +207,7 @@ export function topFunctions(profile: PerfProfilePayload, options: ProfileOption
     if (!row.frames.includes(frame)) row.frames.push(frame);
     return row;
   };
-  for (const { stack, ms } of weights(profile, options)) {
-    if (stack < 0) continue;
+  for (const [stack, ms] of stackTimes(profile, options)) {
     const frames = framesOf(profile, stack);
     if (frames.length === 0) continue;
     rowOf(frames[0]!).self += ms;
@@ -221,8 +233,7 @@ export function callTree(profile: PerfProfilePayload, options: ProfileOptions = 
   const roots: Building[] = [];
   const collapse = options.packages !== false;
   const infoOf = frameInfos(profile, options);
-  for (const { stack, ms } of weights(profile, options)) {
-    if (stack < 0) continue;
+  for (const [stack, ms] of stackTimes(profile, options)) {
     let level = roots;
     let node: Building | undefined;
     for (const frame of framesOf(profile, stack).reverse()) {

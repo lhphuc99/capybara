@@ -226,6 +226,16 @@ App (RN / web)                                 Máy dev
   - **Việc dài của worker tự đo** bằng cách bọc handler `message` và timer, vì trình duyệt không báo long task trong worker. Không có tên hàm bên trong: `Profiler` không tồn tại trong worker ở cả Chrome lẫn Safari.
   - **Service worker**: `workerStart` cho biết trang chờ nó khởi động bao lâu; response 0 byte qua mạng thì "waiting" là việc của service worker, không phải của server.
 
+- **Bản ghi hiệu năng (M3 của hiệu năng)**: script, log và số đo ở `plans/261109-performance/reports/13-run.md` (chỉ ở máy).
+  - **File thay vì event**: một trace vài chục MB, một heap tới 2 GB, còn event của phiên chịu trần 32 MiB. File nằm trong thư mục dữ liệu của Capybara (700/600), nén gzip, tên không chứa id phiên (app tự chọn id). Phiên chỉ nhận `perf.recording` với tóm tắt. Xoá khi Capybara đóng, khi phiên bị xoá, khi tổng quá 2 GB; chuyển xuống nền (`b`) thì bàn giao cho tiến trình mới; tiến trình chết bất thường thì lần ghi sau dọn thứ cũ hơn một ngày.
+  - **Route `/recordings/…` chỉ cho máy này**, kể cả khi bật `--remote-ui`. App không tự khai được `perf.recording`.
+  - **Đọc trace theo dòng** (`trace-reader.ts`): Chrome ghi mỗi event một dòng nên không phải giữ cả file. Bỏ metadata vì có dòng lệnh của Chrome, tức đường dẫn có tên người dùng máy. Bỏ category `invalidationTracking` (60% cỡ trace ở trang đổi DOM liên tục).
+  - **Một dạng profile** cho mẫu trong trang, CPU profile và trace (`PerfProfilePayload`): bảng hàm, cây gọi, flame chart dùng chung. GC được đặt dưới hàm đang chạy như V8 thật sự làm.
+  - **Flame chart vẽ canvas** theo cửa sổ nhìn: mỗi hàng không quá một ô mỗi pixel, nên một triệu mẫu vẫn vẽ ngay. Không đóng gói công cụ ngoài.
+  - **Heap đọc vào mảng số** (`heap-file.ts`), không `JSON.parse`; chỉ giữ một bản trong bộ nhớ, bản trước chỉ giữ tóm tắt. Object mới nhận ra nhờ id của V8 tăng dần, nên **không bao giờ gọi `HeapProfiler.disable`** (nó đánh số lại từ đầu). Số của Blink (id chẵn) và của chuỗi thì không ổn định: đếm theo hiệu. Đường giữ tìm từ `window` trước, bỏ qua cạnh weak, bảng của WeakMap và những gì SDK của Capybara giữ.
+  - **Coverage chia theo file nguồn** bằng source map; không tính source map nhúng mà dev server đặt cuối file.
+  - Chưa làm: retained size (cần cây dominator), Lighthouse (phase 16, chỉ khi người dùng muốn).
+
 ## Lộ trình
 
 **M1 — MVP (repo này)**: các mục ở cột trái bảng phạm vi.
@@ -488,6 +498,7 @@ App (RN / web)                                 Máy dev
 
 **Chưa kiểm tra**
 
+- Hiệu năng web, M3: Windows và Linux (quyền file, đường dẫn dữ liệu), Edge, điện thoại Android thật, trang có iframe khác site, trace của trang chuyển sang tiến trình khác giữa chừng (chỉ có test), so coverage với công cụ của trình duyệt.
 - Hiệu năng web, M1c: bấm thật trên Safari với Vue, Svelte, Angular (màn hình khoá; trên Safari mới gọi thẳng bộ đọc, 24/24), Nuxt, SvelteKit và các bản SSR, Vue 2, Svelte 4, Angular dưới 20; phần tử LCP và phần tử bị xô trên ba framework; shared worker, worker lồng nhau trong app thật, worker trong Android WebView, Firefox.
 - W6: Windows và Linux, Node 20 và 24, Pages Router, runtime edge, Nuxt và SvelteKit, Fastify, server chạy nhiều tiến trình, `next dev` chạy lâu nhiều giờ.
 - W5: Firefox, React Native trần ngoài Expo Go và trên Android, Android WebView sau khi viết (spike đã thấy domain `Fetch` chạy), trang có service worker, app thật đã đăng nhập.

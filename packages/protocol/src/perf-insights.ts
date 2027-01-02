@@ -6,6 +6,7 @@ import type {
   PerfMetricEntry,
   PerfNavigationView,
   PerfPageEntry,
+  PerfRecordingEntry,
   PerfResourceEntry,
   PerfShiftEntry,
   PerfSlice,
@@ -49,6 +50,7 @@ export type PerfInsightRule =
   | 'http1'
   | 'uncompressed'
   | 'duplicate-requests'
+  | 'unused-code'
   | 'page-weight';
 
 export type PerfInsightGroup = 'LCP' | 'INP' | 'CLS' | 'load';
@@ -58,7 +60,8 @@ export type PerfInsightEvidence =
   | { view: 'frames'; label: string; entry: PerfFrameEntry }
   | { view: 'shifts'; label: string; entry: PerfShiftEntry }
   | { view: 'resources'; label: string; entry: PerfResourceEntry }
-  | { view: 'renders'; label: string; entry: PerfCommitEntry };
+  | { view: 'renders'; label: string; entry: PerfCommitEntry }
+  | { view: 'recordings'; label: string; entry: PerfRecordingEntry };
 
 export interface PerfInsight {
   /** The rule and what it is about, the same after a reload: a baseline knows it again by this. */
@@ -108,6 +111,8 @@ interface Facts {
   shifts: PerfShiftEntry[];
   interactions: PerfInteractionEntry[];
   commits: PerfCommitEntry[];
+  /** The newest recording of which code a page load used. */
+  coverage?: PerfRecordingEntry;
   production: boolean;
   pageOrigin?: string;
   pageDomain?: string;
@@ -1250,6 +1255,35 @@ const NETWORK_RULES: Rule[] = [
     },
   },
   {
+    rule: 'unused-code',
+    group: 'load',
+    // Before a build minifies it and drops what nothing imports, most of a page's code is unused.
+    dev: 'skip',
+    find({ coverage }) {
+      const { js, files } = coverage?.coverage ?? {};
+      if (!coverage || !js || !files) return [];
+      const unused = js.total - js.used;
+      if (unused < 150 * 1_024 || unused < js.total * 0.3) return [];
+      const most = files.filter((file) => file.kind === 'js').slice(0, 4);
+      const own = most.some((file) => !file.package);
+      const packages = [...new Set(most.flatMap((file) => file.package ?? []))].slice(0, 3);
+      return [
+        {
+          id: 'unused-code',
+          title: `${kb(unused)} of JavaScript loaded and not used`,
+          why: `While it was recorded the page ran ${kb(js.used)} of its ${kb(js.total)} of code. The most unused: ${most.map((file) => `${file.file.split('/').pop()} ${kb(file.total - file.used)}`).join(', ')}.`,
+          fix: [
+            ...(own ? ['Load what the first screen does not need with a dynamic import(): a route, a dialog, an editor, as it is opened.'] : []),
+            ...(packages.length > 0 ? [`Import only the parts used of ${packages.join(', ')}, or something smaller that does the same.`] : []),
+          ],
+          stake: { bytes: unused },
+          evidence: [{ view: 'recordings', label: 'coverage', entry: coverage }],
+          caveat: 'Sizes are before compression. Code a later click needs counts as unused, unless that was done while it recorded.',
+        },
+      ];
+    },
+  },
+  {
     rule: 'page-weight',
     group: 'load',
     dev: 'skip',
@@ -1305,6 +1339,7 @@ export function perfInsights(input: PerfInsightsInput): PerfInsights {
   const pageHost = input.pageUrl ? hostOf(input.pageUrl) : undefined;
   const metrics = navigation?.metrics ?? {};
   const server = devServerOf(slice.resources);
+  const coverage = slice.recordings.filter((one) => one.coverage && one.reload).at(-1);
   const facts: Facts = {
     navigation,
     navigations: slice.navigations,
@@ -1315,6 +1350,7 @@ export function perfInsights(input: PerfInsightsInput): PerfInsights {
     shifts: of(slice.shifts),
     interactions: of(slice.interactions),
     commits: of(slice.commits),
+    ...(coverage && { coverage }),
     production,
     ...(pageOrigin && { pageOrigin }),
     ...(pageHost && { pageDomain: siteOf(pageHost) }),
@@ -1328,7 +1364,8 @@ export function perfInsights(input: PerfInsightsInput): PerfInsights {
   const skipped: PerfInsightRule[] = [];
   for (const rule of RULES) {
     if (!production && rule.dev === 'skip') {
-      skipped.push(rule.rule);
+      // Nothing was left out where nobody recorded it.
+      if (rule.rule !== 'unused-code' || coverage) skipped.push(rule.rule);
       continue;
     }
     for (const draft of rule.find(facts)) {
@@ -1376,6 +1413,7 @@ export const PERF_INSIGHT_METRIC: Record<PerfInsightRule, PerfMetricName> = {
   http1: 'LCP',
   uncompressed: 'LCP',
   'duplicate-requests': 'LCP',
+  'unused-code': 'LCP',
   'page-weight': 'LCP',
 };
 
@@ -1412,6 +1450,7 @@ export const PERF_INSIGHT_NAMES: Record<PerfInsightRule, string> = {
   http1: 'HTTP/1.1',
   uncompressed: 'text sent uncompressed',
   'duplicate-requests': 'requests made twice',
+  'unused-code': 'code loaded and not used',
   'page-weight': 'page weight',
 };
 

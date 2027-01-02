@@ -18,6 +18,8 @@ export interface PageProbe {
   sdk?: string | null;
   title?: string;
   userAgent?: string;
+  /** Its scripts are still coming. */
+  loading?: boolean;
   /** What the SDK's network plugin tells the bridge, and whether the bridge's flag was on from the page's start. */
   network?: Record<string, unknown> | null;
   flagged?: boolean;
@@ -199,6 +201,7 @@ export class FakeChrome {
           result: {
             value: JSON.stringify({
               sdk: probe.sdk ?? null,
+              loading: probe.loading ?? false,
               title: probe.title ?? 'A page',
               userAgent: probe.userAgent ?? 'Mozilla/5.0 Chrome/158.0.0.0',
               timeOrigin: 1_000,

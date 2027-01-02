@@ -5788,3 +5788,391 @@ button.pf-loc-open:hover {
   display: block;
   white-space: nowrap;
 }
+
+/* Recordings: what to record, the list, and a recording with its calls over time. */
+.pf-rec {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 20px;
+}
+
+/* A heap snapshot scrolls its table, beside what holds an object. */
+.pf-rec.fixed {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.pf-rec-new {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pf-rec-new .note {
+  margin: 0;
+}
+
+.pf-rec-row,
+.pf-rec-head,
+.pf-rec-running {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.pf-rec-row .btn.primary {
+  margin-left: auto;
+}
+
+.pf-rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--error);
+}
+
+.pf-rec-bar {
+  flex: 1;
+  min-width: 80px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--chart-grid);
+}
+
+.pf-rec-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.pf-rec-bar i.waiting {
+  opacity: 0.4;
+}
+
+.pf-rec-none {
+  margin: 14px 2px;
+}
+
+.pf-rec-list {
+  display: grid;
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pf-rec-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.pf-rec-item:first-child {
+  border-top: 0;
+}
+
+.pf-rec-open {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pf-rec-open:hover:not(:disabled) {
+  background: var(--bg-subtle);
+}
+
+.pf-rec-open:disabled {
+  cursor: default;
+}
+
+.pf-rec-sum {
+  flex: 1;
+  min-width: 200px;
+  color: var(--text-muted);
+}
+
+.pf-rec-item.failed .pf-rec-sum {
+  color: var(--error);
+}
+
+.pf-rec-files {
+  display: inline-flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.pf-rec-files a.btn {
+  color: inherit;
+  text-decoration: none;
+}
+
+.pf-rec-note {
+  margin: 0 0 10px;
+}
+
+.pf-rec-head {
+  margin-bottom: 12px;
+}
+
+.pf-rec-work {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.pf-rec-tasks {
+  display: grid;
+  gap: 2px;
+}
+
+.pf-rec-task {
+  display: grid;
+  grid-template-columns: 72px minmax(80px, 1fr) 64px minmax(160px, 1.4fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 24px;
+}
+
+.pf-rec-task .link-button {
+  text-align: left;
+}
+
+.pf-rec-top {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-rec-shots {
+  position: relative;
+  height: 62px;
+  margin: 14px 0 6px;
+}
+
+.pf-rec-shots img {
+  position: absolute;
+  top: 0;
+  height: 60px;
+  max-width: 7%;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  object-fit: cover;
+  object-position: top left;
+}
+
+.pf-rec-shots img:hover {
+  z-index: 3;
+  height: auto;
+  max-width: min(420px, 50%);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
+}
+
+.pf-flame {
+  margin: 12px 0 16px;
+}
+
+.pf-flame-scroll {
+  position: relative;
+  max-height: 420px;
+  overflow: hidden auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.pf-flame canvas {
+  display: block;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.pf-flame canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.pf-flame-drag {
+  position: absolute;
+  top: 0;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+}
+
+.pf-flame-tip {
+  position: absolute;
+  z-index: 2;
+  max-width: 250px;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.pf-flame .pf-tl-card {
+  margin-top: 8px;
+}
+
+.pf-cov-sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 20px;
+  margin: 0 0 10px;
+}
+
+.pf-cov-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) minmax(100px, 1fr) 84px 84px;
+  align-items: center;
+  gap: 12px;
+  min-height: 26px;
+  border-bottom: 1px solid var(--chart-grid);
+}
+
+.pf-cov-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The end of a path says more than its start. */
+.pf-cov-file bdi {
+  overflow: hidden;
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-cov-bar {
+  position: relative;
+  height: 10px;
+}
+
+.pf-cov-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  min-width: 1px;
+  border-radius: 2px;
+}
+
+.pf-heap {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pf-heap-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-bottom: 8px;
+}
+
+.pf-heap-wait {
+  margin: 10px 0;
+}
+
+.pf-heap-table {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.pf-heap-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 92px 92px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 27px;
+  padding: 0 8px;
+  border: 0;
+  border-bottom: 1px solid var(--chart-grid);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.pf-heap-row.grown {
+  grid-template-columns: minmax(160px, 1fr) 96px 92px 92px 92px;
+}
+
+button.pf-heap-row {
+  cursor: pointer;
+}
+
+button.pf-heap-row:hover {
+  background: var(--bg-subtle);
+}
+
+button.pf-heap-row[aria-pressed='true'] {
+  background: var(--bg-selected);
+}
+
+.pf-heap-row .num,
+.pf-cov-row .num {
+  text-align: right;
+}
+
+.pf-heap-name {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-heap-name .pf-tag {
+  margin-left: 8px;
+}
+
+.pf-heap-note {
+  flex: none;
+  margin: 0;
+  padding: 8px 0 10px;
+}
+
+.pf-heap-path {
+  margin: 0 0 12px;
+  padding: 8px 10px 8px 30px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 12px/1.7 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.pf-heap-path li.end {
+  font-weight: 600;
+}
+
+.pf-heap-path code {
+  color: var(--accent);
+}

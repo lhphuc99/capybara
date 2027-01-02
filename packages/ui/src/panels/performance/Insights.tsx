@@ -28,6 +28,7 @@ const VIEW_LABELS: Record<PerfInsightEvidence['view'], string> = {
   shifts: 'Layout shifts',
   resources: 'Resources',
   renders: 'Renders',
+  recordings: 'Recordings',
 };
 
 function stakeText({ metric, ms, score, bytes }: PerfInsight['stake']): string {
@@ -49,6 +50,8 @@ function keyOf(evidence: PerfInsightEvidence): string {
       return resourceKey(evidence.entry);
     case 'renders':
       return commitKey(evidence.entry);
+    case 'recordings':
+      return evidence.entry.id;
   }
 }
 

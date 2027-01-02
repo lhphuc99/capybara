@@ -5,6 +5,7 @@ import { collectorSource } from './chrome-collector.js';
 import { findBrowsers, launchBrowser, reuseBrowser, type Browser } from './chrome-launch.js';
 import { PageWatcher, type PageHost } from './chrome-page.js';
 import { capybaraDataDir, chromeProfileDir } from './data-dir.js';
+import type { RecordingHost } from './chrome-record.js';
 import { debug } from './debug.js';
 import { CdpClient, openCdpSocket, type CallOptions, type CdpEvent } from './metro-debugger.js';
 import type { ChromeControl, JoinOptions, PerfControl, SessionSink } from './server.js';
@@ -30,6 +31,8 @@ export interface ChromeBridgeOptions {
   /** What slows a session's page down and watches it, for viewers to reach through the server (`t: 'perf'`). */
   setPerfControl(sessionId: string, control: PerfControl | undefined): void;
   setMockControl(sessionId: string, apply: ((book: MockBook) => void) | undefined): void;
+  /** Where recordings of pages go (`CapybaraServer.recordings`). */
+  recordings?: RecordingHost;
   /** web-vitals' IIFE build, for an app that bundles Capybara without its node_modules; the one installed with it by default. */
   webVitals?: string;
   /** adb, for Android devices; looked up on the PATH when left out. Nothing runs it until asked. */
@@ -245,6 +248,7 @@ export function startChromeBridge(options: ChromeBridgeOptions): ChromeBridge {
     collector: () => collectorSource(options.webVitals),
     setPerfControl: (sessionId: string, control: PerfControl | undefined) => options.setPerfControl(sessionId, control),
     setMockControl: (sessionId: string, apply: ((book: MockBook) => void) | undefined) => options.setMockControl(sessionId, apply),
+    recordings: options.recordings,
     hint: (message: string) => options.onHint?.(message),
     log: (line: string) => options.onLog?.(line),
   };

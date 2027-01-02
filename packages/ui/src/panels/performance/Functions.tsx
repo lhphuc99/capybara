@@ -7,7 +7,7 @@ import {
   profileFor,
   topFunctions,
   type CodePlace,
-  type PerfProfileEntry,
+  type PerfProfilePayload,
   type ProfileFunction,
   type ProfileLocator,
   type ProfileNode,
@@ -16,6 +16,7 @@ import {
 import { useMemo, useState } from 'react';
 import { formatMs } from '../../perf';
 import { useMapped } from '../../source/locate';
+import { FlameChart } from './FlameChart';
 import type { PerfContext } from './shared';
 import { PlaceLink } from '../../source/Source';
 
@@ -38,7 +39,7 @@ const placeOf = (row: Pick<ProfileFunction, 'kind' | 'url' | 'line' | 'column'>)
  * How to read the functions of a span: with where the server mapped the app's ones, which in a production bundle is
  * also what names them and tells a package's apart. Asked for once for the span, whichever phase is shown.
  */
-function useLocated(ctx: PerfContext, profile: PerfProfileEntry | undefined, from: number, to: number): ProfileOptions & { located: ProfileLocator } {
+function useLocated(ctx: PerfContext, profile: PerfProfilePayload | undefined, from: number, to: number): ProfileOptions & { located: ProfileLocator } {
   const places = useMemo(() => {
     const found = new Map<string, ScriptPlace>();
     for (const row of profile ? topFunctions(profile, { from, to, packages: false }) : []) {
@@ -82,17 +83,22 @@ export function SlowestFunction({ ctx, from, to }: { ctx: PerfContext; from: num
  * their own, with where they are in the app's code, and what called what. Without samples, what it takes to get them.
  */
 export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfContext; from: number; to: number; phases?: FunctionsPhase[] }) {
+  const profile = useMemo(() => profileFor(ctx.slice.profiles, from, to), [ctx.slice.profiles, from, to]);
+  return profile ? <ProfileFunctions ctx={ctx} profile={profile} from={from} to={to} phases={phases} /> : <FunctionsMissing ctx={ctx} from={from} to={to} />;
+}
+
+/** The same of any profile, as a recording's; `rows` are shown at first. */
+export function ProfileFunctions({ ctx, profile, from, to, phases = [], rows: limit = ROWS }: { ctx: PerfContext; profile: PerfProfilePayload; from: number; to: number; phases?: FunctionsPhase[]; rows?: number }) {
   const [phase, setPhase] = useState<string | null>(null);
   const [tree, setTree] = useState(false);
-  const profile = useMemo(() => profileFor(ctx.slice.profiles, from, to), [ctx.slice.profiles, from, to]);
+  const [chart, setChart] = useState<{ from: number; to: number } | null>(null);
   const span = phases.find((one) => one.label === phase) ?? { from, to };
   const options = useLocated(ctx, profile, from, to);
 
-  if (!profile) return <FunctionsMissing ctx={ctx} from={from} to={to} />;
   const rows = topFunctions(profile, { from: span.from, to: span.to, ...options });
   const foreign = foreignScripts(ctx, span.from, span.to);
-  const shown = rows.slice(0, ROWS);
-  const rest = rows.slice(ROWS);
+  const shown = rows.slice(0, limit);
+  const rest = rows.slice(limit);
   const places = shown.map(placeOf);
   // A production bundle without source maps: the names are a minifier's, and the app's code and packages are one.
   const unmapped = options.production && shown.some((row, index) => row.kind === 'app' && places[index] && options.located(places[index]) === null);
@@ -127,7 +133,7 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
                   <span>
                     {row.name}
                     {row.kind === 'package' && row.frames.length > 1 ? <span className="pf-tag">{row.frames.length} functions</span> : null}
-                    {row.kind === 'browser' ? <span className="pf-tag">browser</span> : null}
+                    {row.kind === 'browser' && row.line === undefined ? <span className="pf-tag">browser</span> : null}
                     {row.inlined ? (
                       <span className="pf-tag" title="The production build put this function into the code that calls it: the place is that call.">
                         inlined
@@ -135,7 +141,7 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
                     ) : null}
                   </span>
                   <span className="pf-fn-sub">
-                    {place ? <PlaceLink sessionId={ctx.sessionId} place={place} position={options.located(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : 'the browser’s own'}
+                    {place ? <PlaceLink sessionId={ctx.sessionId} place={place} position={options.located(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : row.line === undefined ? 'the browser’s own' : 'code without a file, as what Capybara’s Chrome puts in the page'}
                   </span>
                 </span>
                 <span className="pf-fn-bar">
@@ -163,6 +169,17 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
         <button type="button" className="link-button" aria-expanded={tree} onClick={() => setTree(!tree)}>
           {tree ? 'Hide the call tree' : 'Show the call tree'}
         </button>
+        {/* A recording has the chart above. */}
+        {limit === ROWS && (
+          <button
+            type="button"
+            className="link-button"
+            aria-expanded={chart !== null}
+            onClick={() => setChart(chart ? null : { from: Math.max(0, from - profile.start), to: Math.min(profile.end, to) - profile.start })}
+          >
+            {chart ? 'Hide the calls over time' : 'Show the calls over time'}
+          </button>
+        )}
         <span className="note">Times are estimates from samples.</span>
       </div>
       {foreign && (
@@ -177,12 +194,13 @@ export function FunctionsSection({ ctx, from, to, phases = [] }: { ctx: PerfCont
           lines.
         </p>
       )}
+      {chart && <FlameChart ctx={ctx} view={{ profile }} window={chart} length={Math.max(profile.end - profile.start, 1)} onWindow={setChart} />}
       {tree && <CallTree profile={profile} options={{ from: span.from, to: span.to, ...options }} />}
     </section>
   );
 }
 
-function CallTree({ profile, options }: { profile: PerfProfileEntry; options: ProfileOptions }) {
+function CallTree({ profile, options }: { profile: PerfProfilePayload; options: ProfileOptions }) {
   const roots = callTree(profile, options);
   const max = Math.max(...roots.map((node) => node.total), 1);
   const rows: Array<{ node: ProfileNode; depth: number }> = [];

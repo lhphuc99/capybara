@@ -475,4 +475,35 @@ describe('what to fix, from what the page told about itself', () => {
     ]);
     expect(find(result, 'lcp-server').why).toBe('450 ms passed before the request was sent, 420 ms of it redirects. That is the largest part of the LCP of 3 s.');
   });
+
+  it('says how much code a page load did not use, once that was recorded', () => {
+    const recorded = (used: number, more: object = {}) =>
+      event('perf.recording', {
+        id: 'c1',
+        kind: 'coverage',
+        state: 'done',
+        startedAt: 1,
+        reload: true,
+        coverage: {
+          js: { total: 600 * 1_024, used },
+          css: { total: 0, used: 0 },
+          files: [
+            { file: 'node_modules/moment/moment.js', kind: 'js', package: 'moment', total: 300 * 1_024, used: 30 * 1_024 },
+            { file: 'src/Editor.tsx', kind: 'js', total: 90 * 1_024, used: 0 },
+          ],
+          count: 2,
+        },
+        ...more,
+      });
+    const result = check([load(), recorded(200 * 1_024)]);
+    const insight = find(result, 'unused-code');
+    expect(insight.title).toBe('400 KB of JavaScript loaded and not used');
+    expect(insight.why).toContain('moment.js 270 KB, Editor.tsx 90 KB');
+    expect(insight.fix).toEqual([expect.stringContaining('dynamic import()'), expect.stringContaining('only the parts used of moment')]);
+    expect(insight.evidence).toEqual([expect.objectContaining({ view: 'recordings', entry: expect.objectContaining({ id: 'c1' }) })]);
+    // Most of it used, a recording that missed the load, and a development build say nothing of it.
+    expect(rulesOf(check([load(), recorded(500 * 1_024)]))).not.toContain('unused-code');
+    expect(rulesOf(check([load(), recorded(200 * 1_024, { reload: undefined })]))).not.toContain('unused-code');
+    expect(rulesOf(check([load(), recorded(200 * 1_024)], { production: false }))).not.toContain('unused-code');
+  });
 });

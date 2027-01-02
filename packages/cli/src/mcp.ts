@@ -62,6 +62,7 @@ import {
   unknownStore,
 } from './mcp-state.js';
 import { PERF_SECTIONS, performanceText } from './mcp-perf.js';
+import { recordingsText, registerHeapTool, registerRecordTool, type RecordingToolContext } from './mcp-recordings.js';
 import { adapterLine, storageEntryLines, storageEntryText } from './mcp-storage.js';
 import { clock, newest, pickSession, sessionHeader, sessionLine } from './mcp-text.js';
 import { MOCK_INSTRUCTIONS, registerMockReads, registerMockWrites } from './mcp-mocks.js';
@@ -741,7 +742,10 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         "Why a web page is slow: each page load's and route's Web Vitals (LCP, INP, CLS, FCP, TTFB) with what caused them, the slowest interactions with the React components that rendered and the scripts that ran (mapped to source files), long frames, layout shifts, slow resources, React render times and marks. The Web Vitals are measured in the page by Google's web-vitals library, as Chrome measures them; interactions, frames, shifts and resources are the browser's own performance entries, and render times are React's. Section timeline tells the newest page load in the order things happened, which shows what held up the largest paint. Without section, a summary.",
       inputSchema: {
         session,
-        section: z.enum(PERF_SECTIONS).optional().describe('summary (the default), insights (what to fix: why, how, and where in the code), vitals, timeline (what happened during the newest page load or route, in order, with the state changes and errors meanwhile), interactions, frames, shifts, resources, timings, renders or samples.'),
+        section: z.enum(PERF_SECTIONS).optional().describe('summary (the default), insights (what to fix: why, how, and where in the code), vitals, timeline (what happened during the newest page load or route, in order, with the state changes and errors meanwhile), interactions, frames, shifts, resources, timings, renders, samples or recordings (what record_performance or the UI recorded; with recording, the functions of one).'),
+        recording: z.string().optional().describe('With section recordings: one recording, by its id.'),
+        from: z.number().min(0).optional().describe('With recording: only from this many milliseconds into it.'),
+        to: z.number().min(0).optional().describe('With recording: only up to this many milliseconds into it.'),
         search: z.string().optional().describe('Text or /pattern/ matched against targets, script URLs, resource URLs, component names or mark names.'),
         after,
         before,
@@ -761,7 +765,8 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
             const side = serverSideOfNavigation(navigation, servers);
             return side && firstByteText(side, redact);
           },
-          section: args.section ?? 'summary',
+          section: args.section ?? (args.recording === undefined ? 'summary' : 'recordings'),
+          recordings: () => recordingsText(model.perf, redact, connection, meta.info.id, args),
           ...(args.section === 'timeline' && { events: pageEventsOf(model, { pageUrl: meta.info.url, redact }) }),
           search: args.search,
           after: args.after,
@@ -803,7 +808,16 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
   );
 
   registerMockReads(server, { connection, run, open, redact });
+  const recordingTools: RecordingToolContext = {
+    connection,
+    redact,
+    run,
+    pick: async (id) => pickSession((await connection.listSessions()).sessions, id),
+    recordings: async (id) => readSession(await connection.history(id)).perf.recordings,
+  };
+  registerHeapTool(server, recordingTools);
   if (!options.readOnly) {
+    registerRecordTool(server, recordingTools);
     registerWriteTools(server, { connection, run, openState, currentStores, pickStore, findEntry });
     registerMockWrites(server, { connection, run, open, redact });
   }

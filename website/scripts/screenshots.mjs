@@ -11,6 +11,7 @@ import WebSocket from 'ws';
 import { delay, launchChrome, until } from './chrome.mjs';
 import { checkout } from './demo-checkout.mjs';
 import { apps } from './demo-data.mjs';
+import { demoRecording } from './demo-recording.mjs';
 import { shopPage, shopServer } from './demo-server.mjs';
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
@@ -202,6 +203,19 @@ const scenes = {
       await page.waitFor('.pf-detail');
     },
   },
+  'performance-recording': {
+    app: apps.web,
+    height: 700,
+    recording: demoRecording,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Performance');
+      await page.click('.pf-subbar [role=tab]', 'Recordings');
+      await page.click('.pf-rec-open', 'Trace');
+      await page.waitFor('.pf-flame canvas');
+      await page.click('.pf-rec-task .link-button');
+      await delay(400);
+    },
+  },
   'performance-timeline': {
     app: apps.web,
     height: 620,
@@ -281,6 +295,15 @@ async function mapSites(server, { session, sites }) {
   await delay(100);
 }
 
+/** Keeps a made-up recording of the scene's page, as the server keeps one of Chrome's. */
+async function record(server, { app: { session }, recording }) {
+  const { view, payload } = recording();
+  const writer = await server.recordings.store.create(payload.kind);
+  await writer.write('{}');
+  await writer.finish(session.id, view);
+  server.recordings.tell(session.id, { ...payload, id: writer.id, startedAt: session.startedAt + payload.start });
+}
+
 /** Sets a scene's mock rules as the UI does, and has the app say which of its requests each was for. */
 async function setMocks(port, app, { app: { session, events }, mocks }) {
   const viewer = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
@@ -335,6 +358,7 @@ try {
         const app = await connectApp(port, scene.app);
         await mapSites(server, scene.app);
         if (scene.mocks) await setMocks(port, app, scene);
+        if (scene.recording) await record(server, scene);
         const page = await chrome.newPage();
         const width = scene.width ?? 1280;
         try {

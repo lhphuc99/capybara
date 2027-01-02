@@ -1,5 +1,6 @@
 import type { MockAction, MockBook, MockOp } from './mock.js';
 import type { PerfBaseline } from './perf-model.js';
+import type { PerfRecordingPayload, RecordingKind } from './recordings.js';
 import type { PerfRenderWhy } from './render-why.js';
 import { isPubPackage, type LatestVersions } from './versions.js';
 
@@ -664,7 +665,7 @@ export type PerfNetworkPreset = 'fast-4g' | 'slow-4g' | '3g' | 'offline';
 /** What Chrome draws over the page: repainted areas, areas that shifted, and a frame rate meter. */
 export type PerfOverlay = 'paint' | 'layout-shifts' | 'fps';
 
-export type PerfControlName = 'cpu' | 'network' | 'cache' | 'overlays' | 'monitor';
+export type PerfControlName = 'cpu' | 'network' | 'cache' | 'overlays' | 'monitor' | 'trace' | 'profile' | 'heap' | 'coverage';
 
 /**
  * How Capybara slowed a page down through the DevTools protocol, from `since` (epoch ms) on. Nothing set is the page
@@ -1218,6 +1219,7 @@ export interface EventPayloads {
   'perf.page': PerfPagePayload;
   'perf.presses': PerfPressesPayload;
   'perf.task': PerfTaskPayload;
+  'perf.recording': PerfRecordingPayload;
   /** Added by the server as a worker joins its page's session, and as it ends. */
   'thread.start': ThreadInfo;
   'thread.end': { id: string };
@@ -1584,7 +1586,21 @@ export type PerfAction =
   /** Back to full speed, without overlays. */
   | { kind: 'reset' }
   /** Samples `perf.samples` (source `chrome`) once a second until `ttl` ms from now, at most 60 s; answered with `{ until }`. */
-  | { kind: 'monitor'; ttl: number };
+  | { kind: 'monitor'; ttl: number }
+  /**
+   * Records the page into a file on this computer, until `seconds` are over or it is stopped; `reload` has it load from
+   * the start, and the recording is then of that page load. Answered with `{ id }` once it runs, and told of in
+   * `perf.recording`. A large heap needs `confirm`, and is answered with `{ heap: bytes }` without it.
+   */
+  | { kind: 'record'; what: RecordingKind; seconds?: number; reload?: boolean; shots?: boolean; confirm?: boolean }
+  | { kind: 'stop'; id: string }
+  /** Deletes a recording. */
+  | { kind: 'forget'; id: string }
+  /**
+   * Reads a heap snapshot, answered with a `HeapAnswer`: its classes; with `before`, an earlier snapshot of the same
+   * page load, what there is more of; with `holders`, what keeps objects of that class there, those added since `before`.
+   */
+  | { kind: 'heap'; id: string; before?: string; holders?: string };
 
 /** One step of a diagnosis: a browser rule that passed or failed, or something the server saw on the way. */
 export interface DiagnosisCheck {
@@ -1679,6 +1695,7 @@ export type ServerToViewer =
   | CommandResult;
 
 export * from './browser-issues.js';
+export * from './cpu-profile.js';
 export * from './dart-stack.js';
 export * from './js-stack.js';
 export * from './keys.js';
@@ -1692,6 +1709,7 @@ export * from './perf-insights.js';
 export * from './perf-model.js';
 export * from './perf-timeline.js';
 export * from './profile-model.js';
+export * from './recordings.js';
 export * from './render-why.js';
 export * from './request-status.js';
 export * from './server-link.js';

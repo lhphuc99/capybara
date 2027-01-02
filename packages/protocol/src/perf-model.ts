@@ -24,6 +24,7 @@ import type {
   ScriptPosition,
   SourcePosition,
 } from './index.js';
+import type { PerfRecordingPayload } from './recordings.js';
 import { PERF_MAX_NOT_RESTORED, PERF_MAX_PAGE_FONTS, PERF_MAX_PAGE_IMAGES } from './limits.js';
 import { conditionsAt, conditionsLabel } from './perf-conditions.js';
 import { sumWhy, type PerfRenderWhy } from './render-why.js';
@@ -44,7 +45,8 @@ export type PerfEvent =
   | EventOf<'perf.profile'>
   | EventOf<'perf.page'>
   | EventOf<'perf.presses'>
-  | EventOf<'perf.task'>;
+  | EventOf<'perf.task'>
+  | EventOf<'perf.recording'>;
 
 /** Epoch ms of page time 0, by the page's two clocks as the entry was sent; from SDKs since 0.12. */
 interface Dated {
@@ -126,6 +128,7 @@ export const placeText = ({ file, line, column }: Pick<SourcePosition, 'file' | 
 /** `thread`: a key of `SessionModel.threads`. */
 export type PerfTaskEntry = PerfTaskPayload & Recorded & { thread?: string };
 
+export type PerfRecordingEntry = PerfRecordingPayload & { seq: number; ts: number };
 export type PerfPageEntry = PerfPagePayload & Recorded;
 export type PerfPressEntry = PerfPressesPayload['presses'][number] & { seq: number };
 
@@ -148,6 +151,8 @@ export interface PerfSlice {
   samples: PerfSampleEntry[];
   /** What the page's workers did for long, oldest first. */
   tasks: PerfTaskEntry[];
+  /** What was recorded of the page into files, oldest first. */
+  recordings: PerfRecordingEntry[];
   /** Entries the app dropped to its rate limits, by list. */
   skipped: Partial<Record<PerfListKind, number>>;
 }
@@ -164,6 +169,7 @@ export interface PerfLimits {
   profiles?: number;
   presses?: number;
   samples?: number;
+  recordings?: number;
 }
 
 export const PERF_LIMITS: Required<PerfLimits> = {
@@ -177,6 +183,7 @@ export const PERF_LIMITS: Required<PerfLimits> = {
   profiles: 100,
   presses: 200,
   samples: 600,
+  recordings: 50,
 };
 
 /** Google's thresholds: up to the first is good, up to the second needs improvement, above is poor. */
@@ -207,13 +214,17 @@ export function emptyPerfSlice(): PerfSlice {
     presses: [],
     samples: [],
     tasks: [],
+    recordings: [],
     skipped: {},
   };
 }
 
-/** Empties the lists; what each source can measure and the Web Vitals of each navigation stay, as on the server. */
+/**
+ * Empties the lists; what each source can measure, the Web Vitals of each navigation and recordings stay, as on the
+ * server.
+ */
 export function clearPerfRecords(slice: PerfSlice): PerfSlice {
-  return { ...emptyPerfSlice(), env: slice.env, navigations: slice.navigations };
+  return { ...emptyPerfSlice(), env: slice.env, navigations: slice.navigations, recordings: slice.recordings };
 }
 
 /**
@@ -302,6 +313,22 @@ export function applyPerfEvent(
       return pushEntry(slice, owned, 'frames', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.frames);
     case 'perf.task':
       return pushEntry(slice, owned, 'tasks', { ...event.payload, ...(event.thread && { thread: event.thread }) }, { seq: event.seq, ts: event.ts, ...dated }, max.timings);
+    case 'perf.recording': {
+      const recording = event.payload;
+      if (typeof recording.id !== 'string') return slice;
+      const draft = editable(slice, owned);
+      const list = editableList(draft, 'recordings', owned);
+      const index = list.findIndex((known) => known.id === recording.id);
+      if (recording.state === 'removed') {
+        if (index >= 0) list.splice(index, 1);
+        return draft;
+      }
+      const entry = { ...recording, seq: event.seq, ts: event.ts };
+      if (index >= 0) list[index] = entry;
+      else list.push(entry);
+      trim(list, max.recordings);
+      return draft;
+    }
     case 'perf.timing':
       return pushEntry(slice, owned, 'timings', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.timings);
     case 'perf.resources': {
@@ -926,7 +953,7 @@ function editable(slice: PerfSlice, owned: WeakSet<object>): PerfSlice {
   return copy;
 }
 
-function editableList<K extends PerfListKind | 'navigations' | 'samples'>(slice: PerfSlice, key: K, owned: WeakSet<object>): PerfSlice[K] {
+function editableList<K extends PerfListKind | 'navigations' | 'samples' | 'recordings'>(slice: PerfSlice, key: K, owned: WeakSet<object>): PerfSlice[K] {
   const list = slice[key];
   if (owned.has(list)) return list;
   const copy = list.slice() as PerfSlice[K];

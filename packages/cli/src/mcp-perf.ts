@@ -50,7 +50,7 @@ import {
 import type { Redactor } from './mcp-redact.js';
 import { clock, count, duration, newest, searchMatcher, sessionHeader } from './mcp-text.js';
 
-export const PERF_SECTIONS = ['summary', 'insights', 'vitals', 'timeline', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples'] as const;
+export const PERF_SECTIONS = ['summary', 'insights', 'vitals', 'timeline', 'interactions', 'frames', 'shifts', 'resources', 'timings', 'renders', 'samples', 'recordings'] as const;
 export type PerfSection = (typeof PERF_SECTIONS)[number];
 
 export interface PerfTextOptions {
@@ -68,6 +68,8 @@ export interface PerfTextOptions {
   events?: PageEvents;
   /** The page's workers, by the id its tasks name. */
   threads?: SessionModel['threads'];
+  /** The lines of section `recordings`. */
+  recordings?: () => Promise<string[]>;
   /** What its server says of a page load, where Capybara reads it too. */
   onServer?: (navigation: PerfNavigationView) => string | undefined;
 }
@@ -175,6 +177,9 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact, located, production, slice), ...serverLine(navigation));
       break;
     }
+    case 'recordings':
+      lines.push(...((await options.recordings?.()) ?? []));
+      break;
     case 'interactions': {
       const matched = slice.interactions.filter((entry) => !matcher || matcher.test(`${entry.type} ${targetText(entry.target, production)}`));
       const { shown, omitted } = page(matched, 20);
