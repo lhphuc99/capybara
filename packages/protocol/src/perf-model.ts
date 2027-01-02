@@ -18,6 +18,7 @@ import type {
   PerfSamplesPayload,
   PerfScript,
   PerfShiftPayload,
+  PerfStartup,
   PerfTaskPayload,
   PerfSource,
   PerfTimingPayload,
@@ -25,6 +26,7 @@ import type {
   SourcePosition,
 } from './index.js';
 import type { PerfRecordingPayload } from './recordings.js';
+import type { NetworkEntry } from './session-model.js';
 import { PERF_MAX_NOT_RESTORED, PERF_MAX_PAGE_FONTS, PERF_MAX_PAGE_IMAGES } from './limits.js';
 import { conditionsAt, conditionsLabel } from './perf-conditions.js';
 import { sumWhy, type PerfRenderWhy } from './render-why.js';
@@ -85,6 +87,7 @@ export interface PerfNavigationView {
   notRestored?: string[];
   /** What its server recorded the document's request under. */
   serverId?: string;
+  startup?: PerfStartup;
   /** The latest value of each metric. */
   metrics: { [N in PerfMetricName]?: Extract<PerfMetricEntry, { name: N }> };
   /** What the page was made of, read after it loaded or when a viewer asked again. */
@@ -92,6 +95,9 @@ export interface PerfNavigationView {
   seq: number;
   origin?: number;
 }
+
+/** What measures the session: the SDK in the app knows more than what reads it from outside. */
+export const perfEnv = (slice: Pick<PerfSlice, 'env'>): PerfEnvEntry | undefined => slice.env.sdk ?? slice.env.chrome ?? slice.env.metro ?? slice.env.flutter;
 
 const FRAMEWORKS: Record<PerfFramework['name'] | 'react', string> = { react: 'React', vue: 'Vue', svelte: 'Svelte', angular: 'Angular' };
 export const frameworkName = (name: PerfFramework['name'] | undefined) => FRAMEWORKS[name ?? 'react'] ?? 'React';
@@ -265,6 +271,7 @@ export function applyPerfEvent(
         timing: nav.timing,
         ...(notRestored.length > 0 && { notRestored }),
         ...(typeof nav.serverId === 'string' && { serverId: nav.serverId }),
+        ...(typeof nav.startup?.bundle === 'number' && { startup: nav.startup }),
         metrics: known?.metrics ?? {},
         ...(known?.page && { page: known.page }),
         seq: event.seq,
@@ -426,7 +433,7 @@ export function applyPerfEvent(
  * changes. Undefined when the page never said when its clock began.
  */
 export function epochOf(slice: Pick<PerfSlice, 'env'>, entry: { start: number; origin?: number }): number | undefined {
-  const origin = entry.origin ?? (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  const origin = entry.origin ?? perfEnv(slice)?.timeOrigin;
   return origin === undefined ? undefined : origin + entry.start;
 }
 
@@ -447,7 +454,7 @@ export function pageClock(slice: PerfSlice): (epoch: number) => number | undefin
     if (last && Math.abs(last.origin - origin) <= SAME_ORIGIN_MS) last.to = at;
     else spans.push({ from: at, to: at, origin });
   }
-  const began = (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  const began = perfEnv(slice)?.timeOrigin;
   const away = (span: { from: number; to: number }, epoch: number) => Math.max(span.from - epoch, epoch - span.to, 0);
   return (epoch) => {
     let nearest: { from: number; to: number; origin: number } | undefined;
@@ -455,6 +462,42 @@ export function pageClock(slice: PerfSlice): (epoch: number) => number | undefin
     const origin = nearest?.origin ?? began;
     return origin === undefined ? undefined : epoch - origin;
   };
+}
+
+/** How much longer a frame or task took than it may, in ms: 50 for a task, the display's own budget for a Flutter frame. */
+export function frameBlocking(frame: PerfFramePayload): number {
+  if (frame.type === 'loaf') return frame.blocking;
+  if (frame.type === 'flutter') return Math.max(0, Math.max(frame.build, frame.raster) - frame.budget);
+  return Math.max(0, frame.duration - 50);
+}
+
+const RESOURCE_TYPES: Record<string, string> = { xhr: 'xmlhttprequest', image: 'img' };
+
+/**
+ * A slice of a native app with its requests as its resources: its runtime times few of them (none through Expo's fetch),
+ * and the session has them all anyway.
+ */
+export function withRequests(slice: PerfSlice, network: readonly NetworkEntry[]): PerfSlice {
+  const toPage = pageClock(slice);
+  const resources: PerfResourceEntry[] = [];
+  for (const request of network) {
+    if (request.initiator === 'websocket' || request.state === 'open' || request.duration === undefined) continue;
+    const start = toPage(request.ts);
+    if (start === undefined) break;
+    const { timing, responseBody } = request;
+    resources.push({
+      url: request.url,
+      type: RESOURCE_TYPES[request.initiator] ?? request.initiator,
+      start: Math.round(start * 10) / 10,
+      duration: timing?.total ?? request.duration,
+      ...(timing?.waiting !== undefined && { waiting: timing.waiting, download: timing.download ?? 0 }),
+      ...(request.status !== undefined && { status: request.status }),
+      ...(typeof responseBody?.size === 'number' && { size: responseBody.size }),
+      seq: request.seq,
+      origin: request.ts - start,
+    });
+  }
+  return { ...slice, resources };
 }
 
 /**
@@ -711,7 +754,7 @@ const keysOf = (entry: Pick<PerfInteractionPayload, 'type' | 'target'>): PerfBas
 export function measuredUnder(slice: Pick<PerfSlice, 'env'>, pageTime: number): string {
   const env = slice.env.chrome;
   if (!env?.conditions) return '';
-  const origin = (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  const origin = perfEnv(slice)?.timeOrigin;
   return conditionsLabel(conditionsAt(env, origin === undefined ? Number.POSITIVE_INFINITY : origin + pageTime));
 }
 
@@ -775,7 +818,7 @@ export function baselineOf(slice: PerfSlice, taken: Pick<PerfBaseline, 'at' | 's
     });
   }
   const interactions = [...slowest.values()].sort((a, b) => b.duration - a.duration).slice(0, PERF_MAX_BASELINE_INTERACTIONS);
-  const build = (slice.env.sdk ?? slice.env.chrome)?.build;
+  const build = perfEnv(slice)?.build;
   return {
     ...taken,
     ...(build && { build }),
@@ -789,7 +832,7 @@ export function baselineOf(slice: PerfSlice, taken: Pick<PerfBaseline, 'at' | 's
 
 /** The latest page time a session is known to have reached, from what it recorded. */
 function pageTime(slice: PerfSlice): number {
-  const origin = (slice.env.sdk ?? slice.env.chrome)?.timeOrigin;
+  const origin = perfEnv(slice)?.timeOrigin;
   const sample = slice.samples.at(-1);
   const ends = [slice.interactions, slice.frames, slice.commits, slice.resources].map((list) => {
     const last = list.at(-1);

@@ -94,7 +94,8 @@ describe('the Performance tab badge and availability', () => {
     expect(perfAvailability(web({ plugins: ['console'] }), empty, '0.9.0')).toBe('off');
     // A checkout of Capybara itself, where every package still has the last release's version.
     expect(perfAvailability(web({ sdk: { name: '@capybara-devtools/web', version: '0.8.0' }, plugins: ['console'] }), empty, '0.8.0')).toBe('off');
-    expect(perfAvailability(web({ platform: 'ios', sdk: { name: 'capybara-metro', version: '0' }, plugins: undefined }), empty, '0.9.0')).toBe('react-native');
+    expect(perfAvailability(web({ platform: 'ios', sdk: { name: 'metro', version: '0' }, plugins: undefined }), empty, '0.9.0')).toBe('waiting');
+    expect(perfAvailability(web({ platform: 'ios', sdk: { name: '@capybara-devtools/react-native', version: '0.11.0' }, plugins: ['console'] }), empty, '0.12.0')).toBe('react-native');
     expect(perfAvailability(web({ platform: 'android', sdk: { name: 'dart-vm-service', version: '0.6.0' } }), empty, '0.9.0')).toBe('flutter');
   });
 

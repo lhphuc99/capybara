@@ -15,8 +15,8 @@ export { consolePlugin, type ConsolePluginOptions } from './plugins/console.js';
 export { headersToRecord } from './plugins/network/body.js';
 export { networkPlugin } from './plugins/network.js';
 export type { NetworkPluginOptions } from './plugins/network.js';
-export { observePerformance, performancePlugin, readFrameworks, sampleStacks, timeTasks, type PerfCollectorKind } from './plugins/performance/index.js';
-export type { ObserveOptions, PerfCollector, PerfEmit, PerformancePlatform, PerformancePluginOptions, SamplerOptions, StackSampler, WebVitalsLike } from './plugins/performance/index.js';
+export { appStart, observeNative, observePerformance, performancePlugin, readFrameworks, sampleStacks, timeTasks, type PerfCollectorKind } from './plugins/performance/index.js';
+export type { NativeObserveOptions, ObserveOptions, PerfCollector, PerfEmit, PerformancePlatform, PerformancePluginOptions, RawEvents, SamplerOptions, StackSampler, WebVitalsLike } from './plugins/performance/index.js';
 export { hookWebSockets } from './plugins/websocket.js';
 export type { WebSocketEventKind, WebSocketHookOptions } from './plugins/websocket.js';
 export { storagePlugin } from './plugins/storage.js';
@@ -46,3 +46,5 @@ export { createQueryClientDriver, summarizeMutation, summarizeQuery, watchQueryC
 export type { QueryClientLike, WatchQueryClientOptions } from './plugins/state/tanstack.js';
 export { summarizeSWREntry, swrMiddleware, swrProvider, watchSWR } from './plugins/state/swr.js';
 export type { SWRCacheLike, SWRHandle, WatchSWROptions } from './plugins/state/swr.js';
+export { installReactHook } from './plugins/state/react-hook.js';
+export { pageTime, setPageZero } from './utils.js';

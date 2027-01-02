@@ -25,13 +25,13 @@ import { FunctionsSection, SlowestFunction } from './Functions';
 import { taskLabel, threadName } from '../../threads';
 import { renderNote, rendererOf } from './Renders';
 import { ComponentsSection, Lanes, ScriptsSection, useScripts, type Box, type Lane, type ScriptInfo } from './sections';
-import { ConditionsTag, DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, type PerfContext } from './shared';
+import { ConditionsTag, DetailHead, HighlightButton, KeyValues, Split, clockOf, filtered, supports, startedText, type PerfContext } from './shared';
 import { OpenSourceButton, PlaceLink } from '../../source/Source';
 
 export type InteractionFilter = 'all' | 'click' | 'key' | 'slow';
 export type InteractionOrder = 'slowest' | 'time';
 
-const KEY_EVENTS = new Set(['keydown', 'keyup', 'keypress']);
+const KEY_EVENTS = new Set(['keydown', 'keyup', 'keypress', 'key']);
 const TICKS = [200, 500];
 
 export function interactionMatches(entry: PerfInteractionEntry, filter: InteractionFilter): boolean {
@@ -92,10 +92,10 @@ export function InteractionsView({
         </>
       ) : (
         <span className="pf-ellipsis">
-          {all.length} interactions{skipped ? ` · ${skipped} skipped by the rate limit` : ''}
+          {ctx.app ? `${all.length} ${all.length === 1 ? 'press' : 'presses'}` : `${all.length} interactions`}{skipped ? ` · ${skipped} skipped by the rate limit` : ''}
         </span>
       )}
-      <Legend parts={interactionParts({ inputDelay: 0, processing: 0, presentation: 0 })} />
+      <Legend parts={interactionParts({ ...(ctx.app && { type: 'press' }), inputDelay: 0, processing: 0, presentation: 0 })} />
     </div>
   );
 
@@ -106,7 +106,7 @@ export function InteractionsView({
       items={items}
       rowKey={interactionKey}
       columns="pf-ix"
-      label="Interactions"
+      label={ctx.app ? 'Presses' : 'Interactions'}
       strip={strip}
       selectedKey={selectedKey}
       onSelect={onSelect}
@@ -124,7 +124,11 @@ export function InteractionsView({
           <p>
             {all.length > 0
               ? 'Change the filter to see the others.'
-              : supports(ctx, 'event')
+              : ctx.app
+                ? supports(ctx, 'event')
+                  ? 'Press something in the app. Presses quicker than 16 ms are not recorded.'
+                  : 'This React Native does not time presses.'
+                : supports(ctx, 'event')
                 ? 'Click, tap or type in the page. Interactions quicker than 16 ms are not recorded.'
                 : 'This browser does not report interactions (Event Timing).'}
           </p>
@@ -193,7 +197,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
   const to = Math.max(entry.duration, ...frames.map((frame) => frame.start + frame.duration - entry.start), ...commits.map((commit) => commit.start + commit.duration - entry.start));
   const lanes: Lane[] = [{ label: 'Interaction', boxes: phaseBoxes(entry) }];
   if (frames.length > 0) {
-    lanes.push({ label: 'Long frame', boxes: frames.flatMap((frame) => frameBoxes(frame, entry.start)) });
+    lanes.push({ label: ctx.app ? 'Long task' : 'Long frame', boxes: frames.flatMap((frame) => frameBoxes(frame, entry.start)) });
     if (scripts.length > 0) {
       lanes.push({
         label: 'Scripts',
@@ -278,7 +282,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
           phases={[
             { label: 'Input delay', from: entry.start, to: entry.start + entry.inputDelay },
             { label: 'Processing', from: entry.start + entry.inputDelay, to: entry.start + entry.inputDelay + entry.processing },
-            { label: 'Presentation', from: entry.start + entry.inputDelay + entry.processing, to: end },
+            { label: ctx.app ? 'Mounting' : 'Presentation', from: entry.start + entry.inputDelay + entry.processing, to: end },
           ]}
         />
         <section className="section">
@@ -302,7 +306,7 @@ export function InteractionDetail({ ctx, entry, onClose }: { ctx: PerfContext; e
               handler !== undefined && ['Handler', handler],
               // Where the app's code gave it the handler, or renders it when the handler is not the app's.
               target?.source && [handler === undefined ? 'Rendered at' : 'Source', <PlaceLink key="source" sessionId={ctx.sessionId} place={target.source} position={placed(target.source)} />],
-              ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
+              ['Started', startedText(ctx, entry.start, clock)],
               ['Phases', parts.map((part) => `${part.label.toLowerCase()} ${formatMs(part.value)}`).join(' · ')],
             ]}
           />
@@ -403,7 +407,7 @@ function InteractionWhy({ ctx, entry, scripts, children }: { ctx: PerfContext; e
     <div className={`diagnosis pf-why ${RATING_TONE[rating]}`}>
       <div className="diagnosis-head">
         <strong>
-          {formatMs(entry.duration)} from {entry.type} to next paint
+          {formatMs(entry.duration)} from {entry.type} to {ctx.app ? 'views mounted' : 'next paint'}
         </strong>
         <RatingPill rating={rating} />
         <span className="note">good is 200 ms or less</span>
@@ -499,10 +503,10 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry, 
     const script = before ? infoOf(before).sort((a, b) => b.script.duration - a.script.duration)[0] : undefined;
     text = (
       <>
-        The page was busy when the {entry.type} came: it waited <b>{formatMs(entry.inputDelay)}</b> before its handlers could run.
+        {ctx.app ? 'The JavaScript thread was busy, or the app at rest,' : 'The page was busy'} when the {entry.type} came: it waited <b>{formatMs(entry.inputDelay)}</b> before its handlers could run.
         {before && (
           <>
-            {' '}A {formatMs(before.duration)} frame was running{script ? <>, mostly <b>{script.label}</b></> : ''}.
+            {' '}A {formatMs(before.duration)} {ctx.app ? 'task' : 'frame'} was running{script ? <>, mostly <b>{script.label}</b></> : ''}.
           </>
         )}
       </>
@@ -510,8 +514,8 @@ export function interactionStory(ctx: PerfContext, entry: PerfInteractionEntry, 
   } else {
     text = (
       <>
-        The handlers were done after {formatMs(entry.inputDelay + entry.processing)}; painting the next frame took{' '}
-        <b>{formatMs(entry.presentation)}</b> more, for style, layout and paint of what changed.
+        The handlers were done after {formatMs(entry.inputDelay + entry.processing)}; {ctx.app ? 'the views took' : 'painting the next frame took'}{' '}
+        <b>{formatMs(entry.presentation)}</b> more, {ctx.app ? 'to render in React, lay out and mount.' : 'for style, layout and paint of what changed.'}
       </>
     );
   }

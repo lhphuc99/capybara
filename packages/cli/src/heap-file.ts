@@ -36,6 +36,12 @@ export class HeapFile {
   /** The first edge of each node, and one past the last of all. */
   firstEdge!: Uint32Array;
 
+  private byHermes: boolean | undefined;
+  /** Written by Hermes, React Native's engine: V8's format, with names of its own. */
+  get hermes(): boolean {
+    return (this.byHermes ??= this.strings.includes('(RuntimeFields)'));
+  }
+
   get count(): number {
     return this.nodes.length / this.nodeFields;
   }

@@ -133,7 +133,7 @@ export function ProfileFunctions({ ctx, profile, from, to, phases = [], rows: li
                   <span>
                     {row.name}
                     {row.kind === 'package' && row.frames.length > 1 ? <span className="pf-tag">{row.frames.length} functions</span> : null}
-                    {row.kind === 'browser' && row.line === undefined ? <span className="pf-tag">browser</span> : null}
+                    {row.kind === 'browser' && row.line === undefined ? <span className="pf-tag">{ctx.app ? 'native' : 'browser'}</span> : null}
                     {row.inlined ? (
                       <span className="pf-tag" title="The production build put this function into the code that calls it: the place is that call.">
                         inlined
@@ -141,7 +141,7 @@ export function ProfileFunctions({ ctx, profile, from, to, phases = [], rows: li
                     ) : null}
                   </span>
                   <span className="pf-fn-sub">
-                    {place ? <PlaceLink sessionId={ctx.sessionId} place={place} position={options.located(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : row.line === undefined ? 'the browser’s own' : 'code without a file, as what Capybara’s Chrome puts in the page'}
+                    {place ? <PlaceLink sessionId={ctx.sessionId} place={place} position={options.located(place)} /> : row.kind === 'package' ? (row.package ?? 'a package') : row.line === undefined ? (ctx.app ? 'native code' : 'the browser’s own') : 'code without a file, as what Capybara’s Chrome puts in the page'}
                   </span>
                 </span>
                 <span className="pf-fn-bar">

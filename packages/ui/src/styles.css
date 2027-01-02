@@ -4976,7 +4976,7 @@ button.pf-loc-open:hover {
 
 /* What to fix: one row per insight, the open one with why, how and where. */
 .pf-fix {
-  margin: 0 16px 10px;
+  margin: 8px 12px 10px;
 }
 
 .pf-fix-row + .pf-fix-row {

@@ -189,6 +189,8 @@ function metroPort(url: string, local: Set<string>): number | undefined {
   return Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
 }
 
+type BundleFrame = Pick<Frame, 'url' | 'line' | 'column' | 'name'>;
+
 /** A frame of a React Native stack as Metro mapped it; `collapse` marks one of React Native's own. */
 export interface MetroPlace {
   file: string;
@@ -203,7 +205,7 @@ export interface MetroPlace {
  * Maps frames into bundles of a Metro on this computer, with one request for each Metro; undefined for a frame Metro
  * did not map or that points elsewhere.
  */
-export async function symbolicateFrames(frames: Frame[], signal: AbortSignal): Promise<Array<MetroPlace | undefined>> {
+export async function symbolicateFrames(frames: BundleFrame[], signal: AbortSignal): Promise<Array<MetroPlace | undefined>> {
   const local = localHosts();
   const byPort = new Map<number, number[]>();
   frames.forEach((frame, index) => {
@@ -234,7 +236,7 @@ export async function symbolicateFrames(frames: Frame[], signal: AbortSignal): P
 /** Whether a stack frame's URL points into a Metro bundle. */
 export const isBundleUrl = (url: string) => BUNDLE.test(url);
 
-async function askMetro(port: number, frames: Frame[], signal: AbortSignal): Promise<MappedFrame[]> {
+async function askMetro(port: number, frames: BundleFrame[], signal: AbortSignal): Promise<MappedFrame[]> {
   const response = await fetch(`http://localhost:${port}/symbolicate`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

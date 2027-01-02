@@ -74,7 +74,7 @@ export function HeapView({ ctx, recording }: { ctx: PerfContext; recording: Perf
       ) : typeof loaded === 'string' ? (
         <p className="callout">{loaded}</p>
       ) : rows.length === 0 ? (
-        <p className="note pf-heap-wait">{growth ? 'Nothing of the page’s own grew between the two.' : 'No class matches the filter.'}</p>
+        <p className="note pf-heap-wait">{growth ? `Nothing of the ${ctx.app ? 'app' : 'page'}’s own grew between the two.` : 'No class matches the filter.'}</p>
       ) : (
         <div className="pf-heap-table">
           <div className={`pf-heap-row pf-chead${growth ? ' grown' : ''}`}>
@@ -132,7 +132,7 @@ function Holders({ ctx, recording, name, before, onClose }: { ctx: PerfContext; 
     <>
       <DetailHead title={name} note={before ? 'the newest, which the snapshot before did not have' : 'the newest'} onClose={onClose} />
       <div className="detail-body">
-        <p className="note">The shortest way from the page’s window to each: cut it anywhere, and the object can go.</p>
+        <p className="note">The shortest way from {ctx.app ? 'what the engine keeps' : 'the page’s window'} to each: cut it anywhere, and the object can go.</p>
         {paths === undefined ? (
           <p className="note">Looking for what holds them…</p>
         ) : typeof paths === 'string' ? (

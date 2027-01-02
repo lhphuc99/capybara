@@ -1,3 +1,4 @@
+import { isPubPackage, nativeApp } from '@capybara-devtools/protocol';
 import { useState } from 'react';
 import { EmptyPanel } from '../../components/EmptyMessage';
 import { devServerName, type PerfAvailability } from '../../perf';
@@ -20,14 +21,37 @@ export function PerfBanners({ ctx, appName }: { ctx: PerfContext; appName: strin
           <div className="pf-dev-line">
             <span className="pf-dev-tag">Dev build</span>
             <span className="pf-dev-text">
-              <strong>Measured on a development build{server ? ` (${server})` : ''}:</strong> numbers run higher than in production. Compare before and after
-              a change, or measure a production build.
+              <strong>Measured on a {ctx.app ? 'debug' : 'development'} build{server ? ` (${server})` : ''}:</strong> numbers run higher than in{' '}
+              {ctx.app === 'flutter' ? 'profile or release' : ctx.app ? 'a release build' : 'production'}. Compare before and after a change, or measure{' '}
+              {ctx.app === 'flutter' ? 'in profile mode' : ctx.app ? 'a release build' : 'a production build'}.
             </span>
             <button type="button" className="link-button" aria-expanded={open} onClick={() => setOpen(!open)}>
               {open ? 'Hide' : 'How?'}
             </button>
           </div>
-          {open && (
+          {open && ctx.app === 'flutter' && (
+            <div className="pf-dev-more">
+              <p>Profile mode compiles the app as for release and still lets Capybara read it. It runs on a device, or on the desktop, and not on a simulator.</p>
+              <div className="pf-dev-code">
+                <pre className="code">flutter run --profile</pre>
+              </div>
+            </div>
+          )}
+          {open && ctx.app === 'react-native' && (
+            <div className="pf-dev-more">
+              <p>
+                Let Capybara run in a release build with <code>allowProduction</code>, and tell it where your computer is, as a release build has no Metro to ask. React then gives no render
+                times; presses, long tasks and memory are as people get them.
+              </p>
+              <div className="pf-dev-code">
+                <pre className="code">
+                  <span className="code-comment">{'// where you call init()\n'}</span>
+                  {`init({ appName: '${appName.replace(/'/g, "\\'")}', allowProduction: true, host: '192.168.1.20' });`}
+                </pre>
+              </div>
+            </div>
+          )}
+          {open && !ctx.app && (
             <div className="pf-dev-more">
               <p>
                 Let Capybara run in a production build with <code>allowProduction</code>, build the app and serve the build; with source maps, scripts still
@@ -83,21 +107,32 @@ export function PerfEmpty({ availability, session }: { availability: Exclude<Per
       );
     case 'react-native':
       return (
-        <EmptyPanel title="Capybara does not read performance from React Native apps yet">
-          <p>Logs, network and storage work as usual.</p>
+        <EmptyPanel title="This app measures nothing yet">
+          <p>
+            {sdk.name} {sdk.version} sends no measurements: version 0.12 adds presses, long tasks, the app’s start, render times and memory. Logs, network and storage work as usual.
+          </p>
+          <pre className="code">npm install @capybara-devtools/react-native@latest</pre>
         </EmptyPanel>
       );
     case 'flutter':
       return (
-        <EmptyPanel title="Capybara does not read performance from Flutter apps yet">
-          <p>Logs, errors and requests work as usual.</p>
+        <EmptyPanel title="No frames yet">
+          <p>
+            {isPubPackage(sdk.name) && !session.meta.info.plugins?.includes('performance')
+              ? 'Update capybara_devtools to 0.2 for frame times, or leave the package out: Capybara then reads them through flutter run.'
+              : 'Frames show up here as the app draws them. An app at rest draws none: scroll, or open another screen.'}
+          </p>
         </EmptyPanel>
       );
     default:
       return (
         <EmptyPanel title="No measurements yet">
           <p>
-            {session.meta.connected
+            {nativeApp(session.meta.info)
+              ? session.meta.connected
+                ? 'Use the app: what it draws and what you press show up here.'
+                : 'The app is not connected. Open it again to measure.'
+              : session.meta.connected
               ? 'Use the page. LCP arrives once it has loaded; INP and CLS after you interact with it, or when you switch to another tab.'
               : 'The page is not connected. Reload it to measure.'}
           </p>

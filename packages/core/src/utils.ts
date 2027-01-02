@@ -7,6 +7,16 @@ export const now: () => number =
     ? () => performance.now()
     : () => Date.now();
 
+let zero = 0;
+/**
+ * Where page time 0 is on `now()`'s clock. A browser's clock starts with the page; React Native's counts from when the
+ * device did, and its SDK moves page time 0 to when the app started.
+ */
+export const setPageZero = (time: number): void => {
+  zero = time;
+};
+export const pageTime = (time: number = now()): number => time - zero;
+
 /** Counts by hand because TextEncoder is missing on some React Native engines. */
 export function utf8Length(text: string): number {
   let bytes = 0;

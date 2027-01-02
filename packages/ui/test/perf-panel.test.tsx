@@ -637,11 +637,14 @@ describe('the Performance tab without measurements', () => {
     expect(text('.empty strong')).toBe('No measurements yet');
   });
 
-  it('says React Native and Flutter apps are not measured yet, and what still works', async () => {
-    await render([], { platform: 'ios', sdk: { name: 'capybara-metro', version: '0.9.0' }, plugins: undefined });
-    expect(text('.empty')).toBe('Capybara does not read performance from React Native apps yetLogs, network and storage work as usual.');
+  it('says what an app that measures nothing needs', async () => {
+    await render([], { platform: 'ios', sdk: { name: '@capybara-devtools/react-native', version: '0.11.1' }, plugins: ['console'] });
+    expect(text('.empty strong')).toBe('This app measures nothing yet');
+    expect(text('.empty .code')).toBe('npm install @capybara-devtools/react-native@latest');
+    await render([], { platform: 'ios', sdk: { name: 'metro', version: '0.12.0' }, plugins: undefined });
+    expect(text('.empty')).toContain('what you press show up here');
     await render([], { platform: 'android', sdk: { name: 'dart-vm-service', version: '0.6.0' }, plugins: undefined });
-    expect(text('.empty')).toBe('Capybara does not read performance from Flutter apps yetLogs, errors and requests work as usual.');
+    expect(text('.empty strong')).toBe('No frames yet');
   });
 });
 

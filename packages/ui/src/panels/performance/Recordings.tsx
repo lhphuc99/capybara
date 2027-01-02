@@ -33,6 +33,14 @@ const KINDS: Array<{ kind: RecordingKind; control: PerfControlName; about: strin
   { kind: 'coverage', control: 'coverage', about: 'How much of each script and style sheet the page uses, by source file.' },
   { kind: 'heap', control: 'heap', about: 'Every object the page holds. Take one before and one after what you suspect, and compare them to find a leak.' },
 ];
+/** What an app's recordings are of, which has no page. */
+const APP_ABOUT: Record<NonNullable<PerfContext['app']>, Partial<Record<RecordingKind, string>>> = {
+  'react-native': {
+    cpu: 'Which functions of the JavaScript thread run, looked at several times a millisecond. Press what is slow meanwhile.',
+    heap: 'Every JavaScript object the app holds. Take one before and one after what you suspect, and compare them to find a leak.',
+  },
+  flutter: { cpu: 'Which Dart functions run on the app’s UI thread, looked at about once a millisecond. Do what is slow meanwhile.' },
+};
 const SECONDS = [5, 10, 30, 60];
 const KIND_KEY = 'capybara:perf:record';
 
@@ -67,7 +75,7 @@ export function RecordingsView({ ctx, selectedKey, onSelect }: { ctx: PerfContex
             ))}
         </div>
       ) : (
-        !running && <p className="note pf-rec-none">Nothing is recorded of this page yet. Recordings stay on this computer until Capybara closes; download one to keep it.</p>
+        !running && <p className="note pf-rec-none">Nothing is recorded of this {ctx.app ? 'app' : 'page'} yet. Recordings stay on this computer until Capybara closes; download one to keep it.</p>
       )}
     </div>
   );
@@ -75,30 +83,31 @@ export function RecordingsView({ ctx, selectedKey, onSelect }: { ctx: PerfContex
 
 /** What to record, for how long, and from a reload or not. */
 function Recorder({ ctx }: { ctx: PerfContext }) {
-  const env = chromeEnv(ctx.session);
-  const local = useStore((state) => state.server?.chrome !== undefined);
-  const kinds = KINDS.filter(({ control }) => env?.controls?.includes(control));
+  const local = useStore((state) => state.server?.record === true || state.server?.chrome !== undefined);
+  const what = ctx.app ? 'app' : 'page';
+  const can = (ctx.app ? Object.values(ctx.slice.env) : [chromeEnv(ctx.session)]).flatMap((env) => env?.controls ?? []);
+  const kinds = KINDS.filter(({ control }) => can.includes(control));
   const saved = readPref(KIND_KEY);
   const [chosen, setChosen] = useState<RecordingKind>(KINDS.some(({ kind }) => kind === saved) ? (saved as RecordingKind) : 'trace');
   const [seconds, setSeconds] = useState(RECORDING_DEFAULT_SECONDS);
   const [reload, setReload] = useState(false);
   const [shots, setShots] = useState(true);
   const [busy, setBusy] = useState(false);
-  const what = kinds.find(({ kind }) => kind === chosen) ?? kinds[0];
-  if (!what) return <NoChrome ctx={ctx} />;
+  const picked = kinds.find(({ kind }) => kind === chosen) ?? kinds[0];
+  if (!picked) return ctx.app ? <NoDebugger app={ctx.app} /> : <NoChrome ctx={ctx} />;
 
   const start = async (confirm = false) => {
     setBusy(true);
     try {
       const answer = await perfAction<{ id?: string; heap?: number }>(ctx.sessionId, {
         kind: 'record',
-        what: what.kind,
-        ...(what.kind !== 'heap' && { seconds, reload }),
-        ...(what.kind === 'trace' && { shots }),
+        what: picked.kind,
+        ...(picked.kind !== 'heap' && { seconds, ...(!ctx.app && { reload }) }),
+        ...(picked.kind === 'trace' && { shots }),
         ...(confirm && { confirm }),
       });
       if (answer?.heap !== undefined) {
-        if (window.confirm(`The page holds ${formatBytes(answer.heap)}. It stands still while a snapshot of that is written, and the file is about three times as large. Take it?`)) await start(true);
+        if (window.confirm(`The ${what} holds ${formatBytes(answer.heap)}. It stands still while a snapshot of that is written, and the file is about three times as large. Take it?`)) await start(true);
       } else if (answer?.id) asked.add(answer.id);
     } catch (error) {
       say(error);
@@ -107,14 +116,14 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
     }
   };
   return (
-    <section className="pf-rec-new" aria-label="Record the page">
+    <section className="pf-rec-new" aria-label={`Record the ${what}`}>
       <div className="pf-rec-row">
         <fieldset className="pf-seg" aria-label="What to record">
           {kinds.map(({ kind }) => (
             <button
               key={kind}
               type="button"
-              aria-pressed={kind === what.kind}
+              aria-pressed={kind === picked.kind}
               onClick={() => {
                 setChosen(kind);
                 writePref(KIND_KEY, kind);
@@ -124,7 +133,7 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
             </button>
           ))}
         </fieldset>
-        {what.kind !== 'heap' && (
+        {picked.kind !== 'heap' && (
           <select className="pf-select" aria-label="For how long" value={seconds} onChange={(event) => setSeconds(Number(event.target.value))}>
             {SECONDS.map((one) => (
               <option key={one} value={one}>
@@ -133,24 +142,35 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
             ))}
           </select>
         )}
-        {what.kind !== 'heap' && (
+        {picked.kind !== 'heap' && !ctx.app && (
           <label className="pf-check">
             <input type="checkbox" checked={reload} onChange={(event) => setReload(event.target.checked)} />
             Reload the page first
           </label>
         )}
-        {what.kind === 'trace' && (
+        {picked.kind === 'trace' && (
           <label className="pf-check">
             <input type="checkbox" checked={shots} onChange={(event) => setShots(event.target.checked)} />
             Pictures of the page
           </label>
         )}
         <button type="button" className="btn primary" disabled={busy || !local || !ctx.connected} onClick={() => void start()}>
-          {what.kind === 'heap' ? 'Take a snapshot' : 'Record'}
+          {picked.kind === 'heap' ? 'Take a snapshot' : 'Record'}
         </button>
       </div>
-      <p className="note">{local ? what.about : 'Only the computer Capybara runs on can record the page.'}</p>
+      <p className="note">{local ? ((ctx.app && APP_ABOUT[ctx.app][picked.kind]) ?? picked.about) : `Only the computer Capybara runs on can record the ${what}.`}</p>
     </section>
+  );
+}
+
+/** An app is recorded through what runs it in development. */
+function NoDebugger({ app }: { app: NonNullable<PerfContext['app']> }) {
+  return (
+    <div className="callout">
+      {app === 'flutter'
+        ? 'Recording an app takes its Dart VM service: run it with flutter run on this computer, and keep that running.'
+        : 'Recording an app takes Metro’s debugger: run Metro on this computer and open a development build from it. A release build cannot be recorded, nor Expo Go on Android.'}
+    </div>
   );
 }
 
@@ -179,7 +199,7 @@ function Running({ ctx, recording }: { ctx: PerfContext; recording: PerfRecordin
   return (
     <output className="pf-rec-new pf-rec-running">
       <span className="pf-rec-dot" aria-hidden />
-      <span>{recordingNow ? `Recording a ${name} · ${Math.floor(gone / 1_000)} s of ${Math.round(limit / 1_000)} s` : recording.kind === 'heap' ? 'Taking a heap snapshot: the page stands still meanwhile' : `Saving the ${name}…`}</span>
+      <span>{recordingNow ? `Recording a ${name} · ${Math.floor(gone / 1_000)} s of ${Math.round(limit / 1_000)} s` : recording.kind === 'heap' ? `Taking a heap snapshot: the ${ctx.app ? 'app' : 'page'} stands still meanwhile` : `Saving the ${name}…`}</span>
       <span className="pf-rec-bar">
         <i style={{ width: `${Math.round((share ?? 1) * 100)}%` }} className={share === undefined ? 'waiting' : undefined} />
       </span>

@@ -5,7 +5,7 @@ import { commitSearchText, formatAt, formatMs, targetLabel } from '../../perf';
 import { Duration, HBar } from './charts';
 import { PerfList } from './PerfList';
 import { ComponentsSection, WhyLabel } from './sections';
-import { DetailHead, KeyValues, Split, clockOf, filtered, type PerfContext } from './shared';
+import { DetailHead, KeyValues, Split, clockOf, filtered, startedText, type PerfContext } from './shared';
 
 export type RenderMode = 'commits' | 'components';
 
@@ -154,7 +154,7 @@ function CommitDetail({ ctx, commit, onClose }: { ctx: PerfContext; commit: Perf
           <h3>Commit</h3>
           <KeyValues
             rows={[
-              ['Started', clock ? `${formatAt(commit.start)} after load · ${clock}` : `${formatAt(commit.start)} after load`],
+              ['Started', startedText(ctx, commit.start, clock)],
               ['Render time', formatMs(commit.duration)],
               interaction && [
                 'During',

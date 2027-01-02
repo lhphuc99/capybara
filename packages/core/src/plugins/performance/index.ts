@@ -1,4 +1,4 @@
-import { PERF_MAX_MONITOR_MS, type PerfCommit, type PerfEnvPayload, type PerformanceCommands } from '@capybara-devtools/protocol';
+import { PERF_MAX_MONITOR_MS, type PerfCommit, type PerfEnvPayload, type PerformanceCommands, type PerfSamplesPayload } from '@capybara-devtools/protocol';
 import { getActiveClient, type Plugin, type PluginContext } from '../../client.js';
 import { awaitFrameworks, type FrameworkLoader } from './await-frameworks.js';
 import type { FrameworkReader } from './frameworks.js';
@@ -8,6 +8,7 @@ import { watchRenders } from './renders.js';
 
 export { readFrameworks, type FrameworkHost, type FrameworkReader } from './frameworks.js';
 export { observePerformance, type ObserveOptions, type PerfCollector, type PerfCollectorKind, type PerfEmit, type WebVitalsLike } from './observe.js';
+export { appStart, observeNative, type NativeObserveOptions, type RawEvents } from './native.js';
 export { timeTasks } from './tasks.js';
 export { sampleStacks, type SamplerOptions, type StackSampler } from './profile.js';
 
@@ -33,6 +34,10 @@ export interface PerformancePlatform {
   frameworks?: FrameworkLoader;
   /** Starts sampling numbers for `monitor` until `stop`. */
   monitor?: () => { read(): Record<string, number>; stop(): void };
+  /** Whose numbers `monitor` reads. Default `page`. */
+  samples?: PerfSamplesPayload['source'];
+  /** What to say about the measuring from the start, e.g. what this app's runtime lacks. */
+  notes?: () => string[];
   highlight?: (selector: string) => boolean;
   entryTypes?: () => string[];
   timeOrigin?: () => number | undefined;
@@ -60,6 +65,7 @@ const PROFILE_CHECK_MS = 5_000;
 export function performancePlugin(options: PerformancePluginOptions, platform: PerformancePlatform): Plugin {
   let ctx: PluginContext | undefined;
   let env: PerfEnvPayload = { source: 'sdk', build: platform.build };
+  const samplesOf = platform.samples ?? 'page';
   let until = 0;
   let sampler: StackSampler | undefined;
   let monitorSampler: { read(): Record<string, number>; stop(): void } | undefined;
@@ -81,7 +87,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
   const sample = () => {
     if (!monitorSampler || Date.now() > until) return stopSampling();
     try {
-      ctx?.emit('perf.samples', { source: 'page', samples: [{ t: Date.now(), values: monitorSampler.read() }] });
+      ctx?.emit('perf.samples', { source: samplesOf, samples: [{ t: Date.now(), values: monitorSampler.read() }] });
     } catch {
       stopSampling();
     }
@@ -121,6 +127,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
         ...(platform.timeOrigin?.() !== undefined && { timeOrigin: platform.timeOrigin?.() }),
         ...(platform.entryTypes && { entryTypes: platform.entryTypes() }),
         ...(platform.background?.() && { background: true as const }),
+        ...(platform.notes && platform.notes().length > 0 && { notes: platform.notes() }),
       });
 
       let emit: PerfEmit = context.emit;

@@ -4,6 +4,7 @@ import { DevSettings, NativeModules, Platform } from 'react-native';
 import { errorUtilsPlugin } from './errors.js';
 import { imagesPlugin } from './images.js';
 import { mockAnswers } from './mock-xhr.js';
+import { reactNativePerformance } from './performance.js';
 import { devToolSockets, hostFromUrl, portFromUrl } from './host.js';
 
 export const SDK_VERSION = '0.11.1';
@@ -27,6 +28,7 @@ export interface InitOptions extends CommonInitOptions {
 
 export function init(options: InitOptions = {}): CapybaraClient | undefined {
   const answers = mockAnswers();
+  const measures = () => (options.performance === false ? undefined : reactNativePerformance(!__DEV__));
   // Release builds set __DEV__ to false.
   return initClient(options, !__DEV__, () => ({
     host: defaultHost(),
@@ -44,6 +46,7 @@ export function init(options: InitOptions = {}): CapybaraClient | undefined {
     reload: reloader(),
     ...(answers && { mocks: { answers: () => answers } }),
     images: images(),
+    performance: measures(),
     // Only Hermes needs it: JavaScriptCore, which older apps run, formats stacks cheaply enough.
     ...(isHermes() && { stackKeyer: hermesKeyer }),
   }));

@@ -1,4 +1,4 @@
-import { inNavigation, inpInteraction, perfAppKey, perfRow, wholePage, type PerfBaseline, type PerfMetricName, type PerfNavigationView, type PerfSlice } from '@capybara-devtools/protocol';
+import { inNavigation, inpInteraction, nativeApp, perfAppKey, perfEnv, perfRow, wholePage, type PerfBaseline, type PerfMetricName, type PerfNavigationView, type PerfSlice, withRequests } from '@capybara-devtools/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { BackChip } from '../components/BackChip';
 import { SearchInput } from '../components/SearchInput';
@@ -36,6 +36,12 @@ const VIEWS: Array<{ id: View; label: string }> = [
   { id: 'renders', label: 'Renders' },
   { id: 'recordings', label: 'Recordings' },
 ];
+
+/** An app has no layout shifts, a Flutter app no presses, marks or React renders either; and what an app calls the others. */
+const APP_VIEWS: Record<NonNullable<PerfContext['app']>, { without: View[]; labels: Partial<Record<View, string>> }> = {
+  'react-native': { without: ['shifts'], labels: { interactions: 'Presses', frames: 'Long tasks', resources: 'Requests' } },
+  flutter: { without: ['shifts', 'interactions', 'timings', 'renders'], labels: { frames: 'Late frames', resources: 'Requests' } },
+};
 
 const PLACEHOLDERS: Record<View, string> = {
   overview: 'Filter by URL, selector, component or mark',
@@ -99,8 +105,13 @@ export function PerformancePanel({ session }: { session: SessionState }) {
 
 function PerformanceTab({ session }: { session: SessionState }) {
   const sessionId = session.meta.info.id;
-  const slice = session.perf;
-  const [view, setView] = useState<View>(initialView);
+  const app = nativeApp(session.meta.info);
+  const { perf, network } = session;
+  const slice = useMemo(() => (app ? withRequests(perf, network) : perf), [app, perf, network]);
+  const [chosenView, setView] = useState<View>(initialView);
+  const views = VIEWS.filter(({ id }) => !app || !APP_VIEWS[app].without.includes(id));
+  // The view chosen last may be one this app has not.
+  const view = views.some(({ id }) => id === chosenView) ? chosenView : 'overview';
   const [query, setQuery] = useKept('performance:query', '');
   const [filters, setFilters] = useKept<Filters>('performance:filters', FILTERS);
   const chosen = ofSession(sessionId, 'performance');
@@ -108,7 +119,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
   const [selection, setSelection] = useKept<{ view: View; key: string; jumped?: true } | null>(`${chosen}:selected`, null);
   const [metric, setMetric] = useKept<PerfMetricName | null>(`${chosen}:metric`, null);
 
-  useEffect(() => writePref(VIEW_KEY, view), [view]);
+  useEffect(() => writePref(VIEW_KEY, chosenView), [chosenView]);
 
   // Everything since the page loaded unless a route was picked: a slow click that changes the route stays in view.
   const picked = slice.navigations.find((navigation) => navigation.id === chosenId);
@@ -118,7 +129,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
   const selectedKey = selection?.view === view ? selection.key : null;
   const matcher = useMemo(() => makeMatcher(query), [query]);
   const lists = useNavigationLists(slice, picked);
-  const env = slice.env.sdk ?? slice.env.chrome;
+  const env = perfEnv(slice);
   const pageHost = splitUrl(session.meta.info.url ?? navigation?.url ?? '').host || undefined;
 
   const inp = navigation?.metrics.INP;
@@ -127,6 +138,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
   const baseline = useStore((state) => state.baselines[perfAppKey(session.meta.info)]);
   const ctx: PerfContext = {
     sessionId,
+    ...(app && { app }),
     session,
     connected: session.meta.connected,
     slice,
@@ -223,7 +235,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
             onChange={(value) => set('interactions', value)}
             options={[
               ['all', 'All', lists.interactions.length],
-              ['click', INTERACTION_LABELS.click, lists.interactions.filter((entry) => interactionMatches(entry, 'click')).length],
+              ['click', app ? 'Touches' : INTERACTION_LABELS.click, lists.interactions.filter((entry) => interactionMatches(entry, 'click')).length],
               ['key', INTERACTION_LABELS.key, lists.interactions.filter((entry) => interactionMatches(entry, 'key')).length],
               ['slow', INTERACTION_LABELS.slow, lists.interactions.filter((entry) => interactionMatches(entry, 'slow')).length],
             ]}
@@ -293,20 +305,21 @@ function PerformanceTab({ session }: { session: SessionState }) {
         {view === 'resources' && (
           <Order value={filters.resourceOrder} onChange={(value) => set('resourceOrder', value)} options={[['time', 'In order'], ['slowest', 'Slowest first']]} />
         )}
-        {view === 'overview' && navigation && <span className="note">{navigationNote(navigation, env?.timeOrigin, session, picked ? 0 : slice.navigations.length - 1)}</span>}
+        {view === 'overview' && navigation && !app && <span className="note">{navigationNote(navigation, env?.timeOrigin, session, picked ? 0 : slice.navigations.length - 1)}</span>}
         <ConditionsToggle session={session} />
         <ReloadButton session={session} />
-        <BaselineButton sessionId={sessionId} baseline={baseline} />
-        <button type="button" className="btn" onClick={() => clearPerformance(sessionId)} disabled={recorded === 0} title="Clear what was recorded, to measure again after a change. Web Vitals stay until the page reloads.">
+        {/* Of a Flutter app no presses are known, which a baseline is of. */}
+        {app !== 'flutter' && <BaselineButton sessionId={sessionId} baseline={baseline} />}
+        <button type="button" className="btn" onClick={() => clearPerformance(sessionId)} disabled={recorded === 0} title={`Clear what was recorded, to measure again after a change.${app ? '' : ' Web Vitals stay until the page reloads.'}`}>
           Clear
         </button>
       </div>
       <ConditionsBar session={session} />
       <div className="pf-subbar">
         <div className="subtabs" role="tablist" aria-label="Performance">
-          {VIEWS.map(({ id, label }) => (
+          {views.map(({ id, label }) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={view === id} onClick={() => openView(id)}>
-              {label}
+              {(app && APP_VIEWS[app].labels[id]) ?? label}
               {counts[id] ? <span className="count">{counts[id]!.toLocaleString('en-US')}</span> : null}
             </button>
           ))}
@@ -377,9 +390,10 @@ function ReloadButton({ session }: { session: SessionState }) {
       showToast(error instanceof Error ? error.message : String(error), 'error');
     }
   };
+  const what = nativeApp(session.meta.info) ? 'app' : 'page';
   return (
-    <button type="button" className="btn" title="Reload the page to measure it from its start; the tabs follow it" onClick={() => void reload()}>
-      Reload page
+    <button type="button" className="btn" title={`Reload the ${what} to measure it from its start; the tabs follow it`} onClick={() => void reload()}>
+      Reload {what}
     </button>
   );
 }
@@ -405,7 +419,7 @@ function BaselineButton({ sessionId, baseline }: { sessionId: string; baseline: 
       aria-pressed={baseline !== undefined}
       title={
         baseline
-          ? `Comparing with what ${pathOf(baseline.url) || 'the page'} measured at ${formatTime(baseline.at)}: ${vitals} Web Vitals and ${baseline.interactions.length} interactions. Click to stop comparing.`
+          ? `Comparing with what ${pathOf(baseline.url) || 'the app'} measured at ${formatTime(baseline.at)}: ${vitals > 0 ? `${vitals} Web Vitals and ` : ''}${baseline.interactions.length} interactions. Click to stop comparing.`
           : 'Keep what is measured now, to compare with after you change the code'
       }
       onClick={() => void act()}

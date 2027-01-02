@@ -7,7 +7,7 @@ import { TimingSteps, timingSummary } from '../network/TimingTab';
 import { reveal } from '../../reveal';
 import { Duration, Legend, WaterfallAxis, WaterfallBar, type Mark } from './charts';
 import { PerfList } from './PerfList';
-import { DetailHead, KeyValues, Split, clockOf, filtered, type PerfContext } from './shared';
+import { DetailHead, KeyValues, Split, clockOf, filtered, startedText, type PerfContext } from './shared';
 
 export type ResourceFilter = 'all' | 'fetch' | 'script' | 'css' | 'img' | 'other';
 export type ResourceOrder = 'time' | 'slowest';
@@ -137,7 +137,9 @@ export function ResourcesView({
         <EmptyMessage title={all.length === 0 ? 'No resources' : 'No resources match'}>
           <p>
             {all.length === 0
-              ? 'What the page loads (scripts, styles, images and requests) shows up here.'
+              ? ctx.app
+                ? 'The app’s requests show up here, on the same clock as its presses and renders.'
+                : 'What the page loads (scripts, styles, images and requests) shows up here.'
               : hidden > 0 && items.length === 0 && filter === 'all' && !ctx.matcher
                 ? `All ${hidden} are dev-server modules, which are hidden.`
                 : 'Change the filter to see the others.'}
@@ -208,7 +210,7 @@ function ResourceDetail({ ctx, entry, lcp, onClose }: { ctx: PerfContext; entry:
               entry.transfer !== undefined && ['Transferred', entry.transfer === 0 ? 'nothing, from a cache' : formatBytes(entry.transfer)],
               entry.size !== undefined && ['Size', formatBytes(entry.size)],
               entry.renderBlocking && ['Render-blocking', 'yes: the page did not paint until it was in'],
-              ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
+              ['Started', startedText(ctx, entry.start, clock)],
               entry.dev && ['Dev server', 'a module the dev server serves one by one; a build bundles it'],
             ]}
           />

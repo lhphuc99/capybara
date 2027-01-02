@@ -1,5 +1,6 @@
 import {
   PERF_INSIGHT_METRIC,
+  pressedAgain,
   PERF_INSIGHT_NAMES,
   baselineMetric,
   insightRule,
@@ -21,6 +22,8 @@ import { resourceKey } from './Resources';
 import { shiftKey } from './Shifts';
 import { HighlightButton, type PerfContext, type View } from './shared';
 import { PlaceLink } from '../../source/Source';
+
+const GROUP_LABELS: Partial<Record<PerfInsight['group'], string>> = { load: 'Load', press: 'Press', start: 'Start', frames: 'Frames' };
 
 const VIEW_LABELS: Record<PerfInsightEvidence['view'], string> = {
   interactions: 'Interactions',
@@ -97,9 +100,9 @@ function CheckAgain({ ctx }: { ctx: PerfContext }) {
 }
 
 export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
-  const { slice, navigation, env, pageUrl, baseline, sessionId } = ctx;
+  const { slice, navigation, env, pageUrl, baseline, sessionId, app } = ctx;
   const production = env?.build === 'production';
-  const { insights, skipped } = useMemo(() => perfInsights({ slice, navigation, production, pageUrl }), [slice, navigation, production, pageUrl]);
+  const { insights, skipped } = useMemo(() => perfInsights({ slice, navigation, production, pageUrl, ...(app && { app }) }), [slice, navigation, production, pageUrl, app]);
   const [open, setOpen] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const places = useMemo(() => insights.map((insight) => insight.source), [insights]);
@@ -108,11 +111,13 @@ export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
   const fixed = resolvedInsights(baseline?.insights, insights).filter((id) => {
     const rule = insightRule(id);
     if (!rule || !baseline || !ctx.wholePage) return false;
-    const now = baselineMetric(slice, baseline, { id: sessionId, url: pageUrl }, PERF_INSIGHT_METRIC[rule]);
+    const metric = PERF_INSIGHT_METRIC[rule];
+    if (app || !metric) return pressedAgain(slice, id);
+    const now = baselineMetric(slice, baseline, { id: sessionId, url: pageUrl }, metric);
     return now !== undefined && 'value' in now;
   });
   if (insights.length === 0 && fixed.length === 0) {
-    if (slice.navigations.length === 0) return null;
+    if (slice.navigations.length === 0 && !app) return null;
     return (
       <section className="pf-panel pf-fix">
         <div className="pf-panel-head">
@@ -146,7 +151,7 @@ export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
           return (
             <div key={insight.id} className={`pf-fix-row${expanded ? ' open' : ''}`}>
               <button type="button" className="pf-fix-head" aria-expanded={expanded} onClick={() => setOpen(expanded ? '' : insight.id)}>
-                <span className={`pf-tag pf-fix-metric ${tone}`}>{insight.group === 'load' ? 'Load' : insight.group}</span>
+                <span className={`pf-tag pf-fix-metric ${tone}`}>{GROUP_LABELS[insight.group] ?? insight.group}</span>
                 <span className="pf-fix-title">{insight.title}</span>
                 <span className="pf-fix-stake">{stakeText(insight.stake)}</span>
               </button>
@@ -174,7 +179,7 @@ export function InsightsPanel({ ctx }: { ctx: PerfContext }) {
           );
         })}
       {!collapsed && skipped.length > 0 && (
-        <p className="note pf-fix-note">Not checked on a development build, where they would only describe the dev server: {skipped.map((rule) => PERF_INSIGHT_NAMES[rule]).join(', ')}.</p>
+        <p className="note pf-fix-note">Not checked on a development build, where they would only describe {app ? 'that build' : 'the dev server'}: {skipped.map((rule) => PERF_INSIGHT_NAMES[rule]).join(', ')}.</p>
       )}
       {fixed.length > 0 && (
         <p className="pf-fix-note pf-fix-fixed">

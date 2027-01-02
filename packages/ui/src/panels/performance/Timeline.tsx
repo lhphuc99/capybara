@@ -51,6 +51,11 @@ const KIND_LABELS: Record<Exclude<TimelineLaneKind, 'resources'>, string> = {
   changes: 'Actions',
   errors: 'Errors',
 };
+/** What an app calls its lanes; `''` for one it can have nothing in. */
+const APP_LANES: Record<NonNullable<PerfContext['app']>, Partial<Record<TimelineLaneKind, string>>> = {
+  'react-native': { frames: 'Long tasks', interactions: 'Presses', shifts: '' },
+  flutter: { frames: 'Late frames', interactions: '', shifts: '', commits: '', timings: '' },
+};
 const GROUP_LABELS: Record<TimelineResourceGroup, string> = {
   script: 'Scripts',
   style: 'Stylesheets',
@@ -67,7 +72,7 @@ const isEventLane = (kind: TimelineLaneKind): kind is EventLane => kind === 'cha
 /** Room a name needs to its next neighbour, in percent of the lane. */
 const NAME_MIN = 9;
 const LIGHT = new Set<ChartColor>(['l', 'n']);
-const MARK_LABELS: Record<TimelineMark['name'], string> = { TTFB: 'TTFB', FCP: 'FCP', LCP: 'LCP', DOMContentLoaded: 'DCL', Load: 'Load', Route: 'Route' };
+const MARK_LABELS: Record<TimelineMark['name'], string> = { TTFB: 'TTFB', FCP: 'FCP', LCP: 'LCP', DOMContentLoaded: 'DCL', Load: 'Load', Route: 'Route', JavaScript: 'JS', 'First render': 'First render' };
 const VIEWS: Partial<Record<TimelineLaneKind, [View, string]>> = {
   resources: ['resources', 'Resources'],
   frames: ['frames', 'Frames'],
@@ -81,7 +86,7 @@ const ROW = 16;
 const LABEL_MIN = 4;
 /** Labels of milestones closer than this, in percent, would overlap: the less telling one is left out. */
 const MARK_GAP = 3.5;
-const MARK_ORDER: TimelineMark['name'][] = ['LCP', 'FCP', 'TTFB', 'Route', 'Load', 'DOMContentLoaded'];
+const MARK_ORDER: TimelineMark['name'][] = ['LCP', 'FCP', 'First render', 'TTFB', 'JavaScript', 'Route', 'Load', 'DOMContentLoaded'];
 /** Keys that move the window while a box or button of the timeline has focus. */
 const KEYS: Record<string, TimelineWindowAction> = { '+': { zoom: 2 }, '=': { zoom: 2 }, '-': { zoom: 0.5 }, ArrowLeft: { pan: -0.25 }, ArrowRight: { pan: 0.25 }, '0': 'loaded' };
 /** Long frames and interactions at least this long stand out, as the rest of the tab rates them. */
@@ -94,7 +99,8 @@ interface Picked {
   entry: TimelineEntry;
 }
 
-function laneLabel(lane: TimelineLane): string {
+function laneLabel(lane: TimelineLane, app?: PerfContext['app']): string {
+  if (app && lane.kind !== 'resources' && APP_LANES[app][lane.kind]) return APP_LANES[app][lane.kind]!;
   return lane.kind === 'resources' ? (lane.group ? GROUP_LABELS[lane.group] : 'Resources') : KIND_LABELS[lane.kind];
 }
 
@@ -161,10 +167,10 @@ function boxLabel(kind: TimelineLaneKind, item: TimelineItem, pageHost: string |
   }
 }
 
-function boxTitle(lane: TimelineLane, item: TimelineItem, label: string): string {
+function boxTitle(lane: TimelineLane, item: TimelineItem, label: string, app?: PerfContext['app']): string {
   const when = item.to - item.from >= 1 ? `${formatMs(item.from)} – ${formatMs(item.to)}` : formatMs(item.from);
-  if (!item.entry) return `${item.count} ${laneLabel(lane).toLowerCase()} · ${when} · select to zoom in`;
-  const what = label || laneLabel(lane);
+  if (!item.entry) return `${item.count} ${laneLabel(lane, app).toLowerCase()} · ${when} · select to zoom in`;
+  const what = label || laneLabel(lane, app);
   return `${what} · ${when}${item.muted ? ' · right after input, not counted in CLS' : ''}`;
 }
 
@@ -239,7 +245,8 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
     return () => root.removeEventListener('keydown', onKey);
   }, [timeline, setWin]);
 
-  if (slice.navigations.length === 0) {
+  // An app read from outside says nothing of its start, and has a timeline all the same.
+  if (slice.navigations.length === 0 && !ctx.app) {
     return (
       <div className="pf-tl">
         <p className="note">No page load measured yet: the timeline starts when a page with Capybara loads.</p>
@@ -248,6 +255,7 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
   }
 
   const { from, to } = timeline;
+  const lanes = timeline.lanes.filter((lane) => !ctx.app || APP_LANES[ctx.app][lane.kind] !== '');
   const span = Math.max(to - from, 1);
   const pct = (value: number) => ((value - from) / span) * 100;
   const go = (action: TimelineWindowAction) => setWin(timelineWindow(timeline, action));
@@ -280,6 +288,7 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
   };
   const unsupported = (lane: TimelineLane): string | undefined => {
     if (lane.items.length > 0) return undefined;
+    if (ctx.app) return undefined;
     if (lane.kind === 'frames' && !supports(ctx, 'long-animation-frame')) return 'This browser does not report long frames';
     if (lane.kind === 'shifts' && !supports(ctx, 'layout-shift')) return 'This browser does not report layout shifts';
     return undefined;
@@ -300,8 +309,8 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
     <div className="pf-tl" ref={rootRef}>
       <div className="pf-tl-bar">
         <span className="pf-tl-seg">
-          <button type="button" aria-pressed={loaded} onClick={() => go('loaded')} title="From the start to just after the page finished loading (0)">
-            Load
+          <button type="button" aria-pressed={loaded} onClick={() => go('loaded')} title={ctx.app ? 'From the start to just after the first render (0)' : 'From the start to just after the page finished loading (0)'}>
+            {ctx.app ? 'Start' : 'Load'}
           </button>
           <button type="button" aria-pressed={all} onClick={() => go('all')}>
             All · {tickText(timeline.end - timeline.start, timeline.end - timeline.start)}
@@ -337,12 +346,12 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
             </span>
           ))}
         </div>
-        {timeline.lanes.map((lane) => {
+        {lanes.map((lane) => {
           const id = `${lane.kind}${lane.group ?? ''}`;
           const note = unsupported(lane);
           return [
             <span key={`${id}-label`} className="pf-lane-label">
-              {laneLabel(lane)}
+              {laneLabel(lane, ctx.app)}
               {lane.total > 1 ? <span className="pf-tl-count">{lane.total.toLocaleString('en-US')}</span> : null}
             </span>,
             <div key={id} className="pf-lane pf-tl-lane" style={{ height: Math.max(lane.rows, 1) * ROW + 6 }}>
@@ -357,7 +366,7 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
                   // Several drawn as one are a bar as long as they took; one is a mark, named where there is room.
                   const room = item.count > 1 ? 0 : next - left;
                   const label = boxLabel(lane.kind, item, pageHost, requestOf);
-                  const title = boxTitle(lane, item, label);
+                  const title = boxTitle(lane, item, label, ctx.app);
                   const classes = [`of-${lane.kind}`, item.dim && 'dim', item.count > 1 && 'merged', picked?.entry === item.entry && item.entry && 'chosen'].filter(Boolean).join(' ');
                   const place = item.count > 1 ? { left: `min(${left}%, calc(100% - 5px))`, width: `max(5px, ${pct(item.to) - left}%)` } : { left: `min(${left}%, calc(100% - 9px))`, maxWidth: `max(9px, ${room}%)` };
                   return (
@@ -377,7 +386,7 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
                   .filter(Boolean)
                   .join(' ');
                 const label = boxLabel(lane.kind, item, pageHost, requestOf);
-                const title = boxTitle(lane, item, label);
+                const title = boxTitle(lane, item, label, ctx.app);
                 return (
                   <button
                     key={`${item.from}:${item.row}:${item.count}`}
@@ -434,8 +443,9 @@ function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picke
     }
     case 'frames': {
       const frame = entry as PerfFrameEntry;
-      title = `Long frame · ${formatMs(frame.duration)}`;
-      detail = frame.type === 'loaf' ? `blocking ${formatMs(frame.blocking)} · ${frame.scripts.length} ${frame.scripts.length === 1 ? 'script' : 'scripts'}` : 'long task';
+      title = `${frame.type === 'flutter' ? 'Late frame' : frame.type === 'longtask' ? 'Long task' : 'Long frame'} · ${formatMs(frame.duration)}`;
+      if (frame.type === 'flutter') detail = `build ${formatMs(frame.build)} · raster ${formatMs(frame.raster)}`;
+      else detail = frame.type === 'loaf' ? `blocking ${formatMs(frame.blocking)} · ${frame.scripts.length} ${frame.scripts.length === 1 ? 'script' : 'scripts'}` : 'on the JavaScript thread';
       break;
     }
     case 'shifts': {
@@ -447,7 +457,7 @@ function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picke
     case 'interactions': {
       const interaction = entry as PerfInteractionEntry;
       title = `${interaction.type} · ${targetLabel(interaction.target)}`;
-      detail = `${formatMs(interaction.duration)} to the next paint · processing ${formatMs(interaction.processing)}`;
+      detail = `${formatMs(interaction.duration)} to the ${ctx.app ? 'views being mounted' : 'next paint'} · processing ${formatMs(interaction.processing)}`;
       break;
     }
     case 'commits': {

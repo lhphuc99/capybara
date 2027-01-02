@@ -5,7 +5,7 @@ import { collectorSource } from './chrome-collector.js';
 import { findBrowsers, launchBrowser, reuseBrowser, type Browser } from './chrome-launch.js';
 import { PageWatcher, type PageHost } from './chrome-page.js';
 import { capybaraDataDir, chromeProfileDir } from './data-dir.js';
-import type { RecordingHost } from './chrome-record.js';
+import type { RecordingHost } from './recorder.js';
 import { debug } from './debug.js';
 import { CdpClient, openCdpSocket, type CallOptions, type CdpEvent } from './metro-debugger.js';
 import type { ChromeControl, JoinOptions, PerfControl, SessionSink } from './server.js';

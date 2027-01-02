@@ -66,6 +66,8 @@ async function fixture(options: {
       return timer;
     },
     clearInterval: (timer: ReturnType<typeof setInterval>) => { clearInterval(timer); runtimeTimers.delete(timer); },
+    setTimeout: (fn: () => void, delay: number) => setTimeout(fn, Math.min(delay ?? 0, 20)),
+    clearTimeout,
   });
   cleanups.push(() => { for (const timer of runtimeTimers) clearInterval(timer); });
   const handles = new Map<string, unknown>();
@@ -139,6 +141,9 @@ async function fixture(options: {
         const body = bodies.get(params.requestId);
         if (body) reply(ws, id, body);
         else ws.send(JSON.stringify({ id, error: { message: 'Body evicted' } }));
+        return;
+      } else if (method === 'Runtime.getHeapUsage') {
+        reply(ws, id, { usedSize: 6_000_000, totalSize: 12_000_000 });
         return;
       } else if (method === 'Runtime.releaseObject') {
         handles.delete(params.objectId);
@@ -612,6 +617,51 @@ describe('Metro discovery and CDP event relay', () => {
     expect(f.run('globalThis.WebSocket === WebSocket')).toBe(true);
     // Sent once the app has answered the stop evaluation.
     await until(() => expect(f.commands.some((c) => c.method === 'Runtime.removeBinding')).toBe(true));
+  });
+
+  it('measures presses and long tasks of an app without the SDK, samples its memory while watched, and leaves the app as it was', async () => {
+    const f = await fixture();
+    f.run(`
+      let now = 50_000;
+      const observers = [];
+      globalThis.__DEV__ = true;
+      globalThis.__BUNDLE_START_TIME__ = 40_050;
+      globalThis.performance = { now: () => now, rnStartupTiming: { startTime: 40_000, endTime: 40_300 }, mark: (name) => ({ name, startTime: now }) };
+      globalThis.PerformanceObserver = class {
+        static supportedEntryTypes = ['event', 'longtask'];
+        constructor(callback) { this.callback = callback; }
+        observe({ type }) { this.type = type; observers.push(this); }
+        disconnect() { observers.splice(observers.indexOf(this), 1); }
+      };
+      const touches = { listeners: new Set(), addListener(name, listener) { const one = { name, listener }; this.listeners.add(one); return { remove: () => this.listeners.delete(one) }; } };
+      // Not loaded until the first touch, as React Native leaves it.
+      modules.set(9, { isInitialized: false, verboseName: 'node_modules/react-native/Libraries/Core/RawEventEmitter.js', publicModule: { exports: {} } });
+      globalThis.__r = Object.assign((id) => (id === 9 ? { default: touches } : undefined), { getModules: () => modules });
+      const touch = (name, timestamp) => { for (const one of touches.listeners) if (one.name === name) one.listener({ nativeEvent: { timestamp, target: 7, identifier: 0, pageX: 1, pageY: 1 } }); };
+      const entry = (type, one) => { for (const observer of [...observers]) if (observer.type === type) observer.callback({ getEntries: () => [one] }); };
+    `);
+    f.start();
+    const perf = (kind: string) => f.events().filter((e: any) => e.kind === kind);
+    await until(() => expect(perf('perf.env')).toHaveLength(1));
+    expect(perf('perf.env')[0].payload).toMatchObject({ source: 'metro', build: 'development', entryTypes: ['event', 'longtask'] });
+    expect(perf('perf.env')[0].payload.notes[0]).toContain('without the SDK');
+    f.run(`
+      touch('topTouchStart', 50_000); now = 50_080; touch('topTouchEnd', 50_080);
+      entry('event', { name: 'touchend', startTime: 50_080, duration: 340, processingStart: 50_081, processingEnd: 50_381 });
+      entry('longtask', { startTime: 50_081, duration: 320 });
+      now = 50_500;
+    `);
+    await until(() => expect(perf('perf.interaction')).toHaveLength(1));
+    expect(perf('perf.interaction')[0]).toMatchObject({ mono: 10_500, payload: { type: 'press', start: 10_080, duration: 340, processing: 300 } });
+    expect(perf('perf.frame')[0].payload).toEqual({ type: 'longtask', start: 10_081, duration: 320 });
+
+    const sessionId = f.sessions()[0].session.info.id;
+    f.viewer.send(JSON.stringify({ t: 'command', id: 'watch', sessionId, plugin: 'performance', method: 'monitor', params: { ttl: 300 } }));
+    await until(() => expect(perf('perf.samples')).toHaveLength(1));
+    expect(perf('perf.samples')[0].payload).toMatchObject({ source: 'hermes', samples: [{ values: { jsHeap: 6_000_000, jsHeapTotal: 12_000_000 } }] });
+    f.stop();
+    await until(() => expect(f.run('globalThis.__CAPYBARA_PERF_TRACKER_V1__')).toBeUndefined());
+    expect(f.run('observers.length + touches.listeners.size')).toBe(0);
   });
 
   it('routes storage commands from the viewer to the app through CDP, writes included', async () => {

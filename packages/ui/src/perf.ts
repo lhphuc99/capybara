@@ -1,8 +1,10 @@
 import {
   METRIC_THRESHOLDS,
-  isFlutterSession,
+  METRO_SDK,
   isNewerVersion,
   looksMinified,
+  nativeApp,
+  perfEnv,
   rateMetric,
   wholePage,
   type PerfCommitEntry,
@@ -134,11 +136,12 @@ export function rateInteraction(duration: number): PerfRating {
 }
 
 /** The phases of an interaction, as INP splits it. */
-export function interactionParts(entry: { inputDelay: number; processing: number; presentation: number }): Part[] {
+export function interactionParts(entry: { type?: string; inputDelay: number; processing: number; presentation: number }): Part[] {
   return [
     { label: 'Input delay', value: entry.inputDelay, color: 4 },
     { label: 'Processing', value: entry.processing, color: 1 },
-    { label: 'Presentation delay', value: entry.presentation, color: 2 },
+    // A React Native press ends with its views mounted, which their drawing follows.
+    { label: entry.type === 'press' || entry.type === 'key' ? 'Rendering and mounting' : 'Presentation delay', value: entry.presentation, color: 2 },
   ];
 }
 
@@ -216,6 +219,8 @@ export function navigationLabel(navigation: PerfNavigationView): string {
       return `Reload of ${where}`;
     case 'prerender':
       return `Prerendered ${where}`;
+    case 'startup':
+      return 'App start';
     case 'back-forward':
       return `Back to ${where}`;
     default:
@@ -244,6 +249,7 @@ export function perfBadge(slice: PerfSlice): { total: number; alerts: number } {
 /** The first SDK release with the performance plugin; every Capybara npm package shares its version. */
 const PERF_SDK_VERSION = '0.9.0';
 
+/** `react-native`: an app whose SDK measures nothing yet; `flutter`: one that has drawn no frame since Capybara reads it. */
 export type PerfAvailability = 'ready' | 'waiting' | 'old-sdk' | 'off' | 'react-native' | 'flutter';
 
 /**
@@ -253,9 +259,10 @@ export type PerfAvailability = 'ready' | 'waiting' | 'old-sdk' | 'off' | 'react-
 export function perfAvailability(info: SessionInfo, slice: PerfSlice, serverVersion?: string): PerfAvailability {
   const { interactions, shifts, frames, resources, timings, commits, navigations } = slice;
   if (navigations.length + interactions.length + shifts.length + frames.length + resources.length + timings.length + commits.length > 0) return 'ready';
-  if (isFlutterSession(info)) return 'flutter';
-  if (info.platform !== 'web') return 'react-native';
-  if (slice.env.sdk || info.plugins?.includes('performance')) return 'waiting';
+  const app = nativeApp(info);
+  if (app === 'flutter') return app;
+  if (perfEnv(slice) || info.plugins?.includes('performance')) return 'waiting';
+  if (app) return info.sdk.name === METRO_SDK ? 'waiting' : app;
   const outdated = isNewerVersion(PERF_SDK_VERSION, info.sdk.version) && (serverVersion === undefined || isNewerVersion(serverVersion, info.sdk.version));
   return outdated || !info.plugins ? 'old-sdk' : 'off';
 }
@@ -292,6 +299,8 @@ export function targetLabel(target: PerfTarget | undefined): string {
   if (last.includes('#')) return last.replace(NTH, '');
   if (target.text) {
     const tag = last.replace(/[.:[].*$/, '');
+    // An app's control is a component, and what it says tells more than that it is a Pressable.
+    if (/^[A-Z]/.test(tag)) return `“${target.text}”`;
     return `${tag === 'a' ? 'link' : tag} “${target.text}”`;
   }
   return selectorLabel(target.selector);
@@ -330,6 +339,15 @@ export function readableName(name: string | undefined, production: boolean): str
 
 /** Where a frame's time went, from Long Animation Frame timings: tasks, then animation frame callbacks, then rendering. */
 export function frameParts(frame: PerfFrameEntry): Part[] {
+  if (frame.type === 'flutter') {
+    const { build, raster, duration } = frame;
+    return [
+      { label: 'Build', value: build, color: 1 },
+      { label: 'Raster', value: raster, color: 2 },
+      // Waiting for the UI thread to begin, and for the raster thread to get to it.
+      { label: 'Waiting', value: Math.max(0, duration - build - raster), color: 'l' },
+    ];
+  }
   if (frame.type !== 'loaf') return [{ label: 'Long task', value: frame.duration, color: 'n' }];
   const end = frame.start + frame.duration;
   const renderStart = frame.renderStart && frame.renderStart > frame.start ? Math.min(frame.renderStart, end) : end;
@@ -353,7 +371,7 @@ export function shiftSearchText(entry: PerfShiftEntry): string {
 }
 
 export function frameSearchText(entry: PerfFrameEntry): string {
-  if (entry.type !== 'loaf') return 'longtask';
+  if (entry.type !== 'loaf') return entry.type === 'flutter' ? 'frame build raster' : 'long task';
   return entry.scripts.map((script) => `${script.invoker} ${script.fn ?? ''} ${script.url ?? ''}`).join(' ');
 }
 

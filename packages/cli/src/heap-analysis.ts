@@ -111,12 +111,28 @@ function tally(into: Map<string, { count: number; self: number }>, name: string,
 function className(heap: HeapFile, index: number): string {
   const node = index * heap.nodeFields;
   const type = heap.nodeTypes[heap.nodes[node + heap.at.type]!] ?? 'unknown';
+  if (heap.hermes && (type === 'object' || type === 'native' || type === 'array')) return cut(hermesClass(type, heap.strings[heap.nodes[node + heap.at.name]!] ?? ''));
   if (type === 'object' || type === 'native' || type === 'synthetic') {
     const name = heap.strings[heap.nodes[node + heap.at.name]!] || '(unnamed)';
     // An element is named with its attributes: as a class of objects, by its tag.
     return cut(/^<[\w-]+(?= )/.test(name) ? `${/^<[\w-]+/.exec(name)![0]}>` : name);
   }
   return type === 'concatenated string' || type === 'sliced string' ? '(string)' : `(${type})`;
+}
+
+/** What Hermes keeps in its heap for itself, beside the app's objects. */
+const HERMES_OWN = /^(?:HiddenClass|DictPropertyMap|Environment|HashMapEntry|PropertyAccessor|FinalizableNativeFunction|NativeFunction|NativeState|Domain|BoxedDouble|DecoratedObject|.*::.*|\(.*)$/;
+
+/**
+ * Hermes names an object made by no constructor by its first properties, `JSObject(id, name, price)`, which tells more
+ * than `Object`; and its own things like objects of the app.
+ */
+function hermesClass(type: string, name: string): string {
+  if (type !== 'object' || HERMES_OWN.test(name)) return name.startsWith('(') ? name : `(${name})`;
+  const shape = /^JSObject\((.*)\)$/.exec(name)?.[1];
+  if (shape === 'Dictionary') return 'Object';
+  if (shape !== undefined) return `{${shape}}`;
+  return name.replace(/^JS(?=Object|Array|Error|Date|RegExp|Map|Set|WeakMap|WeakSet)/, '') || '(unnamed)';
 }
 
 /** Told from the page's own by the names V8 and Blink give theirs. */
@@ -177,7 +193,7 @@ async function pathsTo(loaded: Loaded, name: string, after = 0): Promise<HeapPat
     const steps: HeapPath['steps'] = [];
     for (let i = index, guard = 0; i >= 0 && guard < 10_000; guard++) {
       const way = edgeTo[i]!;
-      steps.push({ name: stepName(heap, i), ...(way > 0 && { via: edgeName(heap, way - 1) }) });
+      steps.push({ name: stepName(heap, i, way === 0), ...(way > 0 && { via: edgeName(heap, way - 1) }) });
       if (way === 0) break;
       i = nodeBefore[i]!;
     }
@@ -225,9 +241,12 @@ async function ways(heap: HeapFile): Promise<{ edge: Uint32Array; node: Int32Arr
   const pairs = new Set<number>();
   // What the page's SDK remembers says nothing of the page: a way through it is one only where there is no other.
   const ours = new Set<number>();
+  const slots = new Set<number>();
   heap.strings.forEach((text, index) => {
     if (/ pair in WeakMap /.test(text)) pairs.add(index);
-    else if (/^__CAPYBARA_/.test(text)) ours.add(index);
+    // Nor what React Refresh does, which a development build of an app has every component registered with.
+    else if (/^__(?:CAPYBARA_|ReactRefresh$)/.test(text)) ours.add(index);
+    else if (heap.hermes && /^(?:directProp\d+|propStorage|class|parent|\d+\[(?:key|value)\])$/.test(text)) slots.add(index);
   });
   const named = (type: number) => heap.edgeTypes[type] !== 'element' && heap.edgeTypes[type] !== 'hidden';
   const later: Array<[from: number, edge: number, to: number]> = [];
@@ -258,6 +277,12 @@ async function ways(heap: HeapFile): Promise<{ edge: Uint32Array; node: Int32Arr
         if (named(type)) {
           const name = edges[offset + at.edgeName]!;
           if (pairs.has(name) && nodes[i * nodeFields + at.type] === array) continue;
+          // Hermes lists an object's properties twice, by where it keeps them and by name; and a WeakMap's values as the
+          // map's own.
+          if (slots.has(name)) {
+            later.push([i, e, to]);
+            continue;
+          }
           if (ours.has(name)) {
             later.push([i, e, to]);
             continue;
@@ -268,6 +293,7 @@ async function ways(heap: HeapFile): Promise<{ edge: Uint32Array; node: Int32Arr
     }
   };
   const objectType = heap.nodeTypes.indexOf('object');
+  if (heap.hermes) for (const i of hermesGlobals(heap)) begin(i);
   for (let i = 0; i < count; i++) {
     const offset = i * nodeFields;
     if (nodes[offset + at.type] === objectType && /^(?:Window|global)\b/.test(heap.strings[nodes[offset + at.name]!] ?? '')) begin(i);
@@ -280,8 +306,24 @@ async function ways(heap: HeapFile): Promise<{ edge: Uint32Array; node: Int32Arr
   return { edge, node };
 }
 
-function stepName(heap: HeapFile, index: number): string {
+/** Hermes has no name for the app's global object, which says of itself that it is `globalThis`. */
+function hermesGlobals(heap: HeapFile): number[] {
+  const { edges, edgeFields, at, count, firstEdge, nodeFields } = heap;
+  const self = heap.strings.indexOf('globalThis');
+  const property = heap.edgeTypes.indexOf('property');
+  const found: number[] = [];
+  for (let i = 0; i < count; i++) {
+    for (let e = firstEdge[i]!; e < firstEdge[i + 1]!; e++) {
+      const offset = e * edgeFields;
+      if (edges[offset + at.edgeName] === self && edges[offset + at.edgeType] === property && edges[offset + at.edgeTo]! / nodeFields === i) found.push(i);
+    }
+  }
+  return found;
+}
+
+function stepName(heap: HeapFile, index: number, first = false): string {
   const name = className(heap, index);
+  if (first && heap.hermes && name === 'Object') return 'globalThis';
   const own = heap.strings[heap.nodes[index * heap.nodeFields + heap.at.name]!] ?? '';
   if (name === '(closure)') return own ? `${cut(own)}()` : '(function)';
   if (/^(?:Window|global)\b.*\/ /.test(name)) return 'window';
@@ -293,6 +335,9 @@ function edgeName(heap: HeapFile, index: number): string {
   const type = heap.edgeTypes[heap.edges[offset + heap.at.edgeType]!];
   const value = heap.edges[offset + heap.at.edgeName]!;
   if (type === 'element' || type === 'hidden') return `[${value}]`;
+  // A variable a function closed over, which Hermes numbers.
+  if (heap.hermes && type === 'internal' && /^\d+$/.test(heap.strings[value] ?? '')) return 'a variable';
+  if (heap.hermes && /^\d+\[(?:key|value)\]$/.test(heap.strings[value] ?? '')) return 'a WeakMap';
   const name = heap.strings[value] ?? '';
   // `12 / part of key (Foo @1) -> value (Bar @2) pair in WeakMap (table @3)`
   if (/ pair in WeakMap /.test(name)) return 'a WeakMap';

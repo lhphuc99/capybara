@@ -60,7 +60,7 @@ describe('init', () => {
       runtime: 'JSC · RN 0.86.3',
     });
     // Storage is on without adapters, so the UI can say how to add them.
-    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'storage', 'state', 'app']);
+    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'storage', 'state', 'performance', 'app']);
   });
 
   it("reloads the JS as the dev menu's Reload does, where React Native can", async () => {

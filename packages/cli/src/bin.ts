@@ -208,7 +208,7 @@ printBanner(started.port, address);
 reverseAndroidPorts(started.port);
 let metroBridge: MetroBridge | undefined;
 if (metroPorts.length > 0) {
-  metroBridge = startMetroBridge({ port: started.port, metroPorts, version, onHint: (hint) => server.hint(hint) });
+  metroBridge = startMetroBridge({ port: started.port, metroPorts, version, server, onHint: (hint) => server.hint(hint) });
 }
 let flutterBridge: FlutterBridge | undefined;
 if (values.flutter || flutterUris.length > 0) {

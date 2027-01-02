@@ -92,3 +92,80 @@ describe('the analysis of heap snapshots', () => {
     expect(steps.slice(-2)).toEqual(['key', 'a WeakMap']);
   }, 30_000);
 });
+
+/**
+ * A snapshot as Hermes writes one, React Native's engine: V8's format with names of its own. `rows` is how many
+ * `LeakedRow` the module keeps in an array.
+ */
+function hermes(rows: number): string {
+  const TYPES = ['hidden', 'array', 'string', 'object', 'code', 'closure', 'regexp', 'number', 'native'];
+  const EDGES = ['context', 'element', 'property', 'internal'];
+  const strings: string[] = [];
+  const text = (value: string) => (strings.includes(value) ? strings.indexOf(value) : strings.push(value) - 1);
+  const list: Array<{ type: string; name: string; id: number; size: number; edges: Array<[type: string, name: string | number, to: string | number]> }> = [];
+  const at = new Map<string, number>();
+  const node = (key: string, type: string, name: string, id: number, size: number, edges: Array<[string, string | number, string]> = []) => void at.set(key, list.push({ type, name, id, size, edges }) - 1);
+  node('root', 'hidden', '', 1, 0, [['element', 1, 'gc']]);
+  node('gc', 'hidden', '(GC roots)', 3, 0, [['element', 1, 'fields']]);
+  node('fields', 'hidden', '(RuntimeFields)', 5, 0, [['element', 0, 'global'], ['internal', 'rootClass', 'hc']]);
+  node('hc', 'object', 'HiddenClass', 7, 64);
+  node('code', 'native', 'CodeBlock', 8, 40_000);
+  node('global', 'object', 'JSObject(Dictionary)', 9, 80, [
+    ['internal', 'class', 'hc'],
+    ['property', 'globalThis', 'global'],
+    ['property', '__ReactRefresh', 'refresh'],
+    ['property', '__r', 'require'],
+  ]);
+  node('refresh', 'object', 'JSObject(register)', 11, 80, [['property', 'family', 'press']]);
+  node('require', 'closure', 'metroRequire', 13, 80, [['property', 'Performance', 'screen']]);
+  node('screen', 'closure', 'Performance', 15, 80, [['property', 'onLeak', 'press']]);
+  node('press', 'closure', 'onLeak', 17, 80, [['internal', 'environment', 'env'], ['shortcut', 'codeBlock', 'code']]);
+  node('env', 'object', 'Environment', 19, 80, [['internal', '0', 'rows']]);
+  node('rows', 'object', 'JSArray', 21, 80, [['internal', 'elements', 'storage']]);
+  node('storage', 'array', 'ArrayStorageSmall', 23, 800, Array.from({ length: rows }, (_, i) => ['element', i, `row${i}`] as [string, number, string]));
+  for (let i = 0; i < rows; i++) node(`row${i}`, 'object', 'LeakedRow', 101 + i * 4, 80, [['internal', 'directProp0', `cells${i}`], ['property', 'cells', `cells${i}`]]);
+  for (let i = 0; i < rows; i++) node(`cells${i}`, 'object', 'JSObject(id, label)', 103 + i * 4, 40);
+  const nodes = list.flatMap(({ type, name, id, size, edges }) => [Math.max(TYPES.indexOf(type), 0), text(name), id, size, edges.length, 0, 0]);
+  const edges = list.flatMap((one) => one.edges.flatMap(([type, name, to]) => [Math.max(EDGES.indexOf(type), 0), typeof name === 'number' ? name : text(name), at.get(String(to))! * 7]));
+  return JSON.stringify({
+    snapshot: {
+      meta: {
+        node_fields: ['type', 'name', 'id', 'self_size', 'edge_count', 'trace_node_id', 'detachedness'],
+        node_types: [TYPES, 'string', 'number', 'number', 'number', 'number', 'number'],
+        edge_fields: ['type', 'name_or_index', 'to_node'],
+        edge_types: [EDGES, 'string_or_number', 'node'],
+      },
+      node_count: list.length,
+      edge_count: edges.length / 3,
+    },
+    nodes,
+    edges,
+    strings,
+  });
+}
+
+describe('a snapshot of Hermes', () => {
+  const write = (name: string, rows: number) => {
+    const file = join(dir, name);
+    writeFileSync(file, gzipSync(hermes(rows)));
+    return file;
+  };
+
+  it('tells the app’s objects from the engine’s, and a plain object by its properties', async () => {
+    const { overview } = (await createHeapAnalyzer().read(write('h1.gz', 3))) as { overview: HeapOverview };
+    const named = (engine: boolean) => overview.classes.filter((one) => Boolean(one.engine) === engine).map((one) => one.name);
+    expect(named(false)).toEqual(expect.arrayContaining(['LeakedRow', '{id, label}', 'Array', '(closure)']));
+    expect(named(true)).toEqual(expect.arrayContaining(['(CodeBlock)', '(HiddenClass)', '(Environment)', '(ArrayStorageSmall)']));
+    expect(named(false).join()).not.toMatch(/JSObject|HiddenClass|CodeBlock/);
+  });
+
+  it('finds what grew, and the variable of the module that holds it, not React Refresh’s copy', async () => {
+    const analyzer = createHeapAnalyzer();
+    const [first, second] = [write('h2.gz', 1), write('h3.gz', 501)];
+    const { growth } = (await analyzer.read(second, { before: first })) as { growth: HeapGrowth };
+    expect(growth.rows.find((row) => row.name === 'LeakedRow')).toMatchObject({ count: 501, added: 500 });
+    const { paths } = (await analyzer.read(second, { before: first, holders: 'LeakedRow' })) as { paths: HeapPath[] };
+    expect(paths).toHaveLength(1);
+    expect(paths[0]!.steps.map((step) => `${step.via ?? ''} ${step.name}`.trim())).toEqual(['globalThis', '__r metroRequire()', 'Performance Performance()', 'onLeak onLeak()', 'a variable Array', '[500] LeakedRow']);
+  });
+});

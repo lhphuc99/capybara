@@ -6,7 +6,7 @@ import { formatAt, formatMs, timingSearchText } from '../../perf';
 import { Duration, HBar } from './charts';
 import { PerfList } from './PerfList';
 import { ComponentsSection } from './sections';
-import { DetailHead, KeyValues, Split, clockOf, filtered, type PerfContext } from './shared';
+import { DetailHead, KeyValues, Split, clockOf, filtered, startedText, type PerfContext } from './shared';
 
 export type TimingFilter = 'all' | 'mark' | 'measure';
 
@@ -102,7 +102,7 @@ function TimingDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfTi
           <KeyValues
             rows={[
               ['Name', entry.name],
-              ['Started', clock ? `${formatAt(entry.start)} after load · ${clock}` : `${formatAt(entry.start)} after load`],
+              ['Started', startedText(ctx, entry.start, clock)],
               entry.duration !== undefined && ['Duration', formatMs(entry.duration)],
             ]}
           />

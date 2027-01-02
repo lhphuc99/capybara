@@ -101,6 +101,7 @@ export function profileFrame(profile: PerfProfilePayload, index: number, options
   const name = frame?.name || '(anonymous)';
   const place = { ...(frame?.line !== undefined && { line: frame.line }), ...(frame?.column !== undefined && { column: frame.column }) };
   if (!url) return { name, kind: 'browser', ...place };
+  if (frame?.package) return packageFrame(frame.package, name, url, place);
   let view = describeScript({ url, fn: frame?.name, invokerType: '' });
   if (view.kind === 'app') {
     const at = options.located && place.line !== undefined ? options.located({ url, line: place.line, column: place.column ?? 1 }) : undefined;

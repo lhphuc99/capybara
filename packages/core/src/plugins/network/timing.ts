@@ -62,11 +62,13 @@ export function requestTiming(ctx: PluginContext): RequestTiming | undefined {
 
 function timingOf(id: string, entry: any): NetworkTimingPayload {
   const round = (value: number) => Math.round(value * 10) / 10;
-  const total = round(entry.duration);
+  // React Native gives its entries no duration.
+  const total = round(entry.duration || Math.max(0, entry.responseEnd - entry.startTime) || 0);
   // Another origin's request without Timing-Allow-Origin: every step reads 0.
   if (!(entry.requestStart > 0)) return { id, hidden: true, total, ...(entry.nextHopProtocol && { protocol: entry.nextHopProtocol }) };
-  const dns = entry.domainLookupEnd - entry.domainLookupStart;
-  const connect = entry.connectEnd - entry.connectStart;
+  // React Native has no step for DNS, and fills in connecting only for a new connection.
+  const dns = entry.domainLookupEnd - entry.domainLookupStart || 0;
+  const connect = entry.connectEnd - entry.connectStart || 0;
   // Safari starts the entry after its service worker is done with it.
   const worker = entry.workerStart > 0 ? Math.max(0, entry.fetchStart - Math.max(entry.workerStart, entry.startTime)) : undefined;
   return {
