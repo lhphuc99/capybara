@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const versionOf = (dir) => JSON.parse(readFileSync(`${dir}/package.json`, 'utf8')).version;
 
 // The SDKs send SDK_VERSION to the server in their hello message.
-for (const dir of ['packages/web', 'packages/react-native']) {
+for (const dir of ['packages/web', 'packages/react-native', 'packages/node']) {
   const file = `${dir}/src/index.ts`;
   const source = readFileSync(file, 'utf8');
   const pattern = /export const SDK_VERSION = '[^']*';/;

@@ -60,6 +60,12 @@ export interface NextInfo {
   /** An `instrumentation-client` file the app has already. */
   existing?: string;
   appRouter: boolean;
+  /** From Next.js 15 on, `instrumentation` runs in the server before it is asked anything, and is told of its errors. */
+  server: boolean;
+  /** An `instrumentation` file the app has already. */
+  serverFile?: string;
+  /** The Node SDK is in package.json. */
+  serverSdk: boolean;
 }
 
 export interface FlutterProject {
@@ -90,6 +96,7 @@ export interface GuideOptions {
 
 const SDK_WEB = '@capybara-devtools/web';
 const SDK_NATIVE = '@capybara-devtools/react-native';
+const SDK_NODE = '@capybara-devtools/node';
 const DOCS = 'https://github.com/lhphuc99/capybara#readme';
 
 const KIND_TITLES: Record<AppKind, string> = {
@@ -313,7 +320,7 @@ function workspaceApps(dir: string, pkg: PackageJson): Array<{ dir: string; kind
   return apps.sort((a, b) => a.dir.localeCompare(b.dir));
 }
 
-function nextInfo(dir: string, range: string | undefined): NextInfo {
+function nextInfo(dir: string, range: string | undefined, serverSdk: boolean): NextInfo {
   const version = versionOf(dir, 'next', range);
   const usesSrc =
     !existsSync(join(dir, 'app')) && !existsSync(join(dir, 'pages')) && (existsSync(join(dir, 'src/app')) || existsSync(join(dir, 'src/pages')));
@@ -325,6 +332,9 @@ function nextInfo(dir: string, range: string | undefined): NextInfo {
     base,
     existing: firstExisting(dir, withExtensions(`${base}instrumentation-client`)),
     appRouter: existsSync(join(dir, `${base}app`)),
+    server: atLeast(version, 15, 0) ?? true,
+    serverFile: firstExisting(dir, withExtensions(`${base}instrumentation`)),
+    serverSdk,
   };
 }
 
@@ -482,7 +492,7 @@ export function detectProject(dir: string): Detection {
     scripts: pkg.scripts ?? {},
   };
   if (native) Object.assign(project, nativeEntry(dir, pkg, project.kind));
-  else if (kind === 'next') project.next = nextInfo(dir, dependencies.next);
+  else if (kind === 'next') project.next = nextInfo(dir, dependencies.next, dependencies[SDK_NODE] !== undefined);
   else {
     project.entry =
       htmlEntry(dir) ?? (kind === 'vite' ? undefined : firstExisting(dir, [...withExtensions('src/main'), ...withExtensions('src/index')]));
@@ -559,7 +569,7 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
   if (project.unsure) {
     lines.push(
       '',
-      'package.json names no web or React Native framework, so this may not be the app. Capybara records apps that run in a browser or in React Native, not Node.js servers.',
+      'package.json names no web or React Native framework, so this may not be the app. If it is a Node.js server (Express, Hono), leave the steps below out: install @capybara-devtools/node and start the server in development with `node --import @capybara-devtools/node/register server.js`.',
     );
   }
 
@@ -582,6 +592,12 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
       '',
       `Recent Yarn versions leave out releases less than a day old (npmMinimalAgeGate), so right after a release Yarn installs the one before. If package.json then names a version older than ${options.version}, ask the user whether to add "@capybara-devtools/*" to npmPreapprovedPackages in .yarnrc.yml, then run \`yarn up ${sdk}\`.`,
     );
+  }
+
+  const { next } = project;
+  if (next?.server && !next.serverSdk) {
+    lines.push('', 'And the one for the server:', '');
+    install(SDK_NODE);
   }
 
   const storage = project.asyncStorage ? ', storage: [asyncStorage(AsyncStorage)]' : '';
@@ -627,9 +643,9 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
       '',
       "Next.js runs this file in the browser before the app's code, so nothing has to import it.",
     );
-  } else if (project.next) {
-    const { base, version } = project.next;
-    if (project.next.appRouter) {
+  } else if (next) {
+    const { base, version } = next;
+    if (next.appRouter) {
       step('Call init() from a client component');
       lines.push(
         `Next.js${version ? ` ${version}` : ''} is older than 15.3, which added instrumentation-client. Create ${initFile}:`,
@@ -685,6 +701,38 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
         `No entry file was found: there is no index.html that loads a script, so the framework probably renders pages on a server. Import ${initFile} on the first line of the code that runs first in the browser, such as the client entry (app/entry.client.tsx in React Router, which \`npx react-router reveal\` creates). On the server init() does nothing. ${whyFirst(project)}`,
       );
     }
+  }
+
+  if (next?.server) {
+    const typed = project.typescript ? ': [error: unknown, request: unknown, context: object]' : '';
+    const when = "process.env.NODE_ENV === 'development' && process.env.NEXT_RUNTIME === 'nodejs'";
+    step('Record the server too');
+    lines.push(
+      next.serverFile
+        ? `${next.serverFile} exists already. Add these to the functions it has, before the rest of their code, or the functions themselves:`
+        : `Create ${next.base}instrumentation.${project.typescript ? 'ts' : 'js'}${next.base ? ' (in src/ too)' : ', next to it'}:`,
+      '',
+      ...code(
+        project.typescript ? 'ts' : 'js',
+        [
+          'export async function register() {',
+          `  if (${when}) {`,
+          `    const capybara = await import('${SDK_NODE}/next');`,
+          `    capybara.register({ appName: ${quote(project.name)} });`,
+          '  }',
+          '}',
+          '',
+          `export async function onRequestError(...args${typed}) {`,
+          `  if (${when}) {`,
+          `    const capybara = await import('${SDK_NODE}/next');`,
+          '    capybara.onRequestError(...args);',
+          '  }',
+          '}',
+        ].join('\n'),
+      ),
+      '',
+      'Keep both conditions, written out as they are: Next.js replaces them as it builds, which leaves the SDK out of a production build and of the edge runtime, where it cannot run. Restart the dev server after adding the file.',
+    );
   }
 
   if (project.state.length > 0) {
@@ -834,7 +882,12 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
       `- The \`${dev}\` check keeps the SDK out of production bundles. init() does nothing in a production build anyway, unless it gets \`allowProduction: true\`.`,
     );
   }
-  if (project.next) lines.push('- Only the browser side is recorded: logs and requests of server components and route handlers are not.');
+  if (next?.server) {
+    lines.push(
+      '- The server is a session of its own, under the page’s in the app menu: what it was asked, what it asked others, its logs and errors. A request of the page has a Server tab with what the server did to answer it.',
+      '- Not recorded: the edge runtime (`middleware.ts`, and routes with `runtime = \'edge\'`), and the bodies of the server’s own requests.',
+    );
+  } else if (next) lines.push('- Only the browser side is recorded: recording the server takes Next.js 15.');
   if (!native && !plugin) lines.push(...profilingNote(project));
   lines.push(
     `- If Capybara runs on another port (\`--port\` or \`CAPYBARA_PORT\`), pass the same \`port\` to ${plugin ? 'capybara() in the Vite config' : 'init()'}.`,
@@ -852,7 +905,9 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
 function profilingNote(project: AppProject): string[] {
   const header = "'Document-Policy': 'js-profiling'";
   const how =
-    project.kind === 'next'
+    project.next?.server
+      ? "by wrapping the config in next.config: `import { withCapybara } from '@capybara-devtools/node/next-config'; export default withCapybara(nextConfig);`"
+      : project.kind === 'next'
       ? `in next.config: \`async headers() { return [{ source: '/:path*', headers: [{ key: 'Document-Policy', value: 'js-profiling' }] }]; }\``
       : project.kind === 'vite'
         ? `in vite.config: \`server: { headers: { ${header} } }\` (and \`preview: { headers: { ${header} } }\` for \`vite preview\`)`

@@ -3,7 +3,7 @@
 /** The npm package of the CLI. */
 export const CLI_PACKAGE = 'capybara-devtools';
 /** The SDK packages. Each sends its package name as `sdk.name`. */
-export const SDK_PACKAGES = ['@capybara-devtools/web', '@capybara-devtools/react-native'] as const;
+export const SDK_PACKAGES = ['@capybara-devtools/web', '@capybara-devtools/react-native', '@capybara-devtools/node'] as const;
 /**
  * The Flutter package on pub.dev, which sends its name as `sdk.name`. It has versions of its own, so unlike the
  * npm packages it is never compared with the server's version.

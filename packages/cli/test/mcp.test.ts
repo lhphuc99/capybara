@@ -1242,4 +1242,59 @@ describe('capybara mcp', () => {
       text: 'Set up Capybara in the app in apps/web: call get_setup_guide with projectDir apps/web, make the changes it lists, then check with list_sessions that the app connects.',
     });
   });
+
+  it('reads what a server did to answer a page’s request, across their two sessions', async () => {
+    const at = Date.now();
+    const origin = 'http://localhost:3000';
+    const e = (seq: number, ms: number, kind: string, payload: object) => ({ seq, ts: at + ms, kind, payload });
+    const node = await otherApp({ id: 'next-1', appName: 'Shop', platform: 'node', sdk: { name: '@capybara-devtools/node', version: '1' }, startedAt: at + 50_000, serves: [origin], root: '/app' }, [
+      e(1, 2, 'network.request', { id: 's0', initiator: 'other', method: 'GET', url: `${origin}/cart`, headers: {}, incoming: true }),
+      e(2, 3, 'network.server', { id: 's0', handler: { kind: 'page', route: '/cart' } }),
+      e(3, 90, 'network.response', { id: 's0', status: 200, headers: {}, duration: 88, headersAt: 70 }),
+      e(4, 1_003, 'network.request', { id: 's1', initiator: 'other', method: 'POST', url: `${origin}/cart`, headers: {}, incoming: true }),
+      e(5, 1_004, 'network.server', { id: 's1', handler: { kind: 'action', name: 'reserve', route: '/cart', file: 'app/actions.ts' } }),
+      e(6, 1_005, 'log', { level: 'log', source: 'console', args: ['Reserving', { sku: 'gone', token: 'sk-live-1234567890abcdef' }], during: 's1' }),
+      e(7, 1_006, 'network.request', { id: 's2', initiator: 'fetch', method: 'GET', url: 'http://stock.test/gone?token=sk-live-1234567890abcdef', headers: {}, during: 's1' }),
+      e(8, 1_046, 'network.response', { id: 's2', status: 404, headers: {}, duration: 40 }),
+      e(9, 1_046, 'network.server', { id: 's2', cache: { status: 'skip', reason: 'cache: no-store' } }),
+      e(10, 1_047, 'log', { level: 'error', source: 'uncaught', args: [{ $t: 'error', name: 'Error', message: 'gone', stack: 'Error: gone\n    at reserve (app/actions.ts:11:3)' }], during: 's1' }),
+      e(11, 1_060, 'network.response', { id: 's1', status: 200, headers: {}, duration: 57 }),
+    ]);
+    const page = await otherApp({ id: 'page-1', appName: 'Shop', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '1' }, startedAt: at + 40_000, url: `${origin}/cart`, plugins: ['performance'] }, [
+      e(1, 0, 'perf.env', { source: 'sdk', timeOrigin: at }),
+      e(2, 0, 'perf.navigation', { id: 1, type: 'navigate', url: `${origin}/cart`, start: 0, serverId: 's0' }),
+      e(3, 1_000, 'network.request', { id: 'p1', initiator: 'fetch', method: 'POST', url: `${origin}/cart`, headers: {} }),
+      e(4, 1_064, 'network.response', { id: 'p1', status: 200, headers: { 'server-timing': 'db;dur=3, capy;desc="s1"' }, duration: 64 }),
+    ]);
+    try {
+      const { call } = await connect();
+      const list = await until(() => call('list_sessions'), ({ text }) => /next-1.* 11 events/.test(text) && /page-1.* 4 events/.test(text));
+      expect(list.text).toMatch(/next-1: Shop \(node\).*a server at http:\/\/localhost:3000, of page-1/);
+      expect(list.text).toMatch(/page-1: .*served by next-1/);
+      // Started later, the server still is not what a question without a session is about.
+      expect((await call('get_network')).text).toContain('session page-1');
+
+      const { text } = await call('get_request', { session: 'page-1', id: 'p1' });
+      expect(text).toContain('On the server (session next-1, request id s1): server action reserve on /cart, in app/actions.ts.');
+      expect(text).toContain('It answered after 57 ms of the 64 ms the page waited.');
+      expect(text).toMatch(/\+2 ms {2}log {2}Reserving .*\(log 6\)\n {2}\+3 ms {2}request {2}✗ GET stock\.test\/gone.* · 404 after 40 ms {2}\(id s2\)/);
+      expect(text).toContain('at reserve (app/actions.ts:11:3)');
+      expect(text).not.toContain('sk-live-1234567890abcdef');
+
+      expect((await call('get_request', { session: 'next-1', id: 's1' })).text).toContain('Answered by server action reserve on /cart, in app/actions.ts after 57 ms.');
+      expect((await call('get_request', { session: 'next-1', id: 's2' })).text).toContain('Made while answering request s1.');
+      const asked = await call('get_network', { session: 'next-1', type: 'incoming' });
+      expect(asked.text).toContain('2 of 3 requests match');
+      expect(asked.text).toContain('{asked of this server: server action reserve}');
+      expect((await call('get_logs', { session: 'next-1' })).text).toContain('[request s1]');
+
+      const moment = await call('get_moment', { session: 'page-1', request: 'p1' });
+      expect(moment.text).toMatch(/\[server\] Reserving .*\[same request\] \(log 6 in session next-1\)/);
+      expect((await call('get_performance', { session: 'page-1' })).text).toContain('On the server: page /cart answered after 70 ms');
+      expect((await call('get_performance', { session: 'next-1' })).text).toContain('this is a server');
+    } finally {
+      node.terminate();
+      page.terminate();
+    }
+  });
 });

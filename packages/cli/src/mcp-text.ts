@@ -10,16 +10,19 @@ export function parseJson(text: string): { ok: true; value: unknown } | { ok: fa
   }
 }
 
-/** The session a tool reads: the one asked for, else the newest app still connected, one on this computer first. */
+/**
+ * The session a tool reads: the one asked for, else the newest app still connected, one on this computer first, and a
+ * page before the server behind it.
+ */
 export function pickSession(sessions: SessionMeta[], id: string | undefined): SessionMeta {
   if (id) {
     const found = sessions.find((session) => session.info.id === id);
     if (found) return found;
-    throw new Error(`There is no session ${id}.${sessions.length > 0 ? ` Sessions:\n${sessions.map(sessionLine).join('\n')}` : ''}`);
+    throw new Error(`There is no session ${id}.${sessions.length > 0 ? ` Sessions:\n${sessions.map((session) => sessionLine(session)).join('\n')}` : ''}`);
   }
   // Any device on the network can connect as an app, so another device's app is read only when asked for or alone.
   const [newest] = [...sessions].sort(
-    (a, b) => Number(b.connected) - Number(a.connected) || Number(!b.address) - Number(!a.address) || b.info.startedAt - a.info.startedAt,
+    (a, b) => Number(b.connected) - Number(a.connected) || Number(!b.address) - Number(!a.address) || Number(a.info.platform === 'node') - Number(b.info.platform === 'node') || b.info.startedAt - a.info.startedAt,
   );
   if (!newest) {
     throw new Error(
@@ -29,7 +32,8 @@ export function pickSession(sessions: SessionMeta[], id: string | undefined): Se
   return newest;
 }
 
-export function sessionLine(session: SessionMeta): string {
+/** `note`: what else there is to say of it, next to the other sessions. */
+export function sessionLine(session: SessionMeta, note?: string): string {
   const { info } = session;
   const where = info.url ? hostOf(info.url) : [info.device?.model, info.device?.osVersion].filter(Boolean).join(' ');
   const parts = [
@@ -39,6 +43,7 @@ export function sessionLine(session: SessionMeta): string {
     session.address && `from ${session.address} on the network`,
     `${session.eventCount} events`,
     `started ${clock(info.startedAt)}`,
+    note,
   ];
   return `- ${info.id}: ${parts.filter(Boolean).join(' · ')}`;
 }

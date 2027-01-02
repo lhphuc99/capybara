@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 const root = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
 
-const packages = ['apps/desktop', 'packages/cli', 'packages/web', 'packages/react-native', 'packages/core', 'packages/protocol'];
+const packages = ['apps/desktop', 'packages/cli', 'packages/web', 'packages/react-native', 'packages/node', 'packages/core', 'packages/protocol'];
 // What changesets writes for packages that the fixed group bumped without changes of their own.
 const dependencyOnly = /^\s*- (Updated dependencies|@capybara-devtools\/[\w-]+@|capybara-devtools@)|^No changes in this release\.$/;
 // A changeset that names several packages shows up in each of their changelogs; list it once.

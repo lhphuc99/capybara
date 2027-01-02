@@ -8,6 +8,8 @@
     { "path": "packages/core/test" },
     { "path": "packages/web" },
     { "path": "packages/web/test" },
+    { "path": "packages/node" },
+    { "path": "packages/node/test" },
     { "path": "packages/react-native" },
     { "path": "packages/react-native/test" },
     { "path": "packages/cli" },

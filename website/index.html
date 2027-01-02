@@ -176,6 +176,32 @@
 
             <article class="showcase-row">
               <div class="showcase-text">
+                <h3>See what the server did to answer</h3>
+                <p>
+                  A request of a Next.js page opens onto its other half: the page, route handler or server action that answered
+                  it, each log and request the server made meanwhile, and what came from the cache. Works with any Node server.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/server-dark.webp 1x, ./src/assets/screenshots/server-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/server-light.webp"
+                    srcset="./src/assets/screenshots/server-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="The Server tab of a POST to /checkout: server action placeOrder in app/checkout/actions.ts answered after 478 of the 486 ms the page waited. Below, in order, its logs and the requests it made: shipping rates from the cache, a stock reservation that came back 409 after 408 ms, and a payment."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
                 <h3>Read a page without the SDK</h3>
                 <p>
                   Capybara opens your page in a Chrome of its own and reads it as the browser sees it: every file it loads, the
@@ -571,7 +597,8 @@
                 <p>
                   Install the SDK. With Vite, add its plugin: it runs <code>init()</code> in the page before your app's own code, and
                   <code>vite build</code> leaves the SDK out. Elsewhere, call <code>init()</code> in a file your app imports first, so
-                  it runs before your stores load; in Next.js, in <code>instrumentation-client.ts</code>. Or let your
+                  it runs before your stores load; in Next.js, in <code>instrumentation-client.ts</code>, with
+                  <code>@capybara-devtools/node</code> in <code>instrumentation.ts</code> for its server. Or let your
                   <a href="#ai-assistants">AI assistant</a> do it.
                 </p>
                 <p>

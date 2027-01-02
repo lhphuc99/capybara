@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
@@ -167,6 +168,9 @@ export default function Page() {
         {result}
       </p>
       <Performance />
+      <p>
+        <Link href="/server">What the server renders, asks and logs</Link>
+      </p>
     </main>
   );
 }

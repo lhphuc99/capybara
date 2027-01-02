@@ -11,8 +11,10 @@ import type {
   NetworkMockPayload,
   NetworkPreflightPayload,
   NetworkResource,
+  NetworkServerPayload,
   NetworkSetCookie,
   NetworkTimingPayload,
+  RequestHandler,
 } from './index.js';
 import { MAX_CALL_SITES, MAX_STREAM_EVENTS } from './limits.js';
 import { operationOf, type Operation } from './operation.js';
@@ -92,6 +94,14 @@ export interface NetworkEntry {
   throttled?: true;
   /** A mock rule changed what the app got, or could not. */
   mock?: Omit<NetworkMockPayload, 'id'>;
+  /** A server's: a request it was asked. */
+  incoming?: true;
+  /** A server's: the incoming request it made this one for. */
+  during?: string;
+  linkId?: string;
+  /** What in the server answered it. */
+  handler?: RequestHandler;
+  cache?: NetworkServerPayload['cache'];
 }
 
 /** A place in the app's code that logged or made requests, as the session's events tell it. */
@@ -289,6 +299,9 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           ...(typeof p.site === 'number' && { site: p.site }),
           ...(p.resource && { resource: p.resource }),
           ...(p.priority && { priority: p.priority }),
+          ...(p.incoming && { incoming: true as const }),
+          ...(p.during && { during: p.during }),
+          ...(p.linkId && { linkId: p.linkId }),
         });
         break;
       }
@@ -300,6 +313,14 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
         // What the browser told of the request so far was of this hop, which the hop now carries.
         const { wireRequestHeaders: _sent, wireResponseHeaders: _received, wireStatus: _status, cookies: _cookies, setCookies: _set, ...entry } = list[index]!;
         list[index] = { ...entry, redirects: [...(entry.redirects ?? []), p.hop] };
+        break;
+      }
+      case 'network.server': {
+        const { id, ...told } = event.payload;
+        const index = findRequest(network, id);
+        if (index < 0) break;
+        const list = editableNetwork();
+        list[index] = { ...list[index]!, ...told };
         break;
       }
       case 'network.mock': {

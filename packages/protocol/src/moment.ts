@@ -2,8 +2,9 @@ import type { PerfTarget, SerializedValue, StateEntrySummary } from './index.js'
 import { perfRow, perfRowKey, type PerfRow, type PerfRowList, type RowRef } from './keys.js';
 import { devModules, isDevConnection } from './network-groups.js';
 import { graphqlSocketLabel, isGraphqlSocket, operationLabel } from './operation.js';
-import { epochOf, pageClock, type PerfNavigationView, type PerfResourceEntry } from './perf-model.js';
+import { emptyPerfSlice, epochOf, pageClock, type PerfNavigationView, type PerfResourceEntry } from './perf-model.js';
 import { responseErrors, statusTone } from './request-status.js';
+import { handlerLabel, serverSide, serverSideOfNavigation, type ServerSession, type ServerSide } from './server-link.js';
 import type { LogEntry, NetworkEntry, SessionModel, SocketMessage } from './session-model.js';
 import type { StateRecord, StoreView } from './state-model.js';
 import { formatLogMessage, formatPath, stateChangeLabel } from './values.js';
@@ -34,6 +35,8 @@ export interface MomentItem {
   same?: true;
   /** Entries this one line stands for, when more than one. */
   count?: number;
+  /** What a server did to answer a request of the page: its session, which the row is in. */
+  server?: string;
 }
 
 export interface Moment {
@@ -63,6 +66,8 @@ export interface MomentOptions {
   /** Only what these tabs list, and the anchor. */
   tabs?: readonly MomentTab[];
   limit?: number;
+  /** The servers' sessions: what one did for a request listed is listed with it. */
+  servers?: readonly ServerSession[];
   /** The page's address: paths on it go without their host. */
   pageUrl?: string;
   redact?: MomentRedactor;
@@ -85,13 +90,17 @@ interface Draft extends MomentItem {
   fold?: string;
   /** A folded line is named after its heaviest entry. */
   weight?: number;
+  /** A server's: the request it was done for. */
+  handling?: string;
 }
 
 interface Reader {
-  model: SessionModel;
+  model: Pick<SessionModel, 'perf'>;
   redact: MomentRedactor;
   pageHost: string | undefined;
 }
+
+const shown = ({ rank: _rank, seq: _seq, fold: _fold, weight: _weight, handling: _handling, ...item }: Draft): MomentItem => item;
 
 const clip = (text: string) => {
   const line = text.trim().split('\n', 1)[0]!;
@@ -151,6 +160,7 @@ function logItem(reader: Reader, entry: LogEntry): Draft {
     rank: 'log',
     seq: entry.seq,
     fold: `log ${entry.level} ${entry.site ?? ''} ${title}`,
+    ...(entry.during && { handling: entry.during }),
   };
 }
 
@@ -164,6 +174,7 @@ function requestItems(reader: Reader, entry: NetworkEntry): Draft[] {
     title: requestTitle(reader, entry),
     rank: 'request',
     seq: entry.seq,
+    ...((entry.during ?? (entry.incoming && entry.id)) && { handling: entry.during ?? entry.id }),
   };
   const failed = { tone: 'error' as const };
   if (entry.oneWay) return [entry.queued === false ? { ...start, note: 'refused by the browser', ...failed } : { ...start, note: 'sent' }];
@@ -184,10 +195,13 @@ function requestItems(reader: Reader, entry: NetworkEntry): Draft[] {
 
   const took = `after ${ms(entry.headersAt ?? entry.duration ?? 0)}`;
   const cut = entry.cut?.reason === 'failed' ? entry.cut : undefined;
-  const parts: string[] = [];
+  // First, as the line may be cut; most requests a server makes skip its cache, which goes without saying.
+  const parts: string[] = entry.cache && entry.cache.status !== 'skip' ? [`cache ${entry.cache.status}`] : [];
   if (entry.state === 'failed') parts.push(`${entry.failure?.aborted ? 'aborted' : entry.failure?.timeout ? 'timed out' : reader.redact.tokens(entry.error ?? 'failed')} ${took}`);
   else if (source) parts.push(`open ${took}`);
   else parts.push(`${entry.loaded ? 'loaded' : `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim()} ${took}`);
+  const handler = handlerLabel(entry);
+  if (handler) parts.push(handler);
   const [error] = responseErrors(entry);
   if (error !== undefined) parts.push(reader.redact.tokens(error));
   if (entry.stream && entry.stream.received > 0) parts.push(plural(entry.stream.received, 'event'));
@@ -344,8 +358,7 @@ function navigationItem(reader: Reader, navigation: PerfNavigationView): Draft |
 }
 
 /** The anchor's own line, and the request it is when it is one. */
-function anchorOf(reader: Reader, ref: RowRef): { item: Draft; request?: NetworkEntry } | undefined {
-  const { model } = reader;
+function anchorOf(reader: Reader, model: SessionModel, ref: RowRef): { item: Draft; request?: NetworkEntry } | undefined {
   switch (ref.tab) {
     case 'logs': {
       const entry = model.logs.find((log) => String(log.seq) === ref.key);
@@ -382,7 +395,7 @@ function anchorOf(reader: Reader, ref: RowRef): { item: Draft; request?: Network
  */
 export function momentOf(model: SessionModel, anchor: MomentAnchor, options: MomentOptions = {}): Moment | undefined {
   const reader: Reader = { model, redact: options.redact ?? NOTHING_HIDDEN, pageHost: hostOf(options.pageUrl) };
-  const found = 'at' in anchor ? undefined : anchorOf(reader, anchor);
+  const found = 'at' in anchor ? undefined : anchorOf(reader, model, anchor);
   const at = 'at' in anchor ? anchor.at : found?.item.at;
   if (at === undefined) return undefined;
   // A stream can stay open for hours: what matters is how it began.
@@ -397,6 +410,19 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
   const add = (item: Draft | undefined) => {
     if (item && near(item.at)) items.push(item);
   };
+  const { servers = [] } = options;
+  /** Once for each, though a request may be listed by its page and by its load. */
+  const listed = new Set<string>();
+  const addServer = (side: ServerSide | undefined, same: boolean) => {
+    // One told by time alone may be another's.
+    if (!side || side.approximate || listed.has(side.incoming.id)) return;
+    listed.add(side.incoming.id);
+    const mark = (item: Draft): Draft => ({ ...item, server: side.session, ...(item.fold && { fold: `${side.session} ${item.fold}` }), ...(same && { same: true as const }) });
+    for (const { log, request } of side.work) {
+      if (log && wants('logs')) add(mark(logItem(reader, log)));
+      if (request && wants('network')) for (const item of requestItems(reader, request)) add(mark(item));
+    }
+  };
   // A dev server's hot reload, and the modules it serves by the hundred, are not what the app did.
   const modules = modulesOf(model.network, options.pageUrl);
   const tooling = (entry: NetworkEntry) => entry !== found?.request && (modules.has(entry.id) || isDevConnection(entry));
@@ -406,6 +432,16 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
       // Most requests are nowhere near: told before the work of describing them.
       if (entry.ts > to || Math.max(entry.ts, endOf(entry) ?? 0, closedAt(entry) ?? 0) < from || tooling(entry)) continue;
       for (const item of requestItems(reader, entry)) add(item);
+    }
+  }
+  if (servers.length > 0) {
+    for (const entry of model.network) {
+      if (entry.ts > to || Math.max(entry.ts, endOf(entry) ?? 0) < from || tooling(entry)) continue;
+      addServer(serverSide(entry, servers), entry === found?.request);
+    }
+    for (const navigation of model.perf.navigations) {
+      const item = navigationItem(reader, navigation);
+      if (item && near(item.at)) addServer(serverSideOfNavigation(navigation, servers), false);
     }
   }
   if (wants('state')) {
@@ -428,8 +464,8 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
     for (const navigation of perf.navigations) add(navigationItem(reader, navigation));
   }
 
-  const isAnchor = ({ rank, ref }: Draft) =>
-    found !== undefined && rank === found.item.rank && ref.tab === found.item.ref.tab && ref.key === found.item.ref.key && ref.list === found.item.ref.list;
+  const isAnchor = ({ rank, ref, server }: Draft) =>
+    found !== undefined && server === undefined && rank === found.item.rank && ref.tab === found.item.ref.tab && ref.key === found.item.ref.key && ref.list === found.item.ref.list;
   if (found && !items.some(isAnchor)) items.push(found.item);
   if (wants('network')) {
     const times = items.map((item) => item.at).sort((a, b) => a - b);
@@ -438,6 +474,8 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
   items.sort((a, b) => a.at - b.at || ORDER.indexOf(a.rank) - ORDER.indexOf(b.rank) || a.seq - b.seq);
 
   const about = found?.request && logsAbout(model, found.request);
+  // In a server's own session: everything it did for the one request.
+  const handling = found?.item.handling;
   const lines: Draft[] = [];
   for (const item of items) {
     const anchored = isAnchor(item);
@@ -447,7 +485,11 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
       continue;
     }
     const during = !anchored && end !== undefined && item.at >= at && item.at <= end;
-    const same = !anchored && about !== undefined && (item.ref.tab === 'network' ? item.ref.key === found?.request?.id : item.ref.tab === 'logs' && about.has(item.ref.key));
+    const same =
+      !anchored &&
+      (item.same === true ||
+        (handling !== undefined && item.handling === handling) ||
+        (about !== undefined && item.server === undefined && (item.ref.tab === 'network' ? item.ref.key === found?.request?.id : item.ref.tab === 'logs' && about.has(item.ref.key))));
     lines.push({ ...item, ...(anchored && { anchor: true as const }), ...(during && { during: true as const }), ...(same && { same: true as const }) });
   }
 
@@ -464,9 +506,26 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
     ...(end !== undefined && { end }),
     from,
     to,
-    items: lines.slice(first, last).map(({ rank: _rank, seq: _seq, fold: _fold, weight: _weight, ...item }) => item),
+    items: lines.slice(first, last).map(shown),
     omitted: { before: first, after: lines.length - last },
   };
+}
+
+/** What a server did to answer one request, a line for each log and request, oldest first. */
+export function serverSideItems(side: ServerSide, options: Pick<MomentOptions, 'redact'> = {}): MomentItem[] {
+  const reader: Reader = { model: { perf: emptyPerfSlice() }, redact: options.redact ?? NOTHING_HIDDEN, pageHost: hostOf(side.incoming.url) };
+  const lines: Draft[] = [];
+  for (const { log, request } of side.work) {
+    const drafts = log ? [logItem(reader, log)] : request ? requestItems(reader, request) : [];
+    // A request stays one line, whatever came between it and its answer.
+    const [first, ...later] = drafts;
+    if (!first) continue;
+    const item = later.reduce((whole, next) => join(whole, next) ?? whole, first);
+    const joined = log && join(lines.at(-1), item);
+    if (joined) lines[lines.length - 1] = joined;
+    else lines.push(item);
+  }
+  return lines.map((item) => ({ ...shown(item), server: side.session }));
 }
 
 // Only pages read through Chrome list their modules; the list is made anew when a request changes.
@@ -483,7 +542,7 @@ function modulesOf(network: readonly NetworkEntry[], pageUrl: string | undefined
 /** One line for two neighbours that say one thing: a request answered with nothing in between, or the same again. */
 function join(last: Draft | undefined, item: Draft): Draft | undefined {
   if (!last || last.anchor) return undefined;
-  if (last.rank === 'request' && item.rank === 'answer' && last.ref.key === item.ref.key) {
+  if (last.rank === 'request' && item.rank === 'answer' && last.ref.key === item.ref.key && last.server === item.server) {
     return { ...last, end: item.at, ...(item.note && { note: item.note }), ...(item.tone && { tone: item.tone }) };
   }
   if (last.fold === undefined || last.fold !== item.fold) return undefined;
@@ -509,6 +568,7 @@ export function momentText(moment: Moment, name?: (item: MomentItem) => string |
     when: item.anchor ? 'this' : offsetText(item, moment),
     what: `${item.label}${item.count && item.label !== 'messages' ? ` ×${item.count}` : ''}`,
     text: [
+      item.server && '[server]',
       item.tone === 'error' && item.label !== 'error' && '✗',
       item.note ? `${item.title} · ${item.note}` : item.title,
       item.same ? '[same request]' : item.during && '[during]',

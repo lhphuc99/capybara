@@ -1,4 +1,4 @@
-import { METRIC_THRESHOLDS, baselineMetric, lcpElementFacts, metricConditions, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
+import { METRIC_THRESHOLDS, baselineMetric, handlerLabel, lcpElementFacts, metricConditions, type PerfMetricEntry, type PerfMetricName } from '@capybara-devtools/protocol';
 import { useMemo, type ReactNode } from 'react';
 import {
   METRICS,
@@ -19,6 +19,9 @@ import {
 } from '../../perf';
 import { BigBar, Legend, RatingPill, Track } from './charts';
 import { interactionStory } from './Interactions';
+import { splitUrl } from '../../format';
+import { reveal } from '../../reveal';
+import { useServerSideOfPage } from '../../servers';
 import { usePlaces } from '../../source/locate';
 import { MetricInfo } from './MetricInfo';
 import { shiftKey } from './Shifts';
@@ -138,6 +141,30 @@ const goodText = (name: PerfMetricName) => {
   const good = METRIC_THRESHOLDS[name][0];
   return `good is ${name === 'CLS' ? good : formatMs(good)} or less`;
 };
+
+/** What the server itself says of the page's request, where Capybara reads that server too. */
+function OnTheServer({ ctx }: { ctx: PerfContext }) {
+  const side = useServerSideOfPage(ctx.navigation);
+  if (!side) return null;
+  const { incoming, work } = side;
+  const took = incoming.headersAt ?? incoming.duration;
+  const slowest = work.flatMap(({ request }) => (request?.duration === undefined ? [] : [request])).sort((a, b) => b.duration! - a.duration!)[0];
+  const label = handlerLabel(incoming);
+  return (
+    <>
+      On the server, {label ? <b>{label}</b> : 'it'} {took === undefined ? 'is still at work' : <>answered after {formatMs(took)}</>}
+      {slowest && (
+        <>
+          ; the longest it waited for was <b className="pf-sel">{splitUrl(slowest.url).path}</b>, {formatMs(slowest.duration!)}
+        </>
+      )}
+      .{' '}
+      <button type="button" className="link-button" onClick={() => reveal(side.session, { tab: 'network', key: incoming.id })}>
+        What the server did →
+      </button>
+    </>
+  );
+}
 
 /** What a metric is made of, under the cards, with what to do about its largest part. */
 export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metric: PerfMetricEntry; onClose: () => void }) {
@@ -285,7 +312,11 @@ export function MetricExplain({ ctx, metric, onClose }: { ctx: PerfContext; metr
         { label: 'Connection', value: a.connection, color: 6 },
         { label: 'Request', value: a.request, color: 4 },
       ];
-      text = <>The server took {formatMs(a.request)} from the request to the first byte of the page.</>;
+      text = (
+        <>
+          The server took {formatMs(a.request)} from the request to the first byte of the page. <OnTheServer ctx={ctx} />
+        </>
+      );
       break;
     }
   }

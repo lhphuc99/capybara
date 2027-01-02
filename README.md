@@ -158,7 +158,7 @@ import { init } from '@capybara-devtools/web';
 if (process.env.NODE_ENV === 'development') init({ appName: 'My Next.js app' });
 ```
 
-On older versions, call it at the top of a client component rendered from the root layout; on the server `init()` does nothing. Requests the Next.js dev overlay makes for itself (`/__nextjs_*`) are not recorded, and server-side logs and requests are not captured yet. See [`examples/nextjs`](examples/nextjs).
+On older versions, call it at the top of a client component rendered from the root layout; on the server `init()` does nothing. Requests the Next.js dev overlay makes for itself (`/__nextjs_*`) are not recorded, and the server's own logs and requests take [a package of its own](#nextjs-and-node-servers). See [`examples/nextjs`](examples/nextjs).
 
 - Stack traces of logged errors, uncaught errors and `console.trace()` point into your source files (`src/App.tsx:49:43`): Capybara reads the source maps your dev server serves with each script, Vite's and Next.js's alike. It fetches only scripts from the page's own dev server, and only when that server runs on the same computer. Your own frames open in the editor; a package's are folded under its name.
 - **Where each log and request was made**: a log line ends with the file and line that called `console` (`CartPage.tsx:48`), as Chrome's console shows it, and a request, WebSocket or EventSource has an **Initiator** tab with the line that called `fetch` (or opened the XHR, created the socket) and the calls that led there. Click one to open it in the editor. The SDK takes the stack at each call and Capybara maps it like the stacks above, in Vite, in Next.js with Turbopack or webpack, and in a Vite production build served with its source maps (`build.sourcemap`); without them a production build can only name its script (`index-3f9a.js:1`). The Logs filter finds a line by the file or function it came from.
@@ -198,6 +198,46 @@ A page in a phone's browser, or in the WebView of a mobile app, is a web page li
 - Source files and **Open in editor** work as they do for a page on this computer, also when an emulator loaded the page from `10.0.2.2`.
 - The app menu says where such a page runs: *Android WebView 155*, *Chrome 113 on Android*, *Safari 27 on iPhone*.
 - A page without the SDK, such as someone else's site shown in a WebView, is recorded only [through Chrome](#read-a-page-through-chrome): Chrome on an Android device, or a WebView its app lets be debugged.
+
+### Next.js and Node servers
+
+`@capybara-devtools/node` records a development server: the requests it is asked, those it makes, its logs and its errors, each with the request it was for. In Next.js 15 or later, install it and add `instrumentation.ts` next to `next.config.ts` (in `src/` if you have one):
+
+```bash
+npm install @capybara-devtools/node
+```
+
+```ts
+export async function register() {
+  if (process.env.NODE_ENV === 'development' && process.env.NEXT_RUNTIME === 'nodejs') {
+    const capybara = await import('@capybara-devtools/node/next');
+    capybara.register({ appName: 'My Next.js app' });
+  }
+}
+
+export async function onRequestError(...args: [error: unknown, request: unknown, context: object]) {
+  if (process.env.NODE_ENV === 'development' && process.env.NEXT_RUNTIME === 'nodejs') {
+    const capybara = await import('@capybara-devtools/node/next');
+    capybara.onRequestError(...args);
+  }
+}
+```
+
+Keep both conditions: Next.js replaces them as it builds, which leaves the SDK out of a production build and of the edge runtime, where it cannot run. Any other server on Node's `http`, as Express and Hono are, needs no change to its code, and Node 22 or later:
+
+```bash
+node --import @capybara-devtools/node/register server.js
+```
+
+- **A request of the page has a Server tab**: what answered it (a page, its RSC payload, a route handler, or which server action, with its file), how much of the wait was the server's, and each log and request the server made meanwhile. What Next.js's data cache answered is listed too, marked `cache hit`. **Around** has the server's lines in their place, and the Performance tab's TTFB says what the server waited for.
+- **Each line leads to the server's own session**, which sits under its page in the app menu: its Logs, and its Network with what it asked others under what it was asked. **Back** returns to the page.
+- **Errors and logs point at your source**, through the files your server runs from and their source maps: only for a server on this computer, and only inside the folder it runs in.
+- Logs of server components, which React repeats in the browser, are marked **Server** there and lead to the original. **From the server** leaves them out.
+- The page and its server are paired by an id the SDK adds to each answer's `Server-Timing` header, next to your own metrics. A page on another origin cannot read that header unless the server exposes it: the pair is then told by address and time, and the tab says so. `link: false` leaves the header alone.
+- It connects with the first request the server is asked, prints nothing when Capybara is not running, and does nothing with `NODE_ENV=production`. On the Next.js example it added 0.06 ms to a route handler's 1.52 ms.
+- **Not recorded**: the edge runtime (`middleware.ts`, and routes with `runtime = 'edge'`), and the bodies of a server's requests, which Node does not tell of. What answered a request comes from Next.js's own internals, checked with Next.js 16.4 on Turbopack and webpack; where a version has them otherwise, that detail is left out.
+
+[The package's README](packages/node/README.md) has its options.
 
 ### Read a page through Chrome
 
@@ -349,6 +389,7 @@ An error rarely says what led to it. Open a log entry, a request, a WebSocket, a
 - **A filter stays as you set it**: when it hides the entry you were led to, the tab says so and offers to show it.
 - **The order is all it tells.** What came just before an error is not always its cause, so the list never says so. It marks what it knows: what ran *during* an interaction or a request.
 - Messages of one socket that follow each other become one line, and a dev server's modules and hot reload are left out. Storage is not in the list.
+- With [the server read too](#nextjs-and-node-servers), what it did for a request is in the list, marked `server`.
 - Capybara places everything on one clock, the page's own. An answer is put where its headers arrived, before the code that waited for it ran, not where its body ended.
 - The **Timeline** of the Performance tab has lanes for state changes and errors too, and failed requests are red in it.
 - Works with any app Capybara reads; the tabs an app fills are the ones in the list. A React Native app read through Metro has logs and requests; with the SDK, state too.
@@ -541,10 +582,10 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | Tool | What it does |
 | --- | --- |
 | `get_setup_guide` | How to add Capybara to an app, worked out from its package.json or pubspec.yaml. Works before Capybara runs |
-| `list_sessions` | Connected apps and their session ids |
+| `list_sessions` | Connected apps and their session ids, and which server serves which page |
 | `get_logs` | Logs, filtered by level, text or `/regex/` and source (uncaught errors, unhandled rejections), each with the file and line that logged it; one entry in full by `seq`, with the calls that led there |
 | `get_network` | Requests, WebSockets, EventSources and beacons, one per line, with the GraphQL operation or JSON-RPC method, the errors such an API answered under status 200, and how many events a stream carried; filtered by status (`404`, `5xx`, `failed`), method, URL or operation (with `inContent`, also headers, bodies, WebSocket messages and stream events), type (`stream` for streamed responses and EventSources) and duration |
-| `get_request` | One request with its headers and bodies and the line that made it; for a stream, how it went, its last events and an AI answer put together from its deltas; for a page read through Chrome, the headers that went over the wire, the cookies sent or held back and why, and every hop of a redirect |
+| `get_request` | One request with its headers and bodies and the line that made it; where its server is read too, what answered it there and the logs, requests and errors meanwhile; for a stream, how it went, its last events and an AI answer put together from its deltas; for a page read through Chrome, the headers that went over the wire, the cookies sent or held back and why, and every hop of a redirect |
 | `diagnose_request` | Why a request from a web page failed, the same check as **Find out why**; or, given a `url`, what its server answers this computer |
 | `get_moment` | What the app's tabs recorded around one log, request, state change, interaction or time, oldest first and up to 30 seconds each way, with the id to read each one further by. It gives the order and never claims a cause |
 | `get_websocket` | The messages of one WebSocket, GraphQL subscriptions labelled, and the line that opened it |
@@ -571,7 +612,7 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 
 ```bash
 npm run example:web     # Vite app with a mock API, http://localhost:5173
-npm run example:nextjs  # Next.js App Router with a route handler, http://localhost:3005
+npm run example:nextjs  # Next.js App Router, its server recorded too, http://localhost:3005
 npm run example:expo    # Expo Go; no Capybara SDK unless EXPO_PUBLIC_CAPYBARA_SDK=1
 ```
 
@@ -584,6 +625,7 @@ Each example has a store of each state library and a React Context, with buttons
 | `capybara-devtools` | CLI: local server and UI (the command is `capybara`) |
 | `@capybara-devtools/web` | Browser SDK |
 | `@capybara-devtools/react-native` | React Native SDK |
+| `@capybara-devtools/node` | SDK for Next.js's server and other Node servers |
 | `@capybara-devtools/core` | Client runtime and built-in plugins (console, network, storage, state) |
 | `@capybara-devtools/protocol` | Wire protocol types |
 

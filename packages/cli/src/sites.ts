@@ -1,12 +1,17 @@
 import { packageOf, type CodeSiteMappedPayload, type CodeSitePayload, type SiteFrame } from '@capybara-devtools/protocol';
-import { mapPlaces, reachable, type MappedPlace } from './source-maps.js';
-import { parseFrame, type Frame } from './stack-frames.js';
+import { mapPlaces, type MappedPlace } from './source-maps.js';
+import { mapDiskPlaces } from './disk-source-maps.js';
+import { nextPlaces } from './next-frames.js';
+import type { ServerPlace } from './server-stacks.js';
+import { parseFrame, parseServerFrame, type Frame } from './stack-frames.js';
 import { isBundleUrl, symbolicateFrames, type MetroPlace } from './symbolicate.js';
 
 /** What the server knows of a session that a call site is mapped with. */
 export interface SiteContext {
   /** The page's dev server on this computer; missing for other pages and for apps. */
   webOrigin?: string;
+  /** A Node server of this computer, whose stacks name files on it. */
+  server?: ServerPlace;
   /** `SessionInfo.siteIgnore`, read: files whose frames are not the app's call site. */
   ignore: Array<string | RegExp>;
   /** The folder that holds the app's node_modules, once a frame showed it: absolute paths are shown from there. */
@@ -39,7 +44,6 @@ const MAX_FRAMES = 50;
 const FRAME_CACHE_SIZE = 5_000;
 /** Dev servers serve new code at the same URL after an edit (Next.js webpack, Metro), so a mapping is kept this long. */
 const FRAME_CACHE_MS = 30_000;
-const NEXT_FRAMES = '/__nextjs_original-stack-frames';
 
 export function createSiteMapper(options: SiteMapperOptions): SiteMapper {
   const timeout = options.timeout ?? 5_000;
@@ -79,8 +83,10 @@ export function createSiteMapper(options: SiteMapperOptions): SiteMapper {
   const placesOf = (frames: Frame[], context: SiteContext): Array<Promise<Place>> => {
     const now = clock();
     const fresh: Array<{ index: number; frame: Frame }> = [];
+    // What may be read for a frame differs by session, so what was found does too.
+    const keyOf = (frame: Frame) => `${context.server?.root ?? ''} ${frame.url}:${frame.line}:${frame.column}`;
     const places: Array<Promise<Place> | undefined> = frames.map((frame, index) => {
-      const key = `${frame.url}:${frame.line}:${frame.column}`;
+      const key = keyOf(frame);
       const cached = cache.get(key);
       if (cached && now - cached.at < FRAME_CACHE_MS) return cached.place;
       fresh.push({ index, frame });
@@ -89,7 +95,7 @@ export function createSiteMapper(options: SiteMapperOptions): SiteMapper {
     const settle = (index: number, place: Promise<Place>) => {
       places[index] = place;
       const frame = frames[index]!;
-      const key = `${frame.url}:${frame.line}:${frame.column}`;
+      const key = keyOf(frame);
       cache.delete(key);
       cache.set(key, { at: now, place });
       while (cache.size > FRAME_CACHE_SIZE) cache.delete(cache.keys().next().value!);
@@ -97,9 +103,13 @@ export function createSiteMapper(options: SiteMapperOptions): SiteMapper {
     const signal = AbortSignal.any([AbortSignal.timeout(timeout), options.signal]);
     const web: typeof fresh = [];
     const next: typeof fresh = [];
+    const disk: typeof fresh = [];
+    const { server } = context;
+    const nextOrigin = server ? server.origin : context.webOrigin;
     for (const item of fresh) {
       if (isBundleUrl(item.frame.url)) settle(item.index, viaMetro(item.frame));
-      else if (context.webOrigin && item.frame.url.startsWith('webpack-internal:')) next.push(item);
+      else if (nextOrigin && item.frame.url.startsWith('webpack-internal:')) next.push(item);
+      else if (server) disk.push(item);
       else if (context.webOrigin) web.push(item);
       else settle(item.index, Promise.resolve(null));
     }
@@ -113,11 +123,21 @@ export function createSiteMapper(options: SiteMapperOptions): SiteMapper {
         settle(item.index, mapped.then((list) => list[i] ?? null));
       });
     }
+    if (disk.length > 0) {
+      const mapped = mapDiskPlaces(
+        disk.map((item) => item.frame),
+        server!.root,
+      );
+      disk.forEach((item, i) => {
+        settle(item.index, mapped.then((list) => list[i] ?? null));
+      });
+    }
     if (next.length > 0) {
       const mapped = nextPlaces(
         next.map((item) => item.frame),
-        context.webOrigin!,
+        nextOrigin!,
         signal,
+        server !== undefined,
       ).catch(() => [] as Place[]);
       next.forEach((item, i) => {
         settle(item.index, mapped.then((list) => list[i] ?? null));
@@ -130,7 +150,7 @@ export function createSiteMapper(options: SiteMapperOptions): SiteMapper {
     async map(site, context) {
       const frames = site.stack
         .split('\n')
-        .map((text, index, lines) => parseFrame(text, lines, index))
+        .map((text, index, lines) => (context.server ? parseServerFrame : parseFrame)(text, lines, index))
         .filter((frame): frame is Frame => frame !== undefined);
       // What is not mapped in time stays raw, so a slow dev server cannot hold the site back for long.
       const late = new Promise<'late'>((resolve) => {
@@ -227,49 +247,4 @@ function shown(file: string, root: string | undefined): string {
 
 function metroPlace(place: MetroPlace | undefined): Place {
   return place ? { file: place.file, line: place.line, column: place.column, ...(place.name && { name: place.name }), ignored: false, collapse: place.collapse } : null;
-}
-
-/**
- * Next.js's webpack dev build runs modules evaluated under `webpack-internal:///` URLs, which only its dev server maps.
- * Next 16 reads 1-based `line1` and `column1`; earlier versions `lineNumber` and `column`.
- */
-async function nextPlaces(frames: Frame[], origin: string, signal: AbortSignal): Promise<Place[]> {
-  const response = await fetch(`${reachable(origin)}${NEXT_FRAMES}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      frames: frames.map((frame) => ({
-        file: frame.url,
-        methodName: frame.name ?? '<unknown>',
-        arguments: [],
-        line1: frame.line,
-        column1: frame.column,
-        lineNumber: frame.line,
-        column: frame.column,
-      })),
-      isServer: false,
-      isEdgeServer: false,
-      isAppDirectory: true,
-    }),
-    signal,
-    redirect: 'error',
-  });
-  if (!response.ok) return [];
-  const results = (await response.json()) as unknown;
-  if (!Array.isArray(results)) return [];
-  return frames.map((_, index) => {
-    const result = results[index] as { status?: unknown; value?: { originalStackFrame?: Record<string, unknown> } } | undefined;
-    const found = result?.status === 'fulfilled' ? result.value?.originalStackFrame : undefined;
-    const file = found?.file;
-    const line = found?.line1 ?? found?.lineNumber;
-    const column = found?.column1 ?? found?.column;
-    if (typeof file !== 'string' || file.startsWith('webpack-internal:') || typeof line !== 'number' || typeof column !== 'number') return null;
-    return {
-      file: file.replace(/^(?:\.\/|\[project\]\/)/, ''),
-      line,
-      column,
-      ...(typeof found?.methodName === 'string' && found.methodName && { name: found.methodName }),
-      ignored: found?.ignored === true,
-    };
-  });
 }

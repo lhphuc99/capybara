@@ -1,4 +1,4 @@
-import { readsWithoutSdk, type NetworkTimingPayload } from '@capybara-devtools/protocol';
+import { readsWithoutSdk, SERVER_LINK_METRIC, type NetworkTimingPayload } from '@capybara-devtools/protocol';
 import { findHeader, formatTime, splitUrl } from '../../format';
 import { axisTicks, formatMs, labelShift, tickLabel, type ChartColor } from '../../perf';
 import { Swatch, fill } from '../performance/charts';
@@ -144,7 +144,8 @@ export function parseServerTiming(header: string | undefined): ServerTiming[] {
 export function TimingTab({ entry, session }: { entry: NetworkEntry; session: SessionState }) {
   const timing = entry.timing;
   const host = splitUrl(entry.url).host;
-  const serverTiming = parseServerTiming(findHeader(entry.responseHeaders, 'server-timing'));
+  // Capybara's own, by which it finds the server's side, tells nothing of time.
+  const serverTiming = parseServerTiming(findHeader(entry.responseHeaders, 'server-timing')).filter(({ name }) => name !== SERVER_LINK_METRIC);
 
   if (!timing) {
     return (

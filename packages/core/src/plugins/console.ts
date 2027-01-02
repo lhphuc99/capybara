@@ -8,8 +8,8 @@ const METHODS = ['table', 'group', 'groupCollapsed', 'groupEnd', 'time', 'timeLo
 const LOGGING = new Set<string>([...LEVELS, 'table', 'group', 'groupCollapsed', 'timeLog', 'timeEnd', 'count', 'trace']);
 
 export interface ConsolePluginOptions {
-  /** Calls whose first argument is a string matching one of these are not recorded; they still print. */
-  ignore?: RegExp[];
+  /** Calls whose first argument is a string matching one of these, or that one of them says to, are not recorded; they still print. */
+  ignore?: Array<RegExp | ((args: unknown[]) => boolean)>;
   /** Tell where in the app's code each line was logged. Default true. */
   callSites?: boolean;
 }
@@ -18,7 +18,7 @@ type ConsoleMethod = (...args: unknown[]) => unknown;
 
 export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
   const ignore = options.ignore ?? [];
-  const ignored = (args: unknown[]) => typeof args[0] === 'string' && ignore.some((pattern) => pattern.test(args[0] as string));
+  const ignored = (args: unknown[]) => ignore.some((one) => (typeof one === 'function' ? one(args) : typeof args[0] === 'string' && one.test(args[0])));
   return {
     name: 'console',
     setup(ctx) {
@@ -34,6 +34,8 @@ export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
       const counts = new Map<string, number>();
       // The call site of the call being recorded, for each line it logs.
       let where: SiteRef = NO_SITE;
+      // The server's environment whose log React repeats here, for the call being recorded.
+      let env: string | undefined;
 
       const serialize = (args: unknown[]) => args.map((arg) => ctx.serialize(arg));
       const emit = (level: LogLevel, args: SerializedValue[], method?: LogPayload['method']) => {
@@ -44,6 +46,7 @@ export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
         if (method) payload.method = method;
         if (where.site !== undefined) payload.site = where.site;
         else if (where.siteSkipped) payload.siteSkipped = true;
+        if (env !== undefined) payload.env = env;
         ctx.emit('log', payload);
       };
       const now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
@@ -120,13 +123,16 @@ export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
             capturing = true;
             try {
               // Taken here, where the app's call is one frame up: this patch.
-              if (sites && (LOGGING.has(name) || (name === 'assert' && !args[0]))) where = sites.take('console', 1);
-              record(name, args, name === 'trace' ? new Error() : undefined);
+              const replayed = replayedLog(args);
+              env = replayed?.env;
+              if (!replayed && sites && (LOGGING.has(name) || (name === 'assert' && !args[0]))) where = sites.take('console', 1);
+              record(name, replayed?.args ?? args, name === 'trace' ? new Error() : undefined);
             } catch {
               // logging must keep working even if capture fails
             } finally {
               capturing = false;
               where = NO_SITE;
+              env = undefined;
             }
           }
           return original.apply(this, args);
@@ -142,6 +148,24 @@ export function consolePlugin(options: ConsolePluginOptions = {}): Plugin {
       };
     },
   };
+}
+
+const SERVER_ENVS = new Set(['Server', 'Prerender', 'Prefetch', 'Cache']);
+
+/**
+ * What a server component logged, which React's development build repeats in the browser behind a badge that says where
+ * it ran: without the badge, as the server logged it. Told the way Next.js tells them, and by the names it uses, so an
+ * app's own styled log stays its own.
+ */
+export function replayedLog(args: unknown[]): { env: string; args: unknown[] } | undefined {
+  const [format, style, badge, reset] = args;
+  if (typeof format !== 'string' || !format.startsWith('%c%s%c') || typeof style !== 'string' || !style.includes('background:')) return undefined;
+  if (typeof badge !== 'string' || reset !== '') return undefined;
+  const env = badge.trim();
+  if (!SERVER_ENVS.has(env)) return undefined;
+  const text = format.slice('%c%s%c'.length);
+  // A first argument that is text goes on behind the badge, after one space.
+  return { env, args: text === '' ? args.slice(4) : [text.slice(1), ...args.slice(4)] };
 }
 
 /** An error named Trace whose stack starts at the caller of the console patch that created `caller`. */

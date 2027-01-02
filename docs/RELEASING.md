@@ -4,7 +4,7 @@
 
 | Thứ phát hành | Nơi chứa | Người dùng cài bằng |
 |---|---|---|
-| 5 gói npm: `capybara-devtools` (CLI), `@capybara-devtools/web`, `@capybara-devtools/react-native`, `@capybara-devtools/core`, `@capybara-devtools/protocol` | registry npm | `npx capybara-devtools`, `npm`/`yarn`/`pnpm`/`bun add @capybara-devtools/web` |
+| 6 gói npm: `capybara-devtools` (CLI), `@capybara-devtools/web`, `@capybara-devtools/react-native`, `@capybara-devtools/node` (từ 0.12.0), `@capybara-devtools/core`, `@capybara-devtools/protocol` | registry npm | `npx capybara-devtools`, `npm`/`yarn`/`pnpm`/`bun add @capybara-devtools/web` |
 | 3 gói Dart: `capybara_devtools`, `capybara_devtools_riverpod`, `capybara_devtools_bloc` | pub.dev, publisher `capybara.lhphuc.com` | `flutter pub add capybara_devtools` |
 | App desktop: `.dmg`, `.zip` (macOS arm64), `.exe`, `.zip` (Windows x64), `.AppImage`, `.tar.gz` (Linux x64, arm64) | GitHub Releases của `lhphuc99/capybara`, tag `vX.Y.Z` | tải trực tiếp hoặc qua website; Homebrew, winget, Scoop, AUR trỏ về các file này |
 
@@ -12,7 +12,7 @@ yarn, pnpm và bun đều tải từ registry npm, nên publish một lần lên
 
 Tên trên npm là `capybara-devtools`, vì scope `@capybara` đã thuộc về một tài khoản npm khác. Tên sản phẩm, lệnh `capybara` (sau khi cài global), biến môi trường `CAPYBARA_*`, global `__CAPYBARA_*__` và bundle ID `dev.capybara.*` vẫn giữ là Capybara.
 
-Năm gói npm, UI và app desktop dùng chung một số version (nhóm `fixed` trong `.changeset/config.json`). `privatePackages.version` cho changesets nâng version và viết `CHANGELOG.md` cho cả hai package private; thiếu changelog thì bước mở PR version của changesets/action dừng lỗi. Các app mẫu nằm trong `ignore` và lấy SDK của workspace qua `"*"`. Sau `changeset version`, `scripts/sync-versions.mjs` cập nhật `SDK_VERSION` trong hai SDK và `package-lock.json`.
+Sáu gói npm, UI và app desktop dùng chung một số version (nhóm `fixed` trong `.changeset/config.json`). `privatePackages.version` cho changesets nâng version và viết `CHANGELOG.md` cho cả hai package private; thiếu changelog thì bước mở PR version của changesets/action dừng lỗi. Các app mẫu nằm trong `ignore` và lấy SDK của workspace qua `"*"`. Sau `changeset version`, `scripts/sync-versions.mjs` cập nhật `SDK_VERSION` trong hai SDK và `package-lock.json`.
 
 ## Trạng thái
 
@@ -37,7 +37,7 @@ Năm gói npm, UI và app desktop dùng chung một số version (nhóm `fixed` 
 
 ## Khi npm sửa lỗi OIDC
 
-1. Với từng gói trong 5 gói, ngay trước một lần phát hành (cấu hình mới hết hạn nếu không có lần publish thành công trong 48 giờ):
+1. Với từng gói trong 6 gói, ngay trước một lần phát hành (cấu hình mới hết hạn nếu không có lần publish thành công trong 48 giờ):
 
    ```bash
    npx npm@11 trust github <tên gói> --repo lhphuc99/capybara --file release.yml --allow-publish

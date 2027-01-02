@@ -7,6 +7,7 @@ import {
   emptySessionModel,
   emptyStateSlice,
   sameApp,
+  serves,
   type ClearScope,
   type CommandResult,
   type MockBook,
@@ -38,6 +39,8 @@ export interface State {
   server?: ServerInfo;
   sessions: Record<string, SessionState>;
   selectedId?: string;
+  /** The user picked the session on screen, rather than it being the first there was. */
+  picked?: boolean;
   /** What each app measured when its performance baseline was taken, by `perfAppKey`. */
   baselines: Record<string, PerfBaseline>;
   /** The mock rules of each app that has some, by `perfAppKey`. */
@@ -95,7 +98,8 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       const keep = state.selectedId && sessions[state.selectedId] ? state.selectedId : undefined;
       const selectedId = keep ?? pickDefault(sessions);
       historyParts.clear();
-      setState({ ...state, server: message.server, sessions, selectedId, baselines: message.baselines ?? {}, mocks: message.mocks ?? {} });
+      asked.clear();
+      setState({ ...state, picked: keep !== undefined && state.picked === true, server: message.server, sessions, selectedId, baselines: message.baselines ?? {}, mocks: message.mocks ?? {} });
       if (selectedId) requestHistory(selectedId);
       break;
     }
@@ -125,6 +129,8 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
       // A reloaded app shows up as a new session; follow it when the one on screen went offline.
       if (
         !current ||
+        // A server is asked for its page before the page can connect.
+        (!state.picked && message.session.connected && current.meta.info.platform === 'node' && serves(current.meta.info, message.session.info)) ||
         (id !== state.selectedId && message.session.connected && !current.meta.connected && sameApp(current.meta, message.session))
       ) {
         selectedId = id;
@@ -194,15 +200,25 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
 export function selectSession(id: string): void {
   const session = state.sessions[id];
   if (!session || id === state.selectedId) return;
-  setState({ ...state, selectedId: id });
+  setState({ ...state, selectedId: id, picked: true });
   if (!session.loaded) requestHistory(id);
+}
+
+/** Has a session's history sent without showing it, for what another session shows of it. */
+export function loadSession(id: string): void {
+  const session = state.sessions[id];
+  if (!session || session.loaded || asked.has(id)) return;
+  requestHistory(id);
 }
 
 /** Sessions whose history came in part and has more to come. */
 const historyParts = new Set<string>();
+/** Sessions whose history was asked for on this connection. */
+const asked = new Set<string>();
 
 /** In parts: in one message, a busy session's history can be more than a string can hold. */
 function requestHistory(id: string): void {
+  asked.add(id);
   send({ t: 'history', sessionId: id, parts: true });
 }
 
@@ -267,12 +283,16 @@ function updateSession(session: SessionState): void {
   setState({ ...state, sessions: { ...state.sessions, [session.meta.info.id]: session } });
 }
 
-/** The newest app still connected, one on this computer first: any device on the network can connect as an app. */
+/**
+ * The newest app still connected, one on this computer first: any device on the network can connect as an app. And a
+ * page before a server, which is the page's other half.
+ */
 function pickDefault(sessions: Record<string, SessionState>): string | undefined {
   const sorted = Object.values(sessions).sort(
     (a, b) =>
       Number(b.meta.connected) - Number(a.meta.connected) ||
       Number(!b.meta.address) - Number(!a.meta.address) ||
+      Number(a.meta.info.platform === 'node') - Number(b.meta.info.platform === 'node') ||
       b.meta.info.startedAt - a.meta.info.startedAt,
   );
   return sorted[0]?.meta.info.id;

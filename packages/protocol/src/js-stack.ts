@@ -78,6 +78,8 @@ function lineOf(text: string, rawName: string | undefined, where: string): JsSta
  * packages it bundled for the dev server from `node_modules/.vite/deps/`, one script each, named after the package.
  */
 export function packageOf(file: string): string | undefined {
+  // Node's own modules: `node:internal/process/task_queues`.
+  if (file.startsWith('node:')) return 'node';
   const path = file.replace(/[?#].*$/, '');
   const deps = /[\\/]node_modules[\\/]\.vite[\\/]deps[\\/]([^\\/]+?)\.[cm]?js$/.exec(path)?.[1];
   if (deps) return deps.startsWith('@') ? deps.replace('_', '/').replace(/_.*$/, '') : deps.replace(/_.*$/, '');

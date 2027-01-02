@@ -820,6 +820,8 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
       for (const child of node.children ?? []) collect(child, depth + 1);
     };
     if (type === 'back-forward') collect(entry.notRestoredReasons, 0);
+    // By it Capybara finds what the server did, where @capybara-devtools/node runs in it. The last is the one asked.
+    const serverId = (entry.serverTiming ?? []).filter((metric: any) => metric.name === 'capy').at(-1)?.description;
     current = entry.navigationId || 0;
     navigations.push({
       id: entry.navigationId || 0,
@@ -827,6 +829,7 @@ export function observePerformance(emit: PerfEmit, isConnected: () => boolean, o
       url: cutUrl(String(entry.name || scope.location?.href || '')),
       start: 0,
       ...(reasons.length > 0 && { notRestored: reasons }),
+      ...(serverId && { serverId }),
       timing: {
         requestStart: at(entry.requestStart),
         responseStart: at(entry.responseStart),

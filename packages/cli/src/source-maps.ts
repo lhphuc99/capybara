@@ -6,7 +6,7 @@ import { functionNameAt, lineOf } from './function-names.js';
 import { formatFrame, parseFrame, type Frame } from './stack-frames.js';
 
 /** Scripts and the source maps they point to are skipped past this size. */
-const MAX_BYTES = 20 * 1024 * 1024;
+export const MAX_BYTES = 20 * 1024 * 1024;
 /** Dev servers serve new code at the same URL after an edit, so a map is kept only this long. */
 const CACHE_MS = 30_000;
 const CACHE_SIZE = 50;
@@ -226,15 +226,15 @@ function decodeDataUrl(url: string): string {
  */
 const SDK_PACKAGES = (() => {
   const repo = /^(.*)[\\/]packages[\\/]cli[\\/](?:dist|src)[\\/]?$/.exec(fileURLToPath(new URL('.', import.meta.url)))?.[1];
-  return repo ? ['core', 'web', 'protocol', 'react-native'].map((name) => ({ dir: `${repo}${sep}packages${sep}${name}${sep}`, name: `@capybara-devtools/${name}` })) : [];
+  return repo ? ['core', 'web', 'protocol', 'react-native', 'node'].map((name) => ({ dir: `${repo}${sep}packages${sep}${name}${sep}`, name: `@capybara-devtools/${name}` })) : [];
 })();
 
-function ownPackage(file: string): string | undefined {
+export function ownPackage(file: string): string | undefined {
   return SDK_PACKAGES.find((sdk) => file.startsWith(sdk.dir))?.name;
 }
 
 /** A source as people read it: `src/App.tsx` on the dev server, a file path, or the project path of a bundler URL. */
-function displayPath(source: string, origin: string): string {
+export function displayPath(source: string, origin: string): string {
   const base = resolvable(origin);
   // Vite serves a file outside the project, such as a linked package, at `/@fs/` and its absolute path.
   if (source.startsWith(`${base}/@fs/`)) return decodeURIComponent(source.slice(base.length + 4).replace(/[?#].*$/, ''));

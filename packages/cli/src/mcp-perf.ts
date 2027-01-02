@@ -59,6 +59,8 @@ export interface PerfTextOptions {
   baseline?: PerfBaseline;
   /** What the other tabs recorded meanwhile, for the timeline. */
   events?: PageEvents;
+  /** What its server says of a page load, where Capybara reads it too. */
+  onServer?: (navigation: PerfNavigationView) => string | undefined;
 }
 
 const METRICS: PerfMetricName[] = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB'];
@@ -79,6 +81,10 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
   const { section, redact } = options;
   const production = envOf(slice)?.build === 'production';
   const matcher = searchMatcher(options.search);
+  const serverLine = (navigation: PerfNavigationView) => {
+    const text = options.onServer?.(navigation);
+    return text ? [`  ${text}`] : [];
+  };
   const page = <T extends { seq: number }>(items: T[], fallback: number) => {
     const ranged = items.filter((item) => (options.after === undefined || item.seq > options.after) && (options.before === undefined || item.seq < options.before));
     return newest(ranged, options.limit ?? fallback);
@@ -97,7 +103,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         options,
         slowest.flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
       );
-      for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production, slice));
+      for (const navigation of navigations) lines.push('', ...navigationLines(navigation, redact, located, production, slice), ...serverLine(navigation));
       const { insights } = perfInsights({ slice, navigation: wholePage(slice), production, pageUrl: meta.info.url });
       if (insights.length > 0) {
         lines.push('', 'What to fix first (section insights says why, how, and where in the code):', ...insights.slice(0, 3).map((insight, index) => `${index + 1}. ${insightHead(insight)}`));
@@ -157,7 +163,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         slice.navigations.map((navigation) => navigation.metrics.LCP?.attribution),
         options,
       );
-      for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact, located, production, slice));
+      for (const navigation of slice.navigations) lines.push('', ...navigationLines(navigation, redact, located, production, slice), ...serverLine(navigation));
       break;
     }
     case 'interactions': {
@@ -333,6 +339,7 @@ function isEmpty(slice: PerfSlice): boolean {
 
 function emptyText(meta: SessionMeta): string {
   const { info } = meta;
+  if (info.platform === 'node') return 'No performance data: this is a server. get_network lists what it was asked and how long it took; get_request with one of them, what it did meanwhile.';
   if (info.platform !== 'web') return 'No performance data: Capybara measures web pages for now; React Native and Flutter come later.';
   if (info.plugins && !info.plugins.includes('performance')) {
     return 'No performance data: this app runs an SDK without the performance plugin, or turns it off with performance: false. Update @capybara-devtools/web.';

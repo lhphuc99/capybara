@@ -22,12 +22,15 @@ import { perfBadge } from './perf';
 import { stateBadge } from './state';
 import { readPref, writePref } from './prefs';
 import { forgetTrail, goBack, useWantedTab } from './reveal';
+import { isServerSession } from './servers';
 import { useStore, type SessionState } from './store';
 
 type Tab = PanelTab;
 const TAB_KEY = 'capybara:tab';
 /** Pressed outside a text field, 1 to 5 open the tabs in this order. */
 const TABS: Tab[] = ['logs', 'network', 'storage', 'state', 'performance'];
+/** A server has no storage, stores or Web Vitals of its own. */
+const SERVER_TABS: Tab[] = ['logs', 'network'];
 
 /** Whether a key press belongs to the field it was typed in. */
 function typing(target: EventTarget | null): boolean {
@@ -45,10 +48,13 @@ export function App() {
   const server = useStore((s) => s.server);
   const sessions = useStore((s) => s.sessions);
   const selectedId = useStore((s) => s.selectedId);
-  const [tab, setTab] = useState<Tab>(initialTab);
+  const [chosenTab, setTab] = useState<Tab>(initialTab);
   const session = selectedId ? sessions[selectedId] : undefined;
+  const tabs = session && isServerSession(session) ? SERVER_TABS : TABS;
+  // Back on an app that has it, the tab chosen shows again.
+  const tab = tabs.includes(chosenTab) ? chosenTab : 'network';
 
-  useEffect(() => writePref(TAB_KEY, tab), [tab]);
+  useEffect(() => writePref(TAB_KEY, chosenTab), [chosenTab]);
   useWantedTab(setTab);
   const openTab = useCallback((next: Tab) => {
     forgetTrail();
@@ -74,7 +80,7 @@ export function App() {
         search.select();
         return;
       }
-      const next = TABS[Number(event.key) - 1];
+      const next = tabs[Number(event.key) - 1];
       if (next && /^[1-5]$/.test(event.key) && session) {
         event.preventDefault();
         openTab(next);
@@ -82,7 +88,7 @@ export function App() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [session, tab, openTab]);
+  }, [session, tab, tabs, openTab]);
 
   const logs = session?.logs;
   const network = session?.network;
@@ -109,15 +115,19 @@ export function App() {
             <TabButton active={tab === 'network'} shortcut="2" onClick={() => openTab('network')}>
               Network <Count total={session.network.length} alerts={failedCount} />
             </TabButton>
-            <TabButton active={tab === 'storage'} shortcut="3" onClick={() => openTab('storage')}>
-              Storage
-            </TabButton>
-            <TabButton active={tab === 'state'} shortcut="4" onClick={() => openTab('state')}>
-              State <Count total={stateCount.stores} alerts={stateCount.errors} />
-            </TabButton>
-            <TabButton active={tab === 'performance'} shortcut="5" onClick={() => openTab('performance')}>
-              Performance <Count total={perfCount.total} alerts={perfCount.alerts} />
-            </TabButton>
+            {tabs === TABS && (
+              <>
+                <TabButton active={tab === 'storage'} shortcut="3" onClick={() => openTab('storage')}>
+                  Storage
+                </TabButton>
+                <TabButton active={tab === 'state'} shortcut="4" onClick={() => openTab('state')}>
+                  State <Count total={stateCount.stores} alerts={stateCount.errors} />
+                </TabButton>
+                <TabButton active={tab === 'performance'} shortcut="5" onClick={() => openTab('performance')}>
+                  Performance <Count total={perfCount.total} alerts={perfCount.alerts} />
+                </TabButton>
+              </>
+            )}
           </div>
         )}
         <ConnectionBadge status={status} session={session} />

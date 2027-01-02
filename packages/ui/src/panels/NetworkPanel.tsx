@@ -11,6 +11,7 @@ import {
 } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { isServerSession } from '../servers';
 import { BackChip } from '../components/BackChip';
 import { EmptyMessage } from '../components/EmptyMessage';
 import { HiddenNotice } from '../components/HiddenNotice';
@@ -41,7 +42,7 @@ import { MockTag } from './network/MockMarks';
 import { RequestDetail } from './network/RequestDetail';
 import { SocketDetail, type SocketEntry } from './network/SocketDetail';
 
-type Filter = 'all' | 'fetch-xhr' | 'ws' | 'streams' | 'failed';
+type Filter = 'all' | 'fetch-xhr' | 'ws' | 'streams' | 'failed' | 'incoming' | 'outgoing' | 'pages' | 'actions' | 'routes';
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: 'all', label: 'All' },
@@ -49,6 +50,19 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: 'ws', label: 'WS' },
   { id: 'streams', label: 'Streams' },
   { id: 'failed', label: 'Failed' },
+];
+
+/** A server's: what it was asked, what it asked others, and for one that says so, what in it answered. */
+const SERVER_FILTERS: Array<{ id: Filter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'incoming', label: 'Incoming' },
+  { id: 'outgoing', label: 'Outgoing' },
+  { id: 'failed', label: 'Failed' },
+];
+const HANDLER_FILTERS: Array<{ id: Filter; label: string }> = [
+  { id: 'pages', label: 'Pages' },
+  { id: 'actions', label: 'Actions' },
+  { id: 'routes', label: 'Routes' },
 ];
 
 /** Where the browser says what each request is, the kinds are a row of their own and these two stay here. */
@@ -72,12 +86,36 @@ function passes(entry: NetworkEntry, filter: Filter): boolean {
       return entry.initiator === 'websocket';
     case 'streams':
       return entry.stream !== undefined || entry.responseBody?.kind === 'stream';
+    case 'incoming':
+      return entry.incoming === true;
+    case 'outgoing':
+      return !entry.incoming;
+    case 'pages':
+      return entry.handler?.kind === 'page' || entry.handler?.kind === 'rsc' || entry.handler?.kind === 'prefetch';
+    case 'actions':
+      return entry.handler?.kind === 'action';
+    case 'routes':
+      return entry.handler?.kind === 'route';
     case 'failed':
       // Like get_network's errors: a GraphQL or JSON-RPC answer holding errors under a 200 counts.
       return ['error', 'warn'].includes(statusTone(entry));
     default:
       return true;
   }
+}
+
+/** Each request a server made after the one it made it for, where the rest stay by time. */
+function nested(network: readonly NetworkEntry[]): NetworkEntry[] {
+  const made = new Map<string, NetworkEntry[]>();
+  const ids = new Set(network.map((entry) => entry.id));
+  const own = network.filter((entry) => {
+    if (entry.during === undefined || !ids.has(entry.during)) return true;
+    const list = made.get(entry.during);
+    if (list) list.push(entry);
+    else made.set(entry.during, [entry]);
+    return false;
+  });
+  return own.flatMap((entry) => [entry, ...(made.get(entry.id) ?? [])]);
 }
 
 // Entries are immutable, so the headers and bodies a search reads are joined once per entry.
@@ -125,12 +163,17 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const { info } = session.meta;
   const reactNative = (info.platform === 'ios' || info.platform === 'android') && !isFlutterSession(info);
-  const listed = useMemo(() => (pausedAt === undefined ? network : network.filter((entry) => entry.seq <= pausedAt)), [network, pausedAt]);
+  const upTo = useMemo(() => (pausedAt === undefined ? network : network.filter((entry) => entry.seq <= pausedAt)), [network, pausedAt]);
   // Pages read through Chrome: every kind of request the browser makes, which it names.
   const typed = useMemo(() => network.some((entry) => entry.resource !== undefined), [network]);
   const modules = useMemo(() => (typed ? devModules(network, info.url) : NO_MODULES), [typed, network, info.url]);
-  const shownFilter = typed && (filter === 'fetch-xhr' || filter === 'ws') ? 'all' : filter;
+  const ofServer = isServerSession(session);
+  const handled = useMemo(() => ofServer && network.some((entry) => entry.handler), [ofServer, network]);
+  const filters = ofServer ? (handled ? [...SERVER_FILTERS.slice(0, 2), ...HANDLER_FILTERS, ...SERVER_FILTERS.slice(2)] : SERVER_FILTERS) : typed ? TYPED_FILTERS : FILTERS;
+  // Chosen in another app, a filter this one has not is none.
+  const shownFilter = filters.some(({ id }) => id === filter) ? filter : 'all';
   const shownGroup = typed ? group : 'all';
+  const listed = useMemo(() => (ofServer ? nested(upTo) : upTo), [ofServer, upTo]);
   const mocks = useMocks(session);
   const [mocksView, setMocksView] = useMocksView();
   const [mockFilter, setMockFilter] = useMockFilter();
@@ -174,6 +217,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   };
 
   const keys = useMemo(() => visible.map((entry) => entry.id), [visible]);
+  const shownIds = useMemo(() => new Set(keys), [keys]);
   useSoughtRow('network', bodyRef, keys, (index) => virtualizer.scrollToIndex(index, { align: 'center' }));
   const onRowKey = useListKeys({
     listRef: bodyRef,
@@ -204,7 +248,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   if (selected && jumpedId === selected.id && !keys.includes(selected.id)) {
     if (pausedAt !== undefined && selected.seq > pausedAt) hides.push({ by: 'Pause', undo: () => setPausedAt(undefined) });
     if (!lets.query(selected)) hides.push({ by: `the filter “${query}”`, undo: () => setQuery('') });
-    if (!lets.filter(selected)) hides.push({ by: `the ${FILTERS.find(({ id }) => id === shownFilter)?.label} filter`, undo: () => setFilter('all') });
+    if (!lets.filter(selected)) hides.push({ by: `the ${filters.find(({ id }) => id === shownFilter)?.label} filter`, undo: () => setFilter('all') });
     if (!lets.mocked(selected)) hides.push({ by: 'the Mocked filter', undo: () => setMockFilter(null) });
     if (!lets.group(selected)) hides.push({ by: `the ${NETWORK_GROUPS.find((known) => known.group === shownGroup)?.label} filter`, undo: () => setGroup('all') });
     if (!lets.modules(selected)) hides.push({ by: '“Hide the dev server’s modules”', undo: () => setShowDev(true) });
@@ -258,14 +302,14 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           Headers &amp; bodies
         </button>
         <div className="chips">
-          {typed
-            ? TYPED_FILTERS.map(({ id, label }) => (
+          {typed && !ofServer
+            ? filters.map(({ id, label }) => (
                 <button key={id} type="button" className="chip" aria-pressed={shownFilter === id} onClick={() => setFilter(shownFilter === id ? 'all' : id)}>
                   {label}
                 </button>
               ))
-            : FILTERS.map(({ id, label }) => (
-                <button key={id} type="button" className="chip" aria-pressed={filter === id} onClick={() => setFilter(id)}>
+            : filters.map(({ id, label }) => (
+                <button key={id} type="button" className="chip" aria-pressed={shownFilter === id} onClick={() => setFilter(id)}>
                   {label}
                 </button>
               ))}
@@ -283,10 +327,10 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         </div>
         <span className="spacer" />
         <span className="note">
-          {visible.length === listed.length ? `${listed.length} requests` : `${visible.length} of ${listed.length}`}
+          {visible.length === listed.length ? `${listed.length} ${listed.length === 1 ? 'request' : 'requests'}` : `${visible.length} of ${listed.length}`}
           {pausedAt !== undefined && ` · paused, ${network.length - listed.length} new`}
         </span>
-        {mayMock(session, mocks) && (
+        {!ofServer && mayMock(session, mocks) && (
           <button
             type="button"
             className={`btn mocks-toggle${mocks.on > 0 ? ' on' : ''}`}
@@ -395,7 +439,9 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           </HiddenNotice>
           {network.length === 0 ? (
             <EmptyMessage title="No requests yet">
-              {info.sdk.name === CHROME_SDK ? (
+              {ofServer ? (
+                <p>What this server is asked shows up here, and under each request what the server asked others to answer it. Requests to the dev server itself, as for its scripts, are left out.</p>
+              ) : info.sdk.name === CHROME_SDK ? (
                 <p>What the page loads shows up here: its documents, scripts, style sheets, images and fonts, its fetch and XHR requests, and its WebSockets.</p>
               ) : (
                 <p>Requests made with fetch, XMLHttpRequest or axios, and WebSocket connections, show up here.</p>
@@ -420,6 +466,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
                       top={item.start}
                       selected={entry.id === selectedId}
                       tabbable={entry.id === tabbable}
+                      under={ofServer && entry.during !== undefined && shownIds.has(entry.during)}
                       onSelect={() => pick(entry.id === shownId ? null : entry.id)}
                       onKey={onRowKey}
                     />
@@ -449,6 +496,7 @@ function NetworkRow({
   top,
   selected,
   tabbable,
+  under,
   onSelect,
   onKey,
 }: {
@@ -457,6 +505,8 @@ function NetworkRow({
   top: number;
   selected: boolean;
   tabbable: boolean;
+  /** A server made it for the request above. */
+  under: boolean;
   onSelect: () => void;
   onKey: (event: ReactKeyboardEvent, index: number) => void;
 }) {
@@ -473,7 +523,7 @@ function NetworkRow({
       aria-selected={selected}
       tabIndex={tabbable ? 0 : -1}
       data-row={entry.id}
-      className={`net-row tone-${tone}${selected ? ' selected' : ''}`}
+      className={`net-row tone-${tone}${selected ? ' selected' : ''}${under ? ' under' : ''}`}
       style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: ROW_HEIGHT, transform: `translateY(${top}px)` }}
       onClick={onSelect}
       onKeyDown={(event) => onKey(event, index)}
@@ -486,6 +536,8 @@ function NetworkRow({
       <span className="net-path">
         {shownPath || '/'}
         {entry.operation && <span className="net-op">{operationLabel(entry.operation)}</span>}
+        {entry.handler?.name && <span className="net-op">{entry.handler.name}</span>}
+        {entry.cache && entry.cache.status !== 'skip' && <span className="net-tag">cache {entry.cache.status}</span>}
         {errors > 0 && <span className="net-op-errors">{errors === 1 ? '1 error' : `${errors} errors`}</span>}
         {hops > 0 && <span className="net-tag">{hops === 1 ? '1 redirect' : `${hops} redirects`}</span>}
         {entry.preflight && <span className={`net-tag${preflightRefused ? ' warn' : ''}`}>{preflightRefused ? 'preflight failed' : 'preflight'}</span>}
