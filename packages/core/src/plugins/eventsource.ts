@@ -6,7 +6,7 @@ type SseKind = 'sse.connect' | 'sse.open' | 'sse.events' | 'sse.error' | 'sse.cl
 type Emit = <K extends SseKind>(kind: K, payload: EventPayloads[K]) => void;
 
 /** Event streams dev servers open for themselves. */
-const DEV_STREAMS = ['/__webpack_hmr', '/_next/webpack-hmr'];
+const DEV_STREAMS = ['/__webpack_hmr', '/_next/webpack-hmr', '/_next/hmr'];
 
 /**
  * Records the EventSource connections the app opens and the events its listeners get. The SDK listens next to the

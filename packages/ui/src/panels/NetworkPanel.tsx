@@ -11,10 +11,12 @@ import {
 } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { BackChip } from '../components/BackChip';
 import { EmptyMessage } from '../components/EmptyMessage';
+import { HiddenNotice } from '../components/HiddenNotice';
 import { ColumnHandle, ResizeHandle, useColumnWidth, usePaneWidth } from '../components/ResizeHandle';
 import { SearchInput } from '../components/SearchInput';
-import { useFollow } from '../follow';
+import { useKeptFollow, useKeptScroll } from '../follow';
 import {
   formatBytes,
   formatClock,
@@ -28,9 +30,11 @@ import {
   splitUrl,
   statusTone,
 } from '../format';
+import { ofSession, useKept } from '../keep';
 import { useListKeys } from '../listKeys';
 import { readPref, writePref } from '../prefs';
-import { clearSession, revealed, useStore, type NetworkEntry, type SessionState } from '../store';
+import { forgetTrail, seekRow, useRevealed, useSoughtRow } from '../reveal';
+import { clearSession, type NetworkEntry, type SessionState } from '../store';
 import { RequestDetail } from './network/RequestDetail';
 import { SocketDetail, type SocketEntry } from './network/SocketDetail';
 
@@ -57,6 +61,22 @@ function savedGroup(): NetworkGroup | 'all' {
 
 const ROW_HEIGHT = 26;
 
+function passes(entry: NetworkEntry, filter: Filter): boolean {
+  switch (filter) {
+    case 'fetch-xhr':
+      return isFetchOrXhr(entry.initiator);
+    case 'ws':
+      return entry.initiator === 'websocket';
+    case 'streams':
+      return entry.stream !== undefined || entry.responseBody?.kind === 'stream';
+    case 'failed':
+      // Like get_network's errors: a GraphQL or JSON-RPC answer holding errors under a 200 counts.
+      return ['error', 'warn'].includes(statusTone(entry));
+    default:
+      return true;
+  }
+}
+
 // Entries are immutable, so the headers and bodies a search reads are joined once per entry.
 const contentTexts = new WeakMap<NetworkEntry, string>();
 function contentText(entry: NetworkEntry): string {
@@ -81,27 +101,27 @@ function contentText(entry: NetworkEntry): string {
 }
 
 export function NetworkPanel({ session }: { session: SessionState }) {
-  const [query, setQuery] = useState('');
-  const [inContent, setInContent] = useState(false);
-  const [filter, setFilter] = useState<Filter>('all');
+  const { network, sites } = session;
+  const sessionId = session.meta.info.id;
+  const list = ofSession(sessionId, 'network');
+  const [query, setQuery] = useKept('network:query', '');
+  const [inContent, setInContent] = useKept('network:content', false);
+  const [filter, setFilter] = useKept<Filter>('network:filter', 'all');
   const [group, setGroup] = useState<NetworkGroup | 'all'>(savedGroup);
   const [showDev, setShowDev] = useState(() => readPref(DEV_KEY) === 'shown');
-  // A row asked for from another tab, scrolled to once the list shows it.
-  const [scrollTo, setScrollTo] = useState<string | null>(null);
-  // While paused, requests after this one wait out of the list, so it holds still.
-  const [paused, setPaused] = useState<{ sessionId: string; seq: number } | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // While paused, requests after this seq wait out of the list, so it holds still.
+  const [pausedAt, setPausedAt] = useKept<number | undefined>(`${list}:paused`, undefined);
+  const [selectedId, setSelectedId] = useKept<string | null>(`${list}:selected`, null);
+  // The request another tab asked for, which the list may leave out.
+  const [jumpedId, setJumpedId] = useKept<string | null>(`${list}:jumped`, null);
   const layoutRef = useRef<HTMLDivElement>(null);
   const pane = usePaneWidth('capybara:pane:network', 46);
   const host = useColumnWidth('capybara:column:network-host');
   const tableRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLSpanElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const { network, sites } = session;
-  const sessionId = session.meta.info.id;
   const { info } = session.meta;
   const reactNative = (info.platform === 'ios' || info.platform === 'android') && !isFlutterSession(info);
-  const pausedAt = paused?.sessionId === sessionId ? paused.seq : undefined;
   const listed = useMemo(() => (pausedAt === undefined ? network : network.filter((entry) => entry.seq <= pausedAt)), [network, pausedAt]);
   // Pages read through Chrome: every kind of request the browser makes, which it names.
   const typed = useMemo(() => network.some((entry) => entry.resource !== undefined), [network]);
@@ -110,25 +130,23 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const shownGroup = typed ? group : 'all';
 
   const matcher = useMemo(() => makeMatcher(query), [query]);
-  const visible = useMemo(
-    () =>
-      listed.filter((entry) => {
-        if (shownGroup !== 'all' && networkGroupOf(entry) !== shownGroup) return false;
-        if (!showDev && modules.has(entry.id)) return false;
-        const filter = shownFilter;
-        if (filter === 'fetch-xhr' && !isFetchOrXhr(entry.initiator)) return false;
-        if (filter === 'ws' && entry.initiator !== 'websocket') return false;
-        if (filter === 'streams' && !entry.stream && entry.responseBody?.kind !== 'stream') return false;
-        // Like get_network's errors: a GraphQL or JSON-RPC answer holding errors under a 200 counts.
-        if (filter === 'failed' && !['error', 'warn'].includes(statusTone(entry))) return false;
+  // What each part of the toolbar lets through, apart, to tell which of them hides a request.
+  const lets = useMemo(
+    () => ({
+      group: (entry: NetworkEntry) => shownGroup === 'all' || networkGroupOf(entry) === shownGroup,
+      modules: (entry: NetworkEntry) => showDev || !modules.has(entry.id),
+      filter: (entry: NetworkEntry) => passes(entry, shownFilter),
+      query(entry: NetworkEntry) {
         if (!matcher) return true;
         const label = entry.operation ? ` ${operationLabel(entry.operation)}` : '';
         if (matcher.test(`${entry.method} ${entry.url} ${entry.status ?? ''}${label}`)) return true;
         // With headers and bodies, where in the code it was made too: `CartPage.tsx`, `loadCart`.
         return inContent && (matcher.test(contentText(entry)) || matcher.test(siteSearchText(callSiteOf({ sites }, entry))));
-      }),
-    [listed, sites, shownFilter, shownGroup, showDev, modules, matcher, inContent],
+      },
+    }),
+    [sites, shownFilter, shownGroup, showDev, modules, matcher, inContent],
   );
+  const visible = useMemo(() => listed.filter((entry) => lets.group(entry) && lets.modules(entry) && lets.filter(entry) && lets.query(entry)), [listed, lets]);
   const selected = selectedId ? network.find((entry) => entry.id === selectedId) : undefined;
 
   const virtualizer = useVirtualizer({
@@ -140,42 +158,44 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     useFlushSync: false,
   });
 
-  const { onScroll, onWheel } = useFollow(bodyRef, virtualizer.getTotalSize(), ROW_HEIGHT);
+  const { follow, onScroll, onWheel } = useKeptFollow(list, bodyRef, virtualizer.getTotalSize(), ROW_HEIGHT);
+  const keepScroll = useKeptScroll(list, bodyRef, virtualizer, follow);
+  const scrolled = () => {
+    onScroll();
+    keepScroll();
+  };
 
   const keys = useMemo(() => visible.map((entry) => entry.id), [visible]);
+  useSoughtRow('network', bodyRef, keys, (index) => virtualizer.scrollToIndex(index, { align: 'center' }));
   const onRowKey = useListKeys({
     listRef: bodyRef,
     keys,
     scrollToIndex: (index) => virtualizer.scrollToIndex(index),
-    onMove: setSelectedId,
-    onActivate: (id) => setSelectedId((current) => (current === id ? null : id)),
+    onMove: (id) => pick(id),
+    onActivate: (id) => pick(id === selectedId ? null : id),
   });
+  const pick = (id: string | null) => {
+    forgetTrail();
+    setJumpedId(null);
+    setSelectedId(id);
+  };
   // The one row in the tab order: the selected one, else the first.
   const tabbable = selectedId !== null && keys.includes(selectedId) ? selectedId : keys[0];
 
-  const reveal = useStore((s) => s.reveal);
-  useEffect(() => {
-    if (!reveal || reveal.sessionId !== sessionId) return;
-    revealed();
-    const target = network.find((entry) => entry.id === reveal.requestId);
-    if (!target) return;
-    // Whatever hides it gives way.
-    setPaused(null);
-    setQuery('');
-    setFilter('all');
-    setGroup('all');
-    if (modules.has(target.id)) setShowDev(true);
-    setSelectedId(target.id);
-    setScrollTo(target.id);
-  }, [reveal, sessionId, network, modules]);
-
-  useEffect(() => {
-    if (scrollTo === null) return;
-    const index = visible.findIndex((entry) => entry.id === scrollTo);
-    if (index < 0) return;
-    setScrollTo(null);
-    virtualizer.scrollToIndex(index, { align: 'center' });
-  }, [scrollTo, visible, virtualizer]);
+  useRevealed('network', sessionId, ({ key }, back) => {
+    if (!network.some((entry) => entry.id === key)) return;
+    setSelectedId(key);
+    if (!back) setJumpedId(key);
+    seekRow('network', key, back);
+  });
+  const hides: Array<{ by: string; undo(): void }> = [];
+  if (selected && jumpedId === selected.id && !keys.includes(selected.id)) {
+    if (pausedAt !== undefined && selected.seq > pausedAt) hides.push({ by: 'Pause', undo: () => setPausedAt(undefined) });
+    if (!lets.query(selected)) hides.push({ by: `the filter “${query}”`, undo: () => setQuery('') });
+    if (!lets.filter(selected)) hides.push({ by: `the ${FILTERS.find(({ id }) => id === shownFilter)?.label} filter`, undo: () => setFilter('all') });
+    if (!lets.group(selected)) hides.push({ by: `the ${NETWORK_GROUPS.find((known) => known.group === shownGroup)?.label} filter`, undo: () => setGroup('all') });
+    if (!lets.modules(selected)) hides.push({ by: '“Hide the dev server’s modules”', undo: () => setShowDev(true) });
+  }
 
   useEffect(() => writePref(GROUP_KEY, group === 'all' ? null : group), [group]);
   useEffect(() => writePref(DEV_KEY, showDev ? 'shown' : null), [showDev]);
@@ -187,7 +207,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [selected]);
+  }, [selected, setSelectedId]);
 
   const resize = (
     <ResizeHandle
@@ -205,6 +225,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   return (
     <section className="panel">
       <div className="toolbar">
+        <BackChip tab="network" />
         <SearchInput
           value={query}
           onChange={setQuery}
@@ -243,7 +264,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           className="btn"
           aria-pressed={pausedAt !== undefined}
           title={pausedAt === undefined ? 'Stop adding new requests to the list' : 'Add the requests that came in meanwhile'}
-          onClick={() => setPaused(pausedAt === undefined ? { sessionId, seq: network.at(-1)?.seq ?? 0 } : null)}
+          onClick={() => setPausedAt(pausedAt === undefined ? (network.at(-1)?.seq ?? 0) : undefined)}
         >
           {pausedAt === undefined ? 'Pause' : 'Resume'}
         </button>
@@ -325,6 +346,15 @@ export function NetworkPanel({ session }: { session: SessionState }) {
             <span className="num">Size</span>
             <span className="num">Time</span>
           </div>
+          <HiddenNotice
+            by={hides.map(({ by }) => by)}
+            onShow={() => {
+              for (const { undo } of hides) undo();
+              seekRow('network', selectedId!);
+            }}
+          >
+            The request shown here is hidden by
+          </HiddenNotice>
           {network.length === 0 ? (
             <EmptyMessage title="No requests yet">
               {info.sdk.name === CHROME_SDK ? (
@@ -340,7 +370,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
                 ))}
             </EmptyMessage>
           ) : (
-            <div className="net-body" ref={bodyRef} role="listbox" aria-label="Requests" onScroll={onScroll} onWheel={onWheel}>
+            <div className="net-body" ref={bodyRef} role="listbox" aria-label="Requests" onScroll={scrolled} onWheel={onWheel}>
               <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
                 {virtualizer.getVirtualItems().map((item) => {
                   const entry = visible[item.index]!;
@@ -352,7 +382,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
                       top={item.start}
                       selected={entry.id === selectedId}
                       tabbable={entry.id === tabbable}
-                      onSelect={() => setSelectedId(entry.id === selectedId ? null : entry.id)}
+                      onSelect={() => pick(entry.id === selectedId ? null : entry.id)}
                       onKey={onRowKey}
                     />
                   );

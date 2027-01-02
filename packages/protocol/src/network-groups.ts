@@ -44,7 +44,7 @@ export function networkGroupOf(entry: Pick<NetworkEntry, 'resource' | 'initiator
 
 /** A dev server's own connections, which the SDK leaves out: Vite's hot reload, Next.js's overlay and hot reload. */
 const DEV_PROTOCOLS = new Set(['vite-hmr', 'vite-ping']);
-const DEV_URLS = [/\/__nextjs_[\w-]+(\?|$)/, /\/_next\/webpack-hmr(\?|$)/];
+const DEV_URLS = [/\/__nextjs_[\w-]+(\?|$)/, /\/_next\/(?:webpack-)?hmr(\?|$)/];
 
 /**
  * The requests that are modules a dev server (Vite, Next.js) serves one by one, hundreds per page load: the page's
@@ -56,10 +56,14 @@ export function devModules(entries: readonly NetworkEntry[], pageUrl: string | u
   const origin = pageUrl ? originOf(pageUrl) : undefined;
   if (!origin || !devServerOf(entries)) return modules;
   for (const entry of entries) {
-    const tooling = (entry.socket?.protocol !== undefined && DEV_PROTOCOLS.has(entry.socket.protocol)) || DEV_URLS.some((pattern) => pattern.test(entry.url));
-    if (tooling || ((entry.resource === 'script' || entry.resource === 'stylesheet') && originOf(entry.url) === origin)) modules.add(entry.id);
+    if (isDevConnection(entry) || ((entry.resource === 'script' || entry.resource === 'stylesheet') && originOf(entry.url) === origin)) modules.add(entry.id);
   }
   return modules;
+}
+
+/** Hot reload and the like, whoever recorded it: an older SDK does not know every path a newer dev server uses. */
+export function isDevConnection(entry: Pick<NetworkEntry, 'url' | 'socket'>): boolean {
+  return (entry.socket?.protocol !== undefined && DEV_PROTOCOLS.has(entry.socket.protocol)) || DEV_URLS.some((pattern) => pattern.test(entry.url));
 }
 
 /** Without the URL type, which the protocol's code does not assume. */

@@ -16,8 +16,11 @@ import { SearchInput } from '../components/SearchInput';
 import { ValueEditor } from '../components/ValueEditor';
 import { adapterCommand, command, storageCommand } from '../connection';
 import { formatBytes, makeMatcher, parseJson } from '../format';
+import { ofSession, useKept } from '../keep';
 import { focusOnMount, useListKeys } from '../listKeys';
 import type { SessionState } from '../store';
+
+const NONE: ReadonlySet<string> = new Set();
 
 export function StoragePanel({ session }: { session: SessionState }) {
   return <StorageBrowser key={session.meta.info.id} session={session} />;
@@ -30,16 +33,19 @@ function StorageBrowser({ session }: { session: SessionState }) {
   // Capybara's Chrome reads beside the page's SDK what it cannot, as HttpOnly cookies.
   const beside = session.meta.info.plugins?.includes('browser') === true;
   const [adapters, setAdapters] = useState<StorageAdapterInfo[] | null>(null);
-  const [adapterId, setAdapterId] = useState<string | null>(null);
+  const kept = ofSession(sessionId, 'storage');
+  const [chosenId, setAdapterId] = useKept<string | null>(`${kept}:adapter`, null);
+  // Which store is read is known once the app listed them: some are Chrome's to read, not the SDK's.
+  const adapterId = adapters ? chosenId : null;
   const [listing, setListing] = useState<StorageEntries | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [query, setQuery] = useState('');
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [query, setQuery] = useKept(`${kept}:query`, '');
+  const [selectedKey, setSelectedKey] = useKept<string | null>(`${kept}:selected`, null);
   const [adding, setAdding] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
   const [scanToken, setScanToken] = useState(0);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useKept<ReadonlySet<string>>(`${kept}:collapsed`, NONE);
   const [poll, setPoll] = useState(0);
   const layoutRef = useRef<HTMLDivElement>(null);
   const pane = usePaneWidth('capybara:pane:storage', 40);
@@ -63,7 +69,6 @@ function StorageBrowser({ session }: { session: SessionState }) {
     setAdapters(null);
     setListing(null);
     setError(null);
-    setAdapterId(null);
     if (!connected) return;
     let cancelled = false;
     Promise.all([storageCommand(sessionId, 'list', undefined), beside ? command<StorageAdapterInfo[]>(sessionId, 'browser', 'list').catch(() => []) : []]).then(
@@ -80,7 +85,7 @@ function StorageBrowser({ session }: { session: SessionState }) {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, connected, scanToken, beside]);
+  }, [sessionId, connected, scanToken, beside, setAdapterId]);
 
   useEffect(() => {
     const seen = seenRef.current;

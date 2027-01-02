@@ -151,6 +151,13 @@ describe('get_performance timeline', () => {
       event('perf.shift', { start: 2_951, value: 0.12, hadRecentInput: false, sources: [{ target: { selector: 'div.promo-banner', component: 'PromoBanner' } }] }),
     ]);
 
+  it('puts the errors and state changes of the other tabs among the steps', async () => {
+    const event = { seq: 1, ref: { tab: 'logs' as const, key: '9' } };
+    const events = { errors: [{ ...event, start: 1_500, title: 'Cart failed' }, { ...event, start: 1_600, title: 'GET /api/cart', note: 'Failed to fetch after 5 ms', ref: { tab: 'network' as const, key: 'r1' } }], changes: [{ ...event, start: 1_400, title: 'cart/load', note: 'shop' }] };
+    const text = await performanceText(meta, load(), { section: 'timeline', redact: redactor(true), events });
+    expect(text).toContain('1.40 s  state: cart/load · shop\n1.50 s  ✗ error logged: Cart failed\n1.60 s  ✗ GET /api/cart · Failed to fetch after 5 ms\n2.90 s');
+  });
+
   it('tells the newest load in the order things happened, with what held up the LCP', async () => {
     const text = await performanceText(meta, load(), { section: 'timeline', redact: redactor(true) });
     const lines = text.split('\n');

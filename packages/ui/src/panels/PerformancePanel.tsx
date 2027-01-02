@@ -1,23 +1,26 @@
-import { inNavigation, inpInteraction, perfAppKey, wholePage, type PerfBaseline, type PerfMetricName, type PerfNavigationView, type PerfSlice } from '@capybara-devtools/protocol';
+import { inNavigation, inpInteraction, perfAppKey, perfRow, wholePage, type PerfBaseline, type PerfMetricName, type PerfNavigationView, type PerfSlice } from '@capybara-devtools/protocol';
 import { useEffect, useMemo, useState } from 'react';
+import { BackChip } from '../components/BackChip';
 import { SearchInput } from '../components/SearchInput';
 import { appCommand, takeBaseline } from '../connection';
 import { ConditionsBar, ConditionsToggle } from './performance/ChromeControls';
 import { formatClock, formatTime, makeMatcher, splitUrl } from '../format';
 import { navigationLabel, navigationsNewestFirst, pathOf, perfAvailability } from '../perf';
+import { ofSession, useKept } from '../keep';
 import { readPref, writePref } from '../prefs';
+import { forgetTrail, seekRow, useRevealed } from '../reveal';
 import { clearPerformance, useStore, type SessionState } from '../store';
 import { showToast } from '../toast';
 import { PerfBanners, PerfEmpty } from './performance/Banners';
 import { FramesView, type FrameOrder } from './performance/Frames';
 import { InteractionsView, interactionMatches, type InteractionFilter, type InteractionOrder } from './performance/Interactions';
 import { Overview } from './performance/Overview';
-import { RendersView, type RenderMode } from './performance/Renders';
+import { commitKey, RendersView, type RenderMode } from './performance/Renders';
 import { RESOURCE_FILTERS, ResourcesView, resourceMatches, type ResourceFilter, type ResourceOrder } from './performance/Resources';
 import { ShiftsView, type ShiftFilter } from './performance/Shifts';
 import { TimelineView } from './performance/Timeline';
 import { TimingsView, type TimingFilter } from './performance/Timings';
-import type { PerfContext, View } from './performance/shared';
+import { listName, type PerfContext, type View } from './performance/shared';
 
 const VIEW_KEY = 'capybara:perf:view';
 
@@ -72,6 +75,18 @@ const FILTERS: Filters = {
   renders: 'commits',
 };
 
+const named = <T extends string>(options: Array<{ id: T; label: string }>) => Object.fromEntries(options.filter(({ id }) => id !== 'all').map(({ id, label }) => [id, label]));
+const INTERACTION_LABELS = { click: 'Clicks and taps', key: 'Keys', slow: '200 ms or more' };
+const SHIFT_LABELS = { counted: 'Counted in CLS' };
+const TIMING_LABELS = { mark: 'Marks', measure: 'Measures' };
+/** The chips that narrow each view's list, and what they are called. */
+const CHIPS = {
+  interactions: { filter: 'interactions', labels: INTERACTION_LABELS },
+  shifts: { filter: 'shifts', labels: SHIFT_LABELS },
+  resources: { filter: 'resources', labels: named(RESOURCE_FILTERS) },
+  timings: { filter: 'timings', labels: TIMING_LABELS },
+} as const;
+
 export function PerformancePanel({ session }: { session: SessionState }) {
   const serverVersion = useStore((s) => s.server?.version);
   const availability = perfAvailability(session.meta.info, session.perf, serverVersion);
@@ -79,32 +94,25 @@ export function PerformancePanel({ session }: { session: SessionState }) {
   return <PerformanceTab session={session} />;
 }
 
-/** Something chosen in one session; another session starts from nothing chosen. */
-interface Chosen<T> {
-  sessionId: string;
-  value: T;
-}
-
 function PerformanceTab({ session }: { session: SessionState }) {
   const sessionId = session.meta.info.id;
   const slice = session.perf;
   const [view, setView] = useState<View>(initialView);
-  const [query, setQuery] = useState('');
-  const [filters, setFilters] = useState<Filters>(FILTERS);
-  const [navigationChoice, setNavigationChoice] = useState<Chosen<number> | null>(null);
-  const [selection, setSelection] = useState<Chosen<{ view: View; key: string }> | null>(null);
-  const [metricChoice, setMetricChoice] = useState<Chosen<PerfMetricName> | null>(null);
+  const [query, setQuery] = useKept('performance:query', '');
+  const [filters, setFilters] = useKept<Filters>('performance:filters', FILTERS);
+  const chosen = ofSession(sessionId, 'performance');
+  const [chosenId, setChosenId] = useKept<number | null>(`${chosen}:navigation`, null);
+  const [selection, setSelection] = useKept<{ view: View; key: string; jumped?: true } | null>(`${chosen}:selected`, null);
+  const [metric, setMetric] = useKept<PerfMetricName | null>(`${chosen}:metric`, null);
 
   useEffect(() => writePref(VIEW_KEY, view), [view]);
 
   // Everything since the page loaded unless a route was picked: a slow click that changes the route stays in view.
-  const chosenId = navigationChoice?.sessionId === sessionId ? navigationChoice.value : undefined;
   const picked = slice.navigations.find((navigation) => navigation.id === chosenId);
   const { navigations: known } = slice;
   const whole = useMemo(() => wholePage({ navigations: known }), [known]);
   const navigation = picked ?? whole;
-  const selectedKey = selection?.sessionId === sessionId && selection.value.view === view ? selection.value.key : null;
-  const metric = metricChoice?.sessionId === sessionId ? metricChoice.value : null;
+  const selectedKey = selection?.view === view ? selection.key : null;
   const matcher = useMemo(() => makeMatcher(query), [query]);
   const lists = useNavigationLists(slice, picked);
   const env = slice.env.sdk ?? slice.env.chrome;
@@ -116,6 +124,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
   const baseline = useStore((state) => state.baselines[perfAppKey(session.meta.info)]);
   const ctx: PerfContext = {
     sessionId,
+    session,
     connected: session.meta.connected,
     slice,
     navigation,
@@ -128,12 +137,49 @@ function PerformanceTab({ session }: { session: SessionState }) {
     wholePage: !picked,
     pageUrl: session.meta.info.url,
     open(next, key) {
-      setView(next);
-      setSelection(key === undefined ? null : { sessionId, value: { view: next, key } });
+      forgetTrail();
+      show(next, key);
+    },
+    jumped: selection?.jumped === true,
+    hiding: (key) => hiding(key).map(({ by }) => by),
+    unhide(key) {
+      for (const { undo } of hiding(key)) undo();
+      show(view, key);
     },
   };
+  const show = (next: View, key?: string, back = false) => {
+    setView(next);
+    setSelection(key === undefined ? null : { view: next, key, ...(!back && { jumped: true as const }) });
+    if (key === undefined || next === 'overview' || next === 'timeline') return;
+    // The Renders view lists commits or components, by other keys.
+    const components = next === 'renders' && !slice.commits.some((commit) => commitKey(commit) === key);
+    if (next === 'renders') set('renders', components ? 'components' : 'commits');
+    seekRow(listName(ctx, components ? 'components' : next), key, back);
+  };
+  const hiding = (key: string) => {
+    const by: Array<{ by: string; undo(): void }> = [];
+    if (matcher) by.push({ by: `the filter “${query}”`, undo: () => setQuery('') });
+    const chip = CHIPS[view as keyof typeof CHIPS];
+    const label = chip && (chip.labels as Partial<Record<string, string>>)[filters[chip.filter]];
+    if (label) by.push({ by: `the ${label} filter`, undo: () => set(chip.filter, 'all') });
+    const row = perfRow(slice, { tab: 'performance', list: view, key });
+    if (row?.list === 'resources' && row.entry.dev && !filters.devModules) by.push({ by: 'dev-server modules being off', undo: () => set('devModules', true) });
+    return by;
+  };
 
-  const select = (key: string | null) => setSelection(key === null ? null : { sessionId, value: { view, key } });
+  useRevealed('performance', sessionId, (ref, back) => {
+    if (ref.list === 'timeline') return setView('timeline');
+    const row = perfRow(slice, ref);
+    if (!row) return;
+    // Entries of another route are not listed at all, nor shown.
+    if (picked && inNavigation(slice, [row.entry], picked).length === 0) setChosenId(null);
+    show(row.list, ref.key, back);
+  });
+
+  const select = (key: string | null) => {
+    forgetTrail();
+    setSelection(key === null ? null : { view, key });
+  };
   const set = <K extends keyof Filters>(key: K, value: Filters[K]) => setFilters((current) => ({ ...current, [key]: value }));
 
   useEffect(() => {
@@ -143,7 +189,12 @@ function PerformanceTab({ session }: { session: SessionState }) {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [selectedKey]);
+  }, [selectedKey, setSelection]);
+
+  const openView = (next: View) => {
+    forgetTrail();
+    setView(next);
+  };
 
   const counts: Partial<Record<View, number>> = {
     interactions: lists.interactions.length,
@@ -160,6 +211,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
   return (
     <section className="panel">
       <div className="toolbar">
+        <BackChip tab="performance" />
         <SearchInput value={query} onChange={setQuery} placeholder={PLACEHOLDERS[view]} invalid={matcher?.invalid} />
         {view === 'interactions' && (
           <Chips
@@ -167,9 +219,9 @@ function PerformanceTab({ session }: { session: SessionState }) {
             onChange={(value) => set('interactions', value)}
             options={[
               ['all', 'All', lists.interactions.length],
-              ['click', 'Clicks and taps', lists.interactions.filter((entry) => interactionMatches(entry, 'click')).length],
-              ['key', 'Keys', lists.interactions.filter((entry) => interactionMatches(entry, 'key')).length],
-              ['slow', '200 ms or more', lists.interactions.filter((entry) => interactionMatches(entry, 'slow')).length],
+              ['click', INTERACTION_LABELS.click, lists.interactions.filter((entry) => interactionMatches(entry, 'click')).length],
+              ['key', INTERACTION_LABELS.key, lists.interactions.filter((entry) => interactionMatches(entry, 'key')).length],
+              ['slow', INTERACTION_LABELS.slow, lists.interactions.filter((entry) => interactionMatches(entry, 'slow')).length],
             ]}
           />
         )}
@@ -179,7 +231,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
             onChange={(value) => set('shifts', value)}
             options={[
               ['all', 'All', lists.shifts.length],
-              ['counted', 'Counted in CLS', lists.shifts.filter((entry) => !entry.hadRecentInput).length],
+              ['counted', SHIFT_LABELS.counted, lists.shifts.filter((entry) => !entry.hadRecentInput).length],
             ]}
           />
         )}
@@ -211,8 +263,8 @@ function PerformanceTab({ session }: { session: SessionState }) {
             onChange={(value) => set('timings', value)}
             options={[
               ['all', 'All', lists.timings.length],
-              ['mark', 'Marks', lists.timings.filter((entry) => entry.kind === 'mark').length],
-              ['measure', 'Measures', lists.timings.filter((entry) => entry.kind === 'measure').length],
+              ['mark', TIMING_LABELS.mark, lists.timings.filter((entry) => entry.kind === 'mark').length],
+              ['measure', TIMING_LABELS.measure, lists.timings.filter((entry) => entry.kind === 'measure').length],
             ]}
           />
         )}
@@ -249,7 +301,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
       <div className="pf-subbar">
         <div className="subtabs" role="tablist" aria-label="Performance">
           {VIEWS.map(({ id, label }) => (
-            <button key={id} type="button" role="tab" className="tab" aria-selected={view === id} onClick={() => setView(id)}>
+            <button key={id} type="button" role="tab" className="tab" aria-selected={view === id} onClick={() => openView(id)}>
               {label}
               {counts[id] ? <span className="count">{counts[id]!.toLocaleString('en-US')}</span> : null}
             </button>
@@ -261,7 +313,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
             aria-label="Navigation"
             value={picked ? picked.id : 'all'}
             onChange={(event) => {
-              setNavigationChoice(event.target.value === 'all' ? null : { sessionId, value: Number(event.target.value) });
+              setChosenId(event.target.value === 'all' ? null : Number(event.target.value));
               setSelection(null);
             }}
           >
@@ -277,7 +329,7 @@ function PerformanceTab({ session }: { session: SessionState }) {
       </div>
       <PerfBanners ctx={ctx} appName={session.meta.info.appName} />
       {view === 'overview' ? (
-        <Overview ctx={ctx} metric={metric} onMetric={(name) => setMetricChoice(name === null ? null : { sessionId, value: name })} />
+        <Overview ctx={ctx} metric={metric} onMetric={setMetric} />
       ) : view === 'timeline' ? (
         <TimelineView ctx={ctx} navigation={picked} devModules={filters.devModules} />
       ) : view === 'interactions' ? (

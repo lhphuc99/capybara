@@ -323,8 +323,10 @@ export interface NetworkResponsePayload {
   statusText?: string;
   headers: Record<string, string>;
   body?: BodyPreview;
-  /** Milliseconds from request start to response headers. */
+  /** Milliseconds from request start to response headers; for an XHR, to its `loadend`. */
   duration: number;
+  /** An XHR's milliseconds from start to response headers: its `loadend` runs after the app's own handlers did. */
+  headersAt?: number;
   /**
    * The body is still arriving, and another `network.response` for the request follows with all of it. SDKs since
    * 0.10 send its parts as `network.chunk` and no `body` here; older ones sent what came so far each second.
@@ -1110,7 +1112,17 @@ export interface EventPayloads {
 export type EventKind = keyof EventPayloads;
 
 export type CapybaraEvent = {
-  [K in EventKind]: { seq: number; ts: number; kind: K; payload: EventPayloads[K] };
+  [K in EventKind]: {
+    seq: number;
+    ts: number;
+    /**
+     * The page's `performance.now()` at `ts`, on `perf.*` events: page times are dated by it. `timeOrigin` alone does
+     * not do, as browsers stop that clock while the computer sleeps.
+     */
+    mono?: number;
+    kind: K;
+    payload: EventPayloads[K];
+  };
 }[EventKind];
 
 export type EventOf<K extends EventKind> = Extract<CapybaraEvent, { kind: K }>;
@@ -1532,7 +1544,9 @@ export type ServerToViewer =
 export * from './browser-issues.js';
 export * from './dart-stack.js';
 export * from './js-stack.js';
+export * from './keys.js';
 export * from './limits.js';
+export * from './moment.js';
 export * from './network-groups.js';
 export * from './operation.js';
 export * from './perf-conditions.js';
@@ -1541,6 +1555,7 @@ export * from './perf-model.js';
 export * from './perf-timeline.js';
 export * from './profile-model.js';
 export * from './render-why.js';
+export * from './request-status.js';
 export * from './session-model.js';
 export * from './sse.js';
 export * from './state-model.js';

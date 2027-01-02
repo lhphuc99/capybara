@@ -1,4 +1,4 @@
-import { shiftCauseText, type PerfRect, type PerfShiftCause, type PerfShiftEntry } from '@capybara-devtools/protocol';
+import { perfRowKey, shiftCauseText, type PerfRect, type PerfShiftCause, type PerfShiftEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { formatAt, formatMs, formatScore, shiftSearchText, targetLabel, targetText } from '../../perf';
@@ -10,7 +10,7 @@ import { PlaceLink } from '../../source/Source';
 
 export type ShiftFilter = 'all' | 'counted';
 
-export const shiftKey = (entry: PerfShiftEntry) => String(entry.seq);
+export const shiftKey = perfRowKey.shifts;
 
 export function shiftTarget(entry: PerfShiftEntry): string {
   const [first, ...rest] = entry.sources;
@@ -60,6 +60,8 @@ export function ShiftsView({
 
   const list = (
     <PerfList
+      ctx={ctx}
+      list="shifts"
       items={items}
       rowKey={shiftKey}
       columns="pf-sh"
@@ -132,7 +134,7 @@ const CAUSE_WHY: Record<PerfShiftCause['kind'], string> = {
 };
 
 function ShiftDetail({ ctx, entry, onClose }: { ctx: PerfContext; entry: PerfShiftEntry; onClose: () => void }) {
-  const clock = clockOf(ctx, entry.start);
+  const clock = clockOf(ctx, entry);
   const causes = entry.causes ?? [];
   const places = useMemo(() => [...entry.sources.map((source) => source.target?.source), ...(entry.causes ?? []).map((cause) => cause.target?.source)], [entry]);
   const placed = usePlaces(ctx.sessionId, places);

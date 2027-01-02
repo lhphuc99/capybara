@@ -21,6 +21,7 @@ import {
 } from '@capybara-devtools/protocol';
 import { useSyncExternalStore } from 'react';
 import { send, type ConnectionStatus } from './connection';
+import { forgetSession } from './keep';
 import { showToast } from './toast';
 
 export type { LogEntry, NetworkEntry, SocketInfo, SocketMessage } from '@capybara-devtools/protocol';
@@ -38,8 +39,6 @@ export interface State {
   selectedId?: string;
   /** What each app measured when its performance baseline was taken, by `perfAppKey`. */
   baselines: Record<string, PerfBaseline>;
-  /** A request to show in the Network tab, asked for from another tab. */
-  reveal?: { sessionId: string; requestId: string };
 }
 
 let state: State = { status: 'connecting', sessions: {}, baselines: {} };
@@ -68,6 +67,9 @@ export function canOpenFiles(state: State, sessionId: string | undefined): boole
   // Older servers do not say, and tried every page.
   return state.sessions[sessionId]?.meta.editable ?? true;
 }
+
+/** The session as it is now, outside of a render. */
+export const sessionOf = (id: string): SessionState | undefined => state.sessions[id];
 
 /** `selector` must return something already in the state (not a new object), or React re-renders forever. */
 export function useStore<T>(selector: (s: State) => T): T {
@@ -124,6 +126,7 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
     }
     case 'session.removed': {
       const { [message.sessionId]: _removed, ...sessions } = state.sessions;
+      forgetSession(message.sessionId);
       const selectedId = state.selectedId === message.sessionId ? pickDefault(sessions) : state.selectedId;
       setState({ ...state, sessions, selectedId });
       if (selectedId && selectedId !== state.selectedId && !sessions[selectedId]!.loaded) requestHistory(selectedId);
@@ -181,19 +184,9 @@ export function receive(message: Exclude<ServerToViewer, CommandResult>): void {
 
 export function selectSession(id: string): void {
   const session = state.sessions[id];
-  if (!session) return;
+  if (!session || id === state.selectedId) return;
   setState({ ...state, selectedId: id });
   if (!session.loaded) requestHistory(id);
-}
-
-/** Opens the Network tab on this request of the session, as a log the browser wrote about it asks. */
-export function revealRequest(sessionId: string, requestId: string): void {
-  setState({ ...state, reveal: { sessionId, requestId } });
-}
-
-/** The Network tab took the request it was asked to show. */
-export function revealed(): void {
-  if (state.reveal) setState({ ...state, reveal: undefined });
 }
 
 /** Sessions whose history came in part and has more to come. */

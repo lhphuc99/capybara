@@ -6,7 +6,8 @@ import { CALL_TIMEOUT_MS } from './metro-debugger.js';
 export const MAX_HELD_EVENTS = 2_000;
 
 export interface Session {
-  emit<K extends EventKind>(kind: K, payload: EventPayloads[K], ts?: number): void;
+  /** `mono`: the page's `performance.now()` at `ts`, for what the page timed. */
+  emit<K extends EventKind>(kind: K, payload: EventPayloads[K], ts?: number, mono?: number): void;
   close(): void;
 }
 
@@ -63,10 +64,10 @@ export function openSession(
   });
 
   return {
-    emit(kind, payload, ts = Date.now()) {
+    emit(kind, payload, ts = Date.now(), mono) {
       if (closed) return;
       if (queued.length >= MAX_HELD_EVENTS) queued.shift();
-      queued.push(JSON.stringify({ seq: ++seq, ts, kind, payload }));
+      queued.push(JSON.stringify({ seq: ++seq, ts, mono, kind, payload }));
       if (ready && !timer) timer = setTimeout(flush, 20);
     },
     close() {

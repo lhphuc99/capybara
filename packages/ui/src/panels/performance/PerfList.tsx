@@ -1,10 +1,17 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
+import type { PerfRowList } from '@capybara-devtools/protocol';
 import { useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { HiddenNotice } from '../../components/HiddenNotice';
+import { useKeptScroll } from '../../follow';
 import { useListKeys } from '../../listKeys';
+import { useSoughtRow } from '../../reveal';
+import { listName, type PerfContext } from './shared';
 
 const ROW_HEIGHT = 28;
 
 interface Props<T> {
+  ctx: PerfContext;
+  list: PerfRowList | 'components';
   items: readonly T[];
   rowKey: (item: T) => string;
   /** The grid class shared by the head and the rows, e.g. `pf-ix`. */
@@ -21,7 +28,8 @@ interface Props<T> {
 }
 
 /** A virtualized list of one kind of entry, whose rows select with a click or the arrow keys. */
-export function PerfList<T>({ items, rowKey, columns, head, row, label, selectedKey, onSelect, strip, empty }: Props<T>) {
+export function PerfList<T>({ ctx, list, items, rowKey, columns, head, row, label, selectedKey, onSelect, strip, empty }: Props<T>) {
+  const name = listName(ctx, list);
   const bodyRef = useRef<HTMLDivElement>(null);
   const keys = useMemo(() => items.map(rowKey), [items, rowKey]);
   const virtualizer = useVirtualizer({
@@ -32,6 +40,8 @@ export function PerfList<T>({ items, rowKey, columns, head, row, label, selected
     getItemKey: (index) => keys[index]!,
     useFlushSync: false,
   });
+  const keepScroll = useKeptScroll(name, bodyRef, virtualizer);
+  useSoughtRow(name, bodyRef, keys, (index) => virtualizer.scrollToIndex(index, { align: 'center' }));
   const onRowKey = useListKeys({
     listRef: bodyRef,
     keys,
@@ -44,11 +54,14 @@ export function PerfList<T>({ items, rowKey, columns, head, row, label, selected
   return (
     <div className="pf-list">
       {strip}
+      <HiddenNotice by={ctx.jumped && selectedKey !== null && !keys.includes(selectedKey) ? ctx.hiding(selectedKey) : []} onShow={() => ctx.unhide(selectedKey!)}>
+        What is shown here is hidden by
+      </HiddenNotice>
       <div className={`pf-head ${columns}`}>{head}</div>
       {items.length === 0 ? (
         empty
       ) : (
-        <div className="pf-body" ref={bodyRef} role="listbox" aria-label={label}>
+        <div className="pf-body" ref={bodyRef} role="listbox" aria-label={label} onScroll={keepScroll}>
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {virtualizer.getVirtualItems().map((virtual) => {
               const key = keys[virtual.index]!;

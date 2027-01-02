@@ -143,6 +143,8 @@ describe('init', () => {
     expect(ignored('http://localhost:3000/__nextjs_launch-editor?file=app%2Fpage.tsx')).toBe(true);
     expect(ignored('http://localhost:3000/api/hello')).toBe(false);
     expect(ignored('ws://localhost:3000/_next/webpack-hmr?id=x')).toBe(true);
+    // Next.js 16.4's.
+    expect(ignored('ws://localhost:3000/_next/hmr?id=x')).toBe(true);
   });
 
   it("skips Metro's sockets on the page's own origin (Expo web)", () => {

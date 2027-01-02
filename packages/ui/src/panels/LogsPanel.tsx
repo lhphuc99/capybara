@@ -1,19 +1,24 @@
-import { callSiteOf, isFlutterSession, isPubPackage, siteLabel, siteLines, siteSearchText, type LogLevel, type SiteFrame, type SiteInfo } from '@capybara-devtools/protocol';
+import { callSiteOf, isFlutterSession, isPubPackage, siteLabel, siteLines, siteSearchText, type LogLevel, type Matcher, type SiteFrame, type SiteInfo } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { Around, AroundFold } from '../components/Around';
+import { BackChip } from '../components/BackChip';
 import { CopyButton } from '../components/CopyButton';
 import { DartPackagesContext } from '../components/DartStack';
 import { EmptyMessage } from '../components/EmptyMessage';
+import { HiddenNotice } from '../components/HiddenNotice';
 import { JsonTree, treeKeyDown } from '../components/JsonTree';
 import { JsStackRows, SessionIdContext } from '../components/JsStack';
 import { LogTable } from '../components/LogTable';
 import { SearchInput } from '../components/SearchInput';
 import { SiteLabelView } from '../components/SiteLabel';
-import { useFollow } from '../follow';
+import { keptSizes, useKeptFollow, useKeptScroll } from '../follow';
+import { ofSession, useKept } from '../keep';
 import { useListKeys } from '../listKeys';
+import { forgetTrail, reveal, seekRow, useRevealed, useSoughtRow } from '../reveal';
 import { formatLogMessage, formatTime, isExpandable, LOG_SOURCE_LABELS, logEntryText, makeMatcher } from '../format';
 import { open } from '../source/Source';
-import { canOpenFiles, clearSession, revealRequest, useStore, type LogEntry, type SessionState } from '../store';
+import { canOpenFiles, clearSession, useStore, type LogEntry, type SessionState } from '../store';
 
 const LEVELS: Array<{ level: LogLevel; label: string }> = [
   { level: 'error', label: 'Errors' },
@@ -24,6 +29,18 @@ const LEVELS: Array<{ level: LogLevel; label: string }> = [
 ];
 
 const isGroup = (entry: LogEntry) => entry.method === 'group' || entry.method === 'groupCollapsed';
+/** The groups an entry is in, the innermost first: the ones a jump to it opens. */
+function groupsOf(logs: readonly LogEntry[], index: number): LogEntry[] {
+  const groups: LogEntry[] = [];
+  let depth = logs[index]?.depth ?? 0;
+  for (let i = index - 1; i >= 0 && depth > 0; i--) {
+    const entry = logs[i]!;
+    if (!isGroup(entry) || (entry.depth ?? 0) >= depth) continue;
+    groups.push(entry);
+    depth = entry.depth ?? 0;
+  }
+  return groups;
+}
 /** `toggled` holds the groups opened or closed by hand; console.groupCollapsed() starts closed. */
 const groupOpen = (entry: LogEntry, toggled: ReadonlySet<number>) => (entry.method === 'group') !== toggled.has(entry.seq);
 /** A group opens its entries, other entries their objects and where they were called from; a table shows its data already. */
@@ -32,6 +49,7 @@ const canExpand = (entry: LogEntry, site: SiteInfo | undefined) =>
 
 // Entries are immutable, so the text used for filtering is built once per entry.
 const searchTexts = new WeakMap<LogEntry, string>();
+const NONE: ReadonlySet<never> = new Set();
 function searchText(entry: LogEntry): string {
   let text = searchTexts.get(entry);
   if (text === undefined) {
@@ -41,11 +59,19 @@ function searchText(entry: LogEntry): string {
   return text;
 }
 
+/** A filter also finds what was logged from a file or function: `CartPage.tsx`, `addToCart`. */
+const matches = (entry: LogEntry, matcher: Matcher | null, sites: SessionState['sites']) =>
+  !matcher || matcher.test(searchText(entry)) || matcher.test(siteSearchText(callSiteOf({ sites }, entry)));
+
 export function LogsPanel({ session }: { session: SessionState }) {
-  const [query, setQuery] = useState('');
-  const [hidden, setHidden] = useState<ReadonlySet<LogLevel>>(() => new Set());
-  const [expanded, setExpanded] = useState<ReadonlySet<number>>(() => new Set());
-  const [toggledGroups, setToggledGroups] = useState<ReadonlySet<number>>(() => new Set());
+  const sessionId = session.meta.info.id;
+  const list = ofSession(sessionId, 'logs');
+  const [query, setQuery] = useKept('logs:query', '');
+  const [hidden, setHidden] = useKept<ReadonlySet<LogLevel>>('logs:hidden', NONE);
+  const [expanded, setExpanded] = useKept<ReadonlySet<number>>(`${list}:expanded`, NONE);
+  const [toggledGroups, setToggledGroups] = useKept<ReadonlySet<number>>(`${list}:groups`, NONE);
+  // The entry another tab asked for, listed whatever the filter says: what there is to see of it is in its row.
+  const [markedSeq, setMarkedSeq] = useKept<number | null>(`${list}:marked`, null);
   const listRef = useRef<HTMLDivElement>(null);
   const { logs, sites } = session;
   const siteOf = (entry: LogEntry) => callSiteOf(session, entry);
@@ -67,11 +93,10 @@ export function LogsPanel({ session }: { session: SessionState }) {
         closedAt = undefined;
       }
       if (isGroup(entry) && !groupOpen(entry, toggledGroups)) closedAt = depth;
-      // A filter also finds what was logged from a file or function: `CartPage.tsx`, `addToCart`.
-      if (!hidden.has(entry.level) && (!matcher || matcher.test(searchText(entry)) || matcher.test(siteSearchText(callSiteOf({ sites }, entry))))) shown.push(entry);
+      if (entry.seq === markedSeq || (!hidden.has(entry.level) && matches(entry, matcher, sites))) shown.push(entry);
     }
     return shown;
-  }, [logs, sites, hidden, matcher, toggledGroups]);
+  }, [logs, sites, hidden, matcher, toggledGroups, markedSeq]);
 
   const virtualizer = useVirtualizer({
     count: visible.length,
@@ -79,20 +104,19 @@ export function LogsPanel({ session }: { session: SessionState }) {
     estimateSize: () => 25,
     overscan: 12,
     getItemKey: (index) => visible[index]!.seq,
+    initialMeasurementsCache: useMemo(() => keptSizes(list), [list]),
     // flushSync during measurement warns under React 19.
     useFlushSync: false,
   });
 
-  const { follow, setFollow, onScroll, onWheel } = useFollow(listRef, virtualizer.getTotalSize(), 32);
+  const { follow, setFollow, onScroll, onWheel } = useKeptFollow(list, listRef, virtualizer.getTotalSize(), 32);
+  const keepScroll = useKeptScroll(list, listRef, virtualizer, follow);
+  const seqs = useMemo(() => visible.map((entry) => entry.seq), [visible]);
+  useSoughtRow('logs', listRef, seqs, (index) => virtualizer.scrollToIndex(index, { align: 'center' }));
 
-  // The keyboard moves between the entries that open, and only the current one is in the tab order.
+  // The keyboard moves between the entries, and only the current one is in the tab order: its line, or for one with
+  // nothing to open, its Around button.
   const [activeSeq, setActiveSeq] = useState<number | null>(null);
-  const openable = useMemo(
-    () => visible.flatMap((entry, index) => (canExpand(entry, callSiteOf({ sites }, entry)) ? [{ seq: entry.seq, index }] : [])),
-    [visible, sites],
-  );
-  const openableSeqs = useMemo(() => openable.map(({ seq }) => seq), [openable]);
-  const openableIndex = useMemo(() => new Map(openableSeqs.map((seq, index) => [seq, index])), [openableSeqs]);
 
   const toggleLevel = (level: LogLevel) => {
     const next = new Set(hidden);
@@ -108,18 +132,20 @@ export function LogsPanel({ session }: { session: SessionState }) {
     setExpanded(next);
   };
 
-  const toggleGroup = (seq: number) => {
-    const next = new Set(toggledGroups);
-    if (next.has(seq)) next.delete(seq);
-    else next.add(seq);
-    setToggledGroups(next);
-  };
+  const toggleGroup = (seq: number) =>
+    setToggledGroups((current) => {
+      const next = new Set(current);
+      if (!next.delete(seq)) next.add(seq);
+      return next;
+    });
 
   // Following keeps the newest entry in view as it opens, but would scroll any other one away until its first line
   // left the list. Opening those stops following and scrolls only as far as the entry needs.
   const [revealSeq, setRevealSeq] = useState<number | null>(null);
   const revealing = useRef(false);
   const toggleEntry = (entry: LogEntry) => {
+    forgetTrail();
+    if (entry.seq !== markedSeq) setMarkedSeq(null);
     if (!follow || entry.seq !== visible[visible.length - 1]?.seq) {
       setFollow(false);
       setRevealSeq(entry.seq);
@@ -147,15 +173,15 @@ export function LogsPanel({ session }: { session: SessionState }) {
 
   const onLineKey = useListKeys({
     listRef,
-    keys: openableSeqs,
-    scrollToIndex: (index) => virtualizer.scrollToIndex(openable[index]!.index),
+    keys: seqs,
+    scrollToIndex: (index) => virtualizer.scrollToIndex(index),
     onMove: setActiveSeq,
     onActivate: (seq) => {
       const entry = visible.find((candidate) => candidate.seq === seq);
       if (entry) toggleEntry(entry);
     },
   });
-  const tabbable = activeSeq !== null && openableIndex.has(activeSeq) ? activeSeq : openableSeqs[0];
+  const tabbable = activeSeq !== null && seqs.includes(activeSeq) ? activeSeq : seqs[0];
 
   // The same functions on every render, as onLineKey is, so the rows stay memoized while the list scrolls.
   const latestToggle = useRef(toggleEntry);
@@ -166,7 +192,27 @@ export function LogsPanel({ session }: { session: SessionState }) {
     setActiveSeq(entry.seq);
     latestToggle.current(entry);
   }, []);
-  const sessionId = session.meta.info.id;
+  useRevealed('logs', sessionId, ({ key }, back) => {
+    const index = logs.findIndex((entry) => String(entry.seq) === key);
+    const entry = logs[index];
+    if (!entry) return;
+    setActiveSeq(entry.seq);
+    seekRow('logs', entry.seq, back);
+    if (back) return;
+    for (const group of groupsOf(logs, index)) if (!groupOpen(group, toggledGroups)) toggleGroup(group.seq);
+    if (!isGroup(entry) && canExpand(entry, siteOf(entry)) && !expanded.has(entry.seq)) setExpanded(new Set([...expanded, entry.seq]));
+    setMarkedSeq(entry.seq);
+  });
+  const marked = markedSeq === null ? undefined : logs.find((entry) => entry.seq === markedSeq);
+  const unmatched = marked !== undefined && !matches(marked, matcher, sites);
+  const outside = [...(unmatched ? [`the filter “${query}”`] : []), ...(marked && hidden.has(marked.level) ? ['the levels shown'] : [])];
+  const showAround = () => {
+    if (!marked) return;
+    if (unmatched) setQuery('');
+    if (hidden.has(marked.level)) toggleLevel(marked.level);
+    seekRow('logs', marked.seq);
+  };
+
   const canEdit = useStore((state) => canOpenFiles(state, sessionId));
   const openSite = useCallback((frame: SiteFrame) => void open(sessionId, frame), [sessionId]);
 
@@ -175,6 +221,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
       <SessionIdContext.Provider value={sessionId}>
         <section className="panel">
           <div className="toolbar">
+            <BackChip tab="logs" />
             <SearchInput value={query} onChange={setQuery} placeholder="Filter logs (text or /regex/)" invalid={matcher?.invalid} />
             <div className="chips">
               {LEVELS.map(({ level, label }) => (
@@ -213,6 +260,9 @@ export function LogsPanel({ session }: { session: SessionState }) {
             </button>
           </div>
 
+          <HiddenNotice by={outside} action="Clear the filter" onShow={showAround}>
+            The marked entry does not match
+          </HiddenNotice>
           <div className="list-wrap">
             {logs.length === 0 ? (
               <EmptyMessage title="No logs yet">
@@ -230,6 +280,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
                 ref={listRef}
                 onScroll={() => {
                   if (!revealing.current) onScroll();
+                  keepScroll();
                 }}
                 onWheel={onWheel}
               >
@@ -241,7 +292,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
                         key={item.key}
                         data-index={item.index}
                         ref={virtualizer.measureElement}
-                        className={`log-row level-${entry.level}`}
+                        className={`log-row level-${entry.level}${entry.seq === markedSeq ? ' marked' : ''}`}
                         style={{
                           position: 'absolute',
                           top: 0,
@@ -254,7 +305,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
                         <LogRow
                           entry={entry}
                           site={siteOf(entry)}
-                          index={openableIndex.get(entry.seq) ?? -1}
+                          index={item.index}
                           expanded={isGroup(entry) ? groupOpen(entry, toggledGroups) : expanded.has(entry.seq)}
                           tabbable={entry.seq === tabbable}
                           onToggle={onToggle}
@@ -279,7 +330,7 @@ export function LogsPanel({ session }: { session: SessionState }) {
   );
 }
 
-/** `expanded` opens a group's entries for a group, and the objects of any other entry. `index` counts the entries that open. */
+/** `expanded` opens a group's entries for a group, and the objects of any other entry. */
 const LogRow = memo(function LogRow({
   entry,
   site,
@@ -322,13 +373,28 @@ const LogRow = memo(function LogRow({
           title="Show this request in the Network tab"
           onClick={(event) => {
             event.stopPropagation();
-            revealRequest(sessionId, request);
+            reveal(sessionId, { tab: 'network', key: request }, { tab: 'logs', key: String(entry.seq) });
           }}
         >
           Show request
         </button>
       ) : (
         label && <SiteLabelView label={label} tabbable={tabbable} onOpen={onOpenSite} />
+      )}
+      {/* An entry with nothing to open has no details for it to sit in. */}
+      {!openable && sessionId && (
+        <button
+          type="button"
+          className="log-around"
+          aria-expanded={expanded}
+          tabIndex={tabbable ? 0 : -1}
+          data-row={entry.seq}
+          title="What else happened around this entry"
+          onClick={() => onToggle(entry)}
+          onKeyDown={(event) => onKey(event, index)}
+        >
+          Around
+        </button>
       )}
       <CopyButton label="Copy this log entry" text={() => logEntryText(entry, label?.where)} />
     </>
@@ -356,12 +422,18 @@ const LogRow = memo(function LogRow({
           <LogTable data={entry.args[0]} columns={entry.args[1]} />
         </div>
       )}
-      {expanded && !group && (
+      {expanded && !openable && sessionId && (
+        <div className="log-details">
+          <Around sessionId={sessionId} anchor={{ tab: 'logs', key: String(entry.seq) }} title="Around this" />
+        </div>
+      )}
+      {expanded && openable && !group && (
         <div className="log-details">
           {entry.args.filter(isExpandable).map((arg, index) => (
             <JsonTree key={index} value={arg} expandDepth={1} />
           ))}
           {site && <CalledFrom site={site} />}
+          {sessionId && <AroundFold sessionId={sessionId} anchor={{ tab: 'logs', key: String(entry.seq) }} />}
         </div>
       )}
     </>

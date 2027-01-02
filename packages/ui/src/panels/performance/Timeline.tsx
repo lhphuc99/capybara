@@ -1,6 +1,12 @@
 import {
+  pageEventsOf,
+  requestOfResource,
+  statusTone,
   timelineOf,
   timelineWindow,
+  type NetworkEntry,
+  type PageEvent,
+  type PanelTab,
   type PerfCommitEntry,
   type PerfFrameEntry,
   type PerfInteractionEntry,
@@ -8,6 +14,7 @@ import {
   type PerfResourceEntry,
   type PerfShiftEntry,
   type PerfTimingEntry,
+  type RowRef,
   type Timeline,
   type TimelineEntry,
   type TimelineItem,
@@ -17,11 +24,14 @@ import {
   type TimelineResourceGroup,
   type TimelineWindowAction,
 } from '@capybara-devtools/protocol';
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { axisTicks, fileOf, formatMs, formatScore, labelShift, targetLabel, type ChartColor } from '../../perf';
+import { ofSession, useKept } from '../../keep';
+import { reveal } from '../../reveal';
 import { fill } from './charts';
 import { frameKey } from './Frames';
 import { interactionKey } from './Interactions';
+import { commitKey } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey } from './Shifts';
 import { supports, type PerfContext, type View } from './shared';
@@ -34,6 +44,8 @@ const KIND_LABELS: Record<Exclude<TimelineLaneKind, 'resources'>, string> = {
   interactions: 'Interactions',
   commits: 'React',
   timings: 'Marks',
+  changes: 'Actions',
+  errors: 'Errors',
 };
 const GROUP_LABELS: Record<TimelineResourceGroup, string> = {
   script: 'Scripts',
@@ -44,7 +56,12 @@ const GROUP_LABELS: Record<TimelineResourceGroup, string> = {
   other: 'Other',
 };
 /** The jobs of the chart colours: 1 JS work, 2 rendering, 3 download, 5 first byte; light and neutral for the rest. */
-const COLORS: Record<TimelineLaneKind, ChartColor> = { document: 5, resources: 3, frames: 1, shifts: 2, interactions: 1, commits: 'l', timings: 'n' };
+const COLORS: Record<Exclude<TimelineLaneKind, EventLane>, ChartColor> = { document: 5, resources: 3, frames: 1, shifts: 2, interactions: 1, commits: 'l', timings: 'n' };
+/** Lanes of what other tabs recorded: each a moment with no length, so its name goes beside its mark. */
+type EventLane = 'changes' | 'errors';
+const isEventLane = (kind: TimelineLaneKind): kind is EventLane => kind === 'changes' || kind === 'errors';
+/** Room a name needs to its next neighbour, in percent of the lane. */
+const NAME_MIN = 9;
 const LIGHT = new Set<ChartColor>(['l', 'n']);
 const MARK_LABELS: Record<TimelineMark['name'], string> = { TTFB: 'TTFB', FCP: 'FCP', LCP: 'LCP', DOMContentLoaded: 'DCL', Load: 'Load', Route: 'Route' };
 const VIEWS: Partial<Record<TimelineLaneKind, [View, string]>> = {
@@ -65,6 +82,8 @@ const MARK_ORDER: TimelineMark['name'][] = ['LCP', 'FCP', 'TTFB', 'Route', 'Load
 const KEYS: Record<string, TimelineWindowAction> = { '+': { zoom: 2 }, '=': { zoom: 2 }, '-': { zoom: 0.5 }, ArrowLeft: { pan: -0.25 }, ArrowRight: { pan: 0.25 }, '0': 'loaded' };
 /** Long frames and interactions at least this long stand out, as the rest of the tab rates them. */
 const SLOW = 200;
+
+const TAB_LABELS: Record<PanelTab, string> = { logs: 'Logs', network: 'Network', storage: 'Storage', state: 'State', performance: 'Performance' };
 
 interface Picked {
   kind: TimelineLaneKind;
@@ -96,18 +115,24 @@ function entryText(kind: TimelineLaneKind, entry: TimelineEntry): string {
       return (entry as PerfCommitEntry).components.map((component) => component.name).join(' ');
     case 'timings':
       return (entry as PerfTimingEntry).name;
+    case 'changes':
+    case 'errors':
+      return `${(entry as PageEvent).title} ${(entry as PageEvent).note ?? ''}`;
     default:
       return '';
   }
 }
 
 /** What a box says inside it, when it is wide enough to read. */
-function boxLabel(kind: TimelineLaneKind, item: TimelineItem, pageHost: string | undefined): string {
+function boxLabel(kind: TimelineLaneKind, item: TimelineItem, pageHost: string | undefined, requestOf: (resource: PerfResourceEntry) => NetworkEntry | undefined): string {
   const { entry } = item;
   if (!entry) return item.count > 1 ? `×${item.count}` : '';
   switch (kind) {
-    case 'resources':
-      return fileOf((entry as PerfResourceEntry).url) || resourceName(entry as PerfResourceEntry, pageHost);
+    case 'resources': {
+      const resource = entry as PerfResourceEntry;
+      const name = fileOf(resource.url) || resourceName(resource, pageHost);
+      return item.failed ? `${name} ${requestOf(resource)?.status ?? 'failed'}` : name;
+    }
     case 'frames':
       return formatMs((entry as PerfFrameEntry).duration);
     case 'shifts':
@@ -120,15 +145,18 @@ function boxLabel(kind: TimelineLaneKind, item: TimelineItem, pageHost: string |
       return (entry as PerfCommitEntry).components[0]?.name ?? '';
     case 'timings':
       return (entry as PerfTimingEntry).name;
+    case 'changes':
+    case 'errors':
+      return (entry as PageEvent).title;
     default:
       return '';
   }
 }
 
-function boxTitle(lane: TimelineLane, item: TimelineItem, pageHost: string | undefined): string {
+function boxTitle(lane: TimelineLane, item: TimelineItem, label: string): string {
   const when = item.to - item.from >= 1 ? `${formatMs(item.from)} – ${formatMs(item.to)}` : formatMs(item.from);
   if (!item.entry) return `${item.count} ${laneLabel(lane).toLowerCase()} · ${when} · select to zoom in`;
-  const what = boxLabel(lane.kind, item, pageHost) || laneLabel(lane);
+  const what = label || laneLabel(lane);
   return `${what} · ${when}${item.muted ? ' · right after input, not counted in CLS' : ''}`;
 }
 
@@ -145,6 +173,8 @@ function keyOf(kind: TimelineLaneKind, entry: TimelineEntry): string | undefined
       return interactionKey(entry as PerfInteractionEntry);
     case 'timings':
       return timingKey(entry as PerfTimingEntry);
+    case 'commits':
+      return commitKey(entry as PerfCommitEntry);
     default:
       return undefined;
   }
@@ -160,28 +190,32 @@ function tickText(value: number, span: number): string {
  * lanes. A box that stands for several entries zooms in on them; one that stands for one shows it below.
  */
 export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext; navigation: PerfNavigationView | undefined; devModules: boolean }) {
-  const [win, setWin] = useState<{ from: number; to: number } | null>(null);
-  const [picked, setPicked] = useState<Picked | null>(null);
+  // For a route picked before another: the window and the box chosen were for what was shown then.
+  const kept = ofSession(ctx.sessionId, `performance:timeline:${navigation?.id ?? 'all'}`);
+  const [win, setWin] = useKept<{ from: number; to: number } | null>(`${kept}:window`, null);
+  const [picked, setPicked] = useKept<Picked | null>(`${kept}:picked`, null);
   const [drag, setDrag] = useState<{ start: number; end: number } | null>(null);
   const laneRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // A route picked, or the page reloaded: the window and the box chosen were for what was shown before.
-  const shownId = navigation?.id;
-  useEffect(() => {
-    setWin(null);
-    setPicked(null);
-  }, [shownId]);
-
-  const { matcher, slice, pageHost } = ctx;
+  const { matcher, slice, pageHost, session } = ctx;
+  const { logs, network, state } = session;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what it reads of the session; each event also makes a new session
+  const events = useMemo(() => pageEventsOf(session, { pageUrl: ctx.pageUrl }), [logs, network, state, slice, ctx.pageUrl]);
+  const requestOf = useCallback((resource: PerfResourceEntry) => requestOfResource({ network, perf: slice }, resource), [network, slice]);
   const timeline: Timeline = useMemo(
     () =>
       timelineOf(slice, navigation, {
         ...(win && { from: win.from, to: win.to }),
         hideDev: !devModules,
+        events,
+        failed(resource) {
+          const request = requestOf(resource);
+          return request !== undefined && statusTone(request) === 'error';
+        },
         ...(matcher && { matches: (kind: TimelineLaneKind, entry: TimelineEntry) => matcher.test(entryText(kind, entry)) }),
       }),
-    [slice, navigation, win, devModules, matcher],
+    [slice, navigation, win, devModules, matcher, events, requestOf],
   );
 
   useEffect(() => {
@@ -195,7 +229,7 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
     };
     root.addEventListener('keydown', onKey);
     return () => root.removeEventListener('keydown', onKey);
-  }, [timeline]);
+  }, [timeline, setWin]);
 
   if (slice.navigations.length === 0) {
     return (
@@ -300,15 +334,34 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
                 <i key={`g${mark.name}${mark.at}`} className="pf-guide" style={{ left: `${pct(mark.at)}%` }} />
               ))}
               {note ? <span className="pf-tl-none">{note}</span> : null}
+              {isEventLane(lane.kind) &&
+                lane.items.map((item) => {
+                  const left = pct(item.from);
+                  const next = Math.min(...lane.items.filter((other) => other.row === item.row && other.from > item.from).map((other) => pct(other.from)), 100);
+                  // Several drawn as one are a bar as long as they took; one is a mark, named where there is room.
+                  const room = item.count > 1 ? 0 : next - left;
+                  const label = boxLabel(lane.kind, item, pageHost, requestOf);
+                  const title = boxTitle(lane, item, label);
+                  const classes = [`of-${lane.kind}`, item.dim && 'dim', item.count > 1 && 'merged', picked?.entry === item.entry && item.entry && 'chosen'].filter(Boolean).join(' ');
+                  const place = item.count > 1 ? { left: `min(${left}%, calc(100% - 5px))`, width: `max(5px, ${pct(item.to) - left}%)` } : { left: `min(${left}%, calc(100% - 9px))`, maxWidth: `max(9px, ${room}%)` };
+                  return (
+                    <button key={`${item.from}:${item.row}:${item.count}`} type="button" className={`pf-tl-event ${classes}`} style={{ ...place, top: item.row * ROW + 3 }} title={title} aria-label={title} onClick={() => choose(lane, item)}>
+                      {item.count === 1 && <i />}
+                      {room >= NAME_MIN && <span>{label}</span>}
+                    </button>
+                  );
+                })}
               {lane.items.map((item) => {
+                if (isEventLane(lane.kind)) return null;
                 const color = COLORS[lane.kind];
                 const left = Math.max(pct(item.from), 0);
                 const right = Math.min(pct(item.to), 100);
                 const slow = (lane.kind === 'frames' || lane.kind === 'interactions') && item.weight >= SLOW;
-                const classes = [fill(color), LIGHT.has(color) && 'light', slow && 'slow', item.muted && 'muted', item.dim && 'dim', item.count > 1 && 'merged', picked?.entry === item.entry && item.entry && 'chosen']
+                const classes = [fill(color), LIGHT.has(color) && 'light', item.failed && 'failed', slow && 'slow', item.muted && 'muted', item.dim && 'dim', item.count > 1 && 'merged', picked?.entry === item.entry && item.entry && 'chosen']
                   .filter(Boolean)
                   .join(' ');
-                const title = boxTitle(lane, item, pageHost);
+                const label = boxLabel(lane.kind, item, pageHost, requestOf);
+                const title = boxTitle(lane, item, label);
                 return (
                   <button
                     key={`${item.from}:${item.row}:${item.count}`}
@@ -319,7 +372,7 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
                     aria-label={title}
                     onClick={() => choose(lane, item)}
                   >
-                    {right - left >= LABEL_MIN ? boxLabel(lane.kind, item, pageHost) : null}
+                    {right - left >= LABEL_MIN ? label : null}
                   </button>
                 );
               })}
@@ -346,6 +399,10 @@ export function TimelineView({ ctx, navigation, devModules }: { ctx: PerfContext
 function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picked; onClose: () => void }) {
   const { kind, entry } = picked;
   const target = VIEWS[kind];
+  const from: RowRef = { tab: 'performance', list: 'timeline', key: 'picked' };
+  const request = kind === 'resources' ? requestOfResource(ctx.session, entry as PerfResourceEntry) : undefined;
+  // The row it is in another tab.
+  const row: RowRef | undefined = isEventLane(kind) ? (entry as PageEvent).ref : request && { tab: 'network', key: request.id };
   const length = 'duration' in entry && typeof entry.duration === 'number' ? entry.duration : undefined;
   let title = '';
   let detail = '';
@@ -353,7 +410,8 @@ function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picke
     case 'resources': {
       const resource = entry as PerfResourceEntry;
       title = resourceName(resource, ctx.pageHost);
-      detail = [resource.type, resource.waiting !== undefined && `waited ${formatMs(resource.waiting)}`, resource.download !== undefined && `downloaded in ${formatMs(resource.download)}`, resource.renderBlocking && 'render-blocking']
+      const answer = request && (request.state === 'failed' ? request.error : `${request.status ?? ''} ${request.statusText ?? ''}`.trim());
+      detail = [answer, resource.type, resource.waiting !== undefined && `waited ${formatMs(resource.waiting)}`, resource.download !== undefined && `downloaded in ${formatMs(resource.download)}`, resource.renderBlocking && 'render-blocking']
         .filter(Boolean)
         .join(' · ');
       break;
@@ -387,6 +445,13 @@ function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picke
       title = `${timing.kind} · ${timing.name}`;
       break;
     }
+    case 'changes':
+    case 'errors': {
+      const event = entry as PageEvent;
+      title = event.title;
+      detail = event.note ?? '';
+      break;
+    }
   }
   return (
     <section className="section pf-tl-picked">
@@ -397,6 +462,11 @@ function PickedEntry({ ctx, picked, onClose }: { ctx: PerfContext; picked: Picke
         <strong>{title}</strong>
         {detail ? <span className="note">{detail}</span> : null}
         <span className="pf-tl-actions">
+          {row ? (
+            <button type="button" className="link-button" onClick={() => reveal(ctx.sessionId, row, from)}>
+              Open in {TAB_LABELS[row.tab]} →
+            </button>
+          ) : null}
           {target ? (
             <button type="button" className="link-button" onClick={() => ctx.open(target[0], keyOf(kind, entry))}>
               Open in {target[1]} →

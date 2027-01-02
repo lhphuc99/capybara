@@ -1,7 +1,7 @@
 // Captures the Capybara UI showing made-up apps, for the website. Needs the product built
 // (`npm run build`) and Google Chrome. Writes WebP files into src/assets/screenshots/, then
 // renders the link preview card (scripts/og.html) into public/og.png.
-//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, chrome, logs, storage, state, performance,
+//   node scripts/screenshots.mjs [scene ...]   scenes: network, stream, why, around, chrome, logs, storage, state, performance,
 //   performance-interaction, performance-renders, performance-timeline, remote, remote-phone, og
 //   (default: all)
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { delay, launchChrome, until } from './chrome.mjs';
+import { checkout } from './demo-checkout.mjs';
 import { apps } from './demo-data.mjs';
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
@@ -91,6 +92,19 @@ const scenes = {
       await page.click('.subtabs [role=tab]', 'Response');
       await page.click('button', 'Find out why');
       await page.waitFor('.diagnosis');
+    },
+  },
+  // An error, and what the other tabs recorded around it: the press, its actions and the request that was refused.
+  around: {
+    app: checkout,
+    height: 620,
+    async show(page) {
+      await page.click('.tabs [role=tab]', 'Logs');
+      await page.click('.log-line.clickable', 'Checkout failed');
+      await page.click('.around-toggle');
+      await page.waitFor('.around-item');
+      await page.evaluate(`document.querySelector('.around-item.anchor').scrollIntoView({ block: 'center' }); true`);
+      await delay(300);
     },
   },
   // A page without the SDK, read through Capybara's Chrome: every kind of request, and a request's cookies.

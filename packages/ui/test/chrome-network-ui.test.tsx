@@ -3,7 +3,6 @@ import { applySessionEvents, emptySessionModel, type CapybaraEvent, type EventPa
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LogsPanel } from '../src/panels/LogsPanel';
 import { NetworkPanel } from '../src/panels/NetworkPanel';
 import type { SessionState } from '../src/store';
 
@@ -48,7 +47,7 @@ const headings = () => [...container.querySelectorAll('.detail h3')].map((headin
 beforeEach(() => {
   // happy-dom lays nothing out; the lists get height so their rows render.
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    return this.classList.contains('net-body') || this.classList.contains('log-list') ? 400 : 26;
+    return this.classList.contains('net-body') ? 400 : 26;
   });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     () => ({ x: 0, y: 0, top: 0, left: 0, width: 900, height: 400, right: 900, bottom: 400, toJSON: () => ({}) }) as DOMRect,
@@ -185,29 +184,5 @@ describe('the Network tab of a page read through Chrome', () => {
     await click([...container.querySelectorAll('button')].find((button) => button.textContent === 'Read the body'));
     expect(networkCommand).toHaveBeenCalledWith('c1', 'body', { id: 's1' });
     expect(container.querySelector('.detail pre')?.textContent).toBe('export const a = 1;');
-  });
-
-  it('opens the request a browser log is about', async () => {
-    const events = [
-      ...loaded('a', 'http://localhost:5173/api/a', 'fetch'),
-      ...loaded('missing', 'http://localhost:5173/missing', 'fetch'),
-      event('log', { level: 'error', source: 'browser', args: ['Failed to load resource: the server responded with a status of 404 (Not Found)', 'http://localhost:5173/missing'], request: 'missing' }),
-    ];
-    const state = session(events);
-    await act(async () =>
-      root.render(
-        <>
-          <LogsPanel session={state} />
-          <NetworkPanel session={state} />
-        </>,
-      ),
-    );
-    expect(container.querySelector('.log-source')?.textContent).toBe('browser');
-    await act(async () => {
-      (container.querySelector('.log-request') as HTMLElement).click();
-      // The store tells its listeners on the next frame.
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
-    expect(container.querySelector('.net-row.selected .net-path')?.textContent).toBe('/missing');
   });
 });

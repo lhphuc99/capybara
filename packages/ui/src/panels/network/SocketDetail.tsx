@@ -1,7 +1,9 @@
 import { graphqlSocketLabel, isGraphqlSocket } from '@capybara-devtools/protocol';
 import { useMemo, useState, type ReactNode } from 'react';
+import { Around } from '../../components/Around';
 import { SearchInput } from '../../components/SearchInput';
 import { decodeSocketIo, formatBytes, formatDuration, formatTime, makeMatcher } from '../../format';
+import { ofSession, useKept } from '../../keep';
 import type { NetworkEntry, SessionState, SocketInfo, SocketMessage } from '../../store';
 import { BodyView, KeyValues } from './DetailSections';
 import { InitiatorTab } from './InitiatorTab';
@@ -9,10 +11,10 @@ import { MessageList, type MessageRowContent } from './MessageList';
 
 export type SocketEntry = NetworkEntry & { socket: SocketInfo };
 
-const SOCKET_TABS = { messages: 'Messages', general: 'General', initiator: 'Initiator' } as const;
+const SOCKET_TABS = { messages: 'Messages', general: 'General', initiator: 'Initiator', around: 'Around' } as const;
 
 export function SocketDetail({ entry, session, onClose, resize }: { entry: SocketEntry; session: SessionState; onClose: () => void; resize: ReactNode }) {
-  const [tab, setTab] = useState<keyof typeof SOCKET_TABS>('messages');
+  const [tab, setTab] = useKept<keyof typeof SOCKET_TABS>(ofSession(session.meta.info.id, `network:tab:${entry.id}`), 'messages');
   return (
     <aside className="detail">
       {resize}
@@ -33,7 +35,11 @@ export function SocketDetail({ entry, session, onClose, resize }: { entry: Socke
       {tab === 'messages' ? (
         <SocketMessages entry={entry} />
       ) : (
-        <div className="detail-body">{tab === 'general' ? <SocketGeneral entry={entry} /> : <InitiatorTab entry={entry} session={session} />}</div>
+        <div className="detail-body">
+          {tab === 'general' && <SocketGeneral entry={entry} />}
+          {tab === 'initiator' && <InitiatorTab entry={entry} session={session} />}
+          {tab === 'around' && <Around sessionId={session.meta.info.id} anchor={{ tab: 'network', key: entry.id }} />}
+        </div>
       )}
     </aside>
   );

@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { Around } from '../../components/Around';
 import { CopyButton } from '../../components/CopyButton';
 import { formatDuration, formatTime, requestType, responseErrors, toCurl } from '../../format';
 import type { BodyPreview } from '@capybara-devtools/protocol';
+import { ofSession, useKept } from '../../keep';
 import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { LazyBody, PreflightSection, RedirectsSection } from './BrowserSections';
 import { CookiesTab } from './CookiesTab';
@@ -12,7 +14,7 @@ import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
 import { NoStreamEvents, StreamEvents, StreamResponse, type StreamEntry } from './StreamEvents';
 import { TimingTab } from './TimingTab';
 
-type DetailTab = 'events' | 'headers' | 'cookies' | 'request' | 'response' | 'timing' | 'initiator';
+type DetailTab = 'events' | 'headers' | 'cookies' | 'request' | 'response' | 'timing' | 'initiator' | 'around';
 
 const TAB_LABELS: Record<DetailTab, string> = {
   events: 'Events',
@@ -22,6 +24,7 @@ const TAB_LABELS: Record<DetailTab, string> = {
   response: 'Response',
   timing: 'Timing',
   initiator: 'Initiator',
+  around: 'Around',
 };
 
 /**
@@ -31,11 +34,11 @@ const TAB_LABELS: Record<DetailTab, string> = {
 function tabsOf(entry: NetworkEntry): DetailTab[] {
   // Only the browser tells which cookies went with a request: pages read through Chrome.
   const headers: DetailTab[] = entry.cookies?.length || entry.setCookies?.length ? ['headers', 'cookies'] : ['headers'];
-  if (entry.initiator === 'eventsource') return ['events', ...headers, 'initiator'];
-  if (entry.observed === 'events') return ['headers', 'response'];
-  if (entry.oneWay) return [...headers, 'request', 'initiator'];
+  if (entry.initiator === 'eventsource') return ['events', ...headers, 'initiator', 'around'];
+  if (entry.observed === 'events') return ['headers', 'response', 'around'];
+  if (entry.oneWay) return [...headers, 'request', 'initiator', 'around'];
   const streamed = entry.stream !== undefined || entry.responseBody?.kind === 'stream';
-  return streamed ? ['events', ...headers, 'request', 'response', 'timing', 'initiator'] : [...headers, 'request', 'response', 'timing', 'initiator'];
+  return [...(streamed ? (['events'] as const) : []), ...headers, 'request', 'response', 'timing', 'initiator', 'around'];
 }
 
 export function RequestDetail({
@@ -50,14 +53,14 @@ export function RequestDetail({
   resize: ReactNode;
 }) {
   const tabs = tabsOf(entry);
-  const [chosen, setTab] = useState<DetailTab>(() => (tabs.includes('events') ? 'events' : entry.oneWay ? 'request' : 'response'));
+  const [chosen, setTab] = useKept<DetailTab>(ofSession(session.meta.info.id, `network:tab:${entry.id}`), () => (tabs.includes('events') ? 'events' : entry.oneWay ? 'request' : 'response'));
   const tab = tabs.includes(chosen) ? chosen : tabs[0]!;
   const serverVersion = useStore((s) => s.server?.version);
 
   return (
     <aside className="detail">
       {resize}
-      <div className="detail-head">
+      <div className={`detail-head${tabs.length > 6 ? ' crowded' : ''}`}>
         <div className="subtabs" role="tablist">
           {tabs.map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
@@ -72,7 +75,7 @@ export function RequestDetail({
             text={() => toCurl(entry).command}
             toast={() => toCurl(entry).note ?? 'Copied to clipboard'}
           >
-            Copy cURL
+            <span className="copy-curl">Copy cURL</span>
           </CopyButton>
           <button type="button" className="btn small icon" onClick={onClose} aria-label="Close details">
             ✕
@@ -110,6 +113,7 @@ export function RequestDetail({
           ))}
         {tab === 'timing' && <TimingTab entry={entry} session={session} />}
         {tab === 'initiator' && <InitiatorTab entry={entry} session={session} />}
+        {tab === 'around' && <Around sessionId={session.meta.info.id} anchor={{ tab: 'network', key: entry.id }} />}
       </div>
     </aside>
   );

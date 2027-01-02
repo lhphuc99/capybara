@@ -750,7 +750,7 @@ export class PageWatcher {
       const { name, payload } = event.params as { name?: string; payload?: unknown };
       if (name !== PERF_BINDING) return;
       const report = parsePerfReport(payload);
-      if (report) session.emit(report.kind, report.payload as never);
+      if (report) session.emit(report.kind, report.payload as never, report.ts, report.mono);
       return;
     }
     if (event.method.startsWith('Network.')) {

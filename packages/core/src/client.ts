@@ -12,7 +12,7 @@ import {
 import { callSites, type CallSites, type StackKeyer } from './call-sites.js';
 import { serialize, type SerializeOptions } from './serialize.js';
 import { Connection, nativeSocketFactory, type SocketFactory } from './transport.js';
-import { errorMessage, randomId } from './utils.js';
+import { errorMessage, now, randomId } from './utils.js';
 
 type ConsoleMethod = (...args: unknown[]) => void;
 
@@ -117,7 +117,9 @@ export function createClient(options: ClientOptions): CapybaraClient {
     if (stopped) return;
     let json: string;
     try {
-      json = JSON.stringify({ seq: seq + 1, ts: ts ?? Date.now(), kind, payload });
+      // Page times are dated by both clocks read together: a page's own stops while the computer sleeps.
+      const mono = kind.startsWith('perf.') ? Math.round(now() * 10) / 10 : undefined;
+      json = JSON.stringify({ seq: seq + 1, ts: ts ?? Date.now(), mono, kind, payload });
     } catch {
       return;
     }

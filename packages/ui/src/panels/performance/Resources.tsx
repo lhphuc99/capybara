@@ -1,9 +1,10 @@
-import type { PerfNavigationView, PerfResourceEntry } from '@capybara-devtools/protocol';
+import { perfRowKey, requestOfResource, type PerfNavigationView, type PerfResourceEntry } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { formatBytes, splitUrl } from '../../format';
 import { WATERFALL_LEGEND, formatAt, formatMs, resourceParts, resourceSearchText } from '../../perf';
 import { TimingSteps, timingSummary } from '../network/TimingTab';
+import { reveal } from '../../reveal';
 import { Duration, Legend, WaterfallAxis, WaterfallBar, type Mark } from './charts';
 import { PerfList } from './PerfList';
 import { DetailHead, KeyValues, Split, clockOf, filtered, type PerfContext } from './shared';
@@ -33,7 +34,7 @@ export function resourceMatches(entry: PerfResourceEntry, filter: ResourceFilter
   return KINDS[filter].includes(entry.type);
 }
 
-export const resourceKey = (entry: PerfResourceEntry) => `${entry.seq}:${entry.start}:${entry.url}`;
+export const resourceKey = perfRowKey.resources;
 
 /** The path for the page's own origin, else the host too. */
 export function resourceName(entry: PerfResourceEntry, pageHost: string | undefined): string {
@@ -92,6 +93,8 @@ export function ResourcesView({
 
   const list = (
     <PerfList
+      ctx={ctx}
+      list="resources"
       items={items}
       rowKey={resourceKey}
       columns="pf-rs"
@@ -148,16 +151,28 @@ export function ResourcesView({
 }
 
 function ResourceDetail({ ctx, entry, lcp, onClose }: { ctx: PerfContext; entry: PerfResourceEntry; lcp: boolean; onClose: () => void }) {
-  const clock = clockOf(ctx, entry.start);
+  const clock = clockOf(ctx, entry);
   const steps = entry.waiting !== undefined || entry.download !== undefined;
   const parts = resourceParts(entry);
   const queued = parts.find((part) => part.label === 'Queued')?.value;
   const timing = { queued, dns: entry.dns, connect: entry.connect, tls: entry.tls, waiting: entry.waiting, download: entry.download, total: entry.duration };
   const host = splitUrl(entry.url).host;
   const summary = steps ? timingSummary(timing, host, []) : undefined;
+  const request = requestOfResource(ctx.session, entry)?.id;
   return (
     <>
-      <DetailHead title={resourceName(entry, ctx.pageHost)} note={clock ? `${formatAt(entry.start)} · ${clock}` : formatAt(entry.start)} onClose={onClose} />
+      <DetailHead
+        title={resourceName(entry, ctx.pageHost)}
+        note={clock ? `${formatAt(entry.start)} · ${clock}` : formatAt(entry.start)}
+        actions={
+          request && (
+            <button type="button" className="btn small" onClick={() => reveal(ctx.sessionId, { tab: 'network', key: request }, { tab: 'performance', list: 'resources', key: resourceKey(entry) })}>
+              Open in Network
+            </button>
+          )
+        }
+        onClose={onClose}
+      />
       <div className="detail-body">
         {lcp && (
           <p className="callout" style={{ margin: '0 0 12px' }}>

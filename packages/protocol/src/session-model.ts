@@ -47,6 +47,8 @@ export interface NetworkEntry {
   responseBody?: BodyPreview;
   /** For WebSockets, how long the connection lasted. */
   duration?: number;
+  /** An XHR's time to its response headers; for other requests `duration` is that. */
+  headersAt?: number;
   error?: string;
   /** What the app could tell about why the request failed, and what Chrome said for a page read through it. */
   failure?: Pick<NetworkErrorPayload, 'cause' | 'credentials' | 'aborted' | 'timeout' | 'corsError' | 'blockedReason' | 'netError'>;
@@ -352,6 +354,7 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           responseHeaders: p.headers,
           responseBody: p.body,
           duration: p.duration,
+          ...(p.headersAt !== undefined && { headersAt: p.headersAt }),
           ...(p.cut && { cut: p.cut }),
           ...(p.initiator && { initiator: p.initiator }),
           ...(p.loaded && { loaded: true as const }),

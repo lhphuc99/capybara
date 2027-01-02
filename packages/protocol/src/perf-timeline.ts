@@ -8,15 +8,16 @@ import type {
   PerfSlice,
   PerfTimingEntry,
 } from './perf-model.js';
+import type { PageEvent, PageEvents } from './moment.js';
 import { inNavigation } from './perf-model.js';
 
 // One time axis for a page load and what ran after it, as the UI's Timeline view and `capybara mcp` show it.
 
-export type TimelineLaneKind = 'document' | 'resources' | 'frames' | 'shifts' | 'interactions' | 'commits' | 'timings';
+export type TimelineLaneKind = 'document' | 'resources' | 'frames' | 'shifts' | 'interactions' | 'commits' | 'timings' | 'changes' | 'errors';
 export type TimelineResourceGroup = 'script' | 'style' | 'font' | 'image' | 'fetch' | 'other';
 export type TimelineMarkName = 'TTFB' | 'FCP' | 'LCP' | 'DOMContentLoaded' | 'Load' | 'Route';
 
-export type TimelineEntry = PerfResourceEntry | PerfFrameEntry | PerfShiftEntry | PerfInteractionEntry | PerfCommitEntry | PerfTimingEntry;
+export type TimelineEntry = PerfResourceEntry | PerfFrameEntry | PerfShiftEntry | PerfInteractionEntry | PerfCommitEntry | PerfTimingEntry | PageEvent;
 
 export interface TimelineItem {
   from: number;
@@ -33,6 +34,8 @@ export interface TimelineItem {
   muted?: boolean;
   /** None of its entries matches the search. */
   dim?: boolean;
+  /** A request that failed is among its entries. */
+  failed?: boolean;
 }
 
 export interface TimelineLane {
@@ -75,6 +78,10 @@ export interface TimelineOptions {
   /** Leaves out the modules a dev server serves one by one. */
   hideDev?: boolean;
   matches?: (kind: TimelineLaneKind, entry: TimelineEntry) => boolean;
+  /** What the other tabs recorded meanwhile (`pageEventsOf`): lanes of their own, once there is any. */
+  events?: PageEvents;
+  /** Whether a resource was a request that failed. */
+  failed?: (resource: PerfResourceEntry) => boolean;
 }
 
 /** The narrowest window zooming in gives, in ms. */
@@ -133,10 +140,12 @@ interface Lists {
   interactions: PerfInteractionEntry[];
   commits: PerfCommitEntry[];
   timings: PerfTimingEntry[];
+  changes: PageEvent[];
+  errors: PageEvent[];
 }
 
 /** Entries of one navigation, or of the whole session when there is none. */
-function listsOf(slice: PerfSlice, navigation: PerfNavigationView | undefined, hideDev: boolean): Lists {
+function listsOf(slice: PerfSlice, navigation: PerfNavigationView | undefined, hideDev: boolean, events?: PageEvents): Lists {
   const of = <T extends { start: number }>(list: T[]) => (navigation ? inNavigation(slice, list, navigation) : list);
   const resources = of(slice.resources);
   return {
@@ -146,6 +155,8 @@ function listsOf(slice: PerfSlice, navigation: PerfNavigationView | undefined, h
     interactions: of(slice.interactions),
     commits: of(slice.commits),
     timings: of(slice.timings),
+    changes: of(events?.changes ?? []),
+    errors: of(events?.errors ?? []),
   };
 }
 
@@ -184,6 +195,7 @@ function boxes<T extends TimelineEntry>(
   window: { from: number; to: number; gap: number },
   options: TimelineOptions,
   muted?: (entry: T) => boolean,
+  failed?: (entry: T) => boolean,
 ): { items: TimelineItem[]; rows: number; total: number } {
   const visible = entries
     .map((entry) => ({ entry, range: range(entry) }))
@@ -193,19 +205,21 @@ function boxes<T extends TimelineEntry>(
   /** The last box of each row, and the length of the last entry in it. */
   const rows: Array<{ box: TimelineItem; last: number }> = [];
   const small = window.gap * 3;
-  const join = (box: TimelineItem, to: number, own: { weight: number; muted: boolean; dim: boolean }) => {
+  const join = (box: TimelineItem, to: number, own: { weight: number; muted: boolean; dim: boolean; failed: boolean }) => {
     box.to = Math.max(box.to, to);
     box.count++;
     box.weight = Math.max(box.weight, own.weight);
     delete box.entry;
     if (!own.muted) delete box.muted;
     if (!own.dim) delete box.dim;
+    if (own.failed) box.failed = true;
   };
   for (const { entry, range: [from, to] } of visible) {
     const own = {
       weight: weight(entry),
       muted: muted?.(entry) === true,
       dim: options.matches ? !options.matches(kind, entry) : false,
+      failed: failed?.(entry) === true,
     };
     // Of the rows free at its start, the one freed last, which keeps rows full and boxes few. A row ending in a mark
     // at this very time is not free: the two would sit on one another however far one zooms in.
@@ -227,7 +241,7 @@ function boxes<T extends TimelineEntry>(
       continue;
     }
     const row = free >= 0 ? free : rows.length;
-    const box: TimelineItem = { from, to, row, count: 1, entry, weight: own.weight, ...(own.muted && { muted: true }), ...(own.dim && { dim: true }) };
+    const box: TimelineItem = { from, to, row, count: 1, entry, weight: own.weight, ...(own.muted && { muted: true }), ...(own.dim && { dim: true }), ...(own.failed && { failed: true }) };
     rows[row] = { box, last: length };
     items.push(box);
   }
@@ -240,7 +254,7 @@ function boxes<T extends TimelineEntry>(
  * so a page with thousands of resources still has about `columns` boxes in a row, and a lane has at most four rows.
  */
 export function timelineOf(slice: PerfSlice, navigation: PerfNavigationView | undefined, options: TimelineOptions = {}): Timeline {
-  const lists = listsOf(slice, navigation, options.hideDev === true);
+  const lists = listsOf(slice, navigation, options.hideDev === true, options.events);
   // The whole session: the page load's marks, and where each route began.
   const first = slice.navigations.find((known) => known.start !== undefined) ?? slice.navigations[0];
   const shown = navigation ?? first;
@@ -265,7 +279,7 @@ export function timelineOf(slice: PerfSlice, navigation: PerfNavigationView | un
   }
 
   const resourceLane = (group: TimelineResourceGroup | undefined, list: PerfResourceEntry[]) => {
-    const lane = boxes('resources', list, span, (entry) => entry.duration, window, options);
+    const lane = boxes('resources', list, span, (entry) => entry.duration, window, options, undefined, options.failed);
     if (lane.total > 0) lanes.push({ kind: 'resources', ...(group && { group }), ...lane });
   };
   if (options.resourceGroups === false) resourceLane(undefined, lists.resources);
@@ -279,6 +293,8 @@ export function timelineOf(slice: PerfSlice, navigation: PerfNavigationView | un
   lane('interactions', lists.interactions, span, (interaction) => interaction.duration);
   lane('commits', lists.commits, span, (commit) => commit.duration);
   lane('timings', lists.timings, span, (timing) => timing.duration ?? 0);
+  if (lists.changes.length > 0) lane('changes', lists.changes, span, () => 0);
+  if (lists.errors.length > 0) lane('errors', lists.errors, span, () => 0);
 
   return { from, to, start, end, loaded, marks, lanes };
 }
@@ -328,18 +344,20 @@ export type TimelineStep =
   | { kind: 'shift'; at: number; entry: PerfShiftEntry }
   | { kind: 'interaction'; at: number; end: number; entry: PerfInteractionEntry }
   | { kind: 'commit'; at: number; end: number; entry: PerfCommitEntry }
-  | { kind: 'timing'; at: number; end?: number; entry: PerfTimingEntry };
+  | { kind: 'timing'; at: number; end?: number; entry: PerfTimingEntry }
+  | { kind: 'change'; at: number; entry: PageEvent }
+  | { kind: 'error'; at: number; entry: PageEvent };
 
 /** Resources of one type that load one after another within this many ms are one step. */
 const BURST_GAP = 50;
 
 /**
  * What happened during a navigation in the order it happened, `limit` steps at most: the marks always, then the
- * steps that took the longest or moved the most. Resources of one type loaded together are one step, named by the
+ * errors, then the steps that took the longest or moved the most. Resources of one type loaded together are one step, named by the
  * slowest of them. Times are on the page's clock.
  */
-export function timelineSteps(slice: PerfSlice, navigation: PerfNavigationView, options: { limit?: number; hideDev?: boolean } = {}): { steps: TimelineStep[]; omitted: number } {
-  const lists = listsOf(slice, navigation, options.hideDev === true);
+export function timelineSteps(slice: PerfSlice, navigation: PerfNavigationView, options: { limit?: number; hideDev?: boolean; events?: PageEvents } = {}): { steps: TimelineStep[]; omitted: number } {
+  const lists = listsOf(slice, navigation, options.hideDev === true, options.events);
   const steps: Array<TimelineStep & { rank: number }> = [];
   const start = navigation.start ?? 0;
 
@@ -375,6 +393,9 @@ export function timelineSteps(slice: PerfSlice, navigation: PerfNavigationView, 
   for (const timing of lists.timings) {
     steps.push({ kind: 'timing', at: timing.start, ...(timing.duration !== undefined && { end: timing.start + timing.duration }), entry: timing, rank: timing.duration ?? 1 });
   }
+  for (const change of lists.changes) steps.push({ kind: 'change', at: change.start, entry: change, rank: 1 });
+  // An error is worth a line however short.
+  for (const error of lists.errors) steps.push({ kind: 'error', at: error.start, entry: error, rank: Number.MAX_VALUE });
 
   const limit = Math.max(options.limit ?? 40, 1);
   const kept = steps.length <= limit ? steps : [...steps].sort((a, b) => b.rank - a.rank).slice(0, limit);

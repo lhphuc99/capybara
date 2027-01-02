@@ -122,6 +122,33 @@
 
             <article class="showcase-row">
               <div class="showcase-text">
+                <h3>See what happened around an error</h3>
+                <p>
+                  Open an error, a request or a slow click, and Capybara lists what every tab recorded around it, in order: the
+                  press, the action, the request it sent and the answer that came back. Each line leads to its entry, and Back
+                  returns you to where you were.
+                </p>
+              </div>
+              <figure class="window">
+                <picture>
+                  <source
+                    media="(prefers-color-scheme: dark)"
+                    srcset="./src/assets/screenshots/around-dark.webp 1x, ./src/assets/screenshots/around-dark@2x.webp 2x"
+                  />
+                  <img
+                    src="./src/assets/screenshots/around-light.webp"
+                    srcset="./src/assets/screenshots/around-light@2x.webp 2x"
+                    width="1280"
+                    height="620"
+                    loading="lazy"
+                    alt="Around an error in the Logs tab: a click on Place order, the action checkout/submit/pending, POST /api/orders answered 401 Unauthorized, the action checkout/submit/rejected, then the error, each with how long before it came and a link to its tab."
+                  />
+                </picture>
+              </figure>
+            </article>
+
+            <article class="showcase-row">
+              <div class="showcase-text">
                 <h3>Read a page without the SDK</h3>
                 <p>
                   Capybara opens your page in a Chrome of its own and reads it as the browser sees it: every file it loads, the
@@ -440,7 +467,7 @@
               <h3>Ask your AI assistant</h3>
               <p>
                 Capybara's MCP server lets Claude Code, Cursor and other MCP clients add Capybara to your app, then read and filter
-                its logs, requests, storage, state and performance, with credentials hidden. After a fix it can reload the app
+                its logs, requests, storage, state and performance, and what happened around an error, with credentials hidden. After a fix it can reload the app
                 and compare the Web Vitals with a baseline.
               </p>
             </article>
