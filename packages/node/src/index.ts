@@ -9,7 +9,7 @@ import { recordIncoming, type Framework } from './incoming.js';
 import { recordOutgoing } from './outgoing.js';
 import type { NodeSettings } from './settings.js';
 
-export const SDK_VERSION = '0.11.1';
+export const SDK_VERSION = '0.12.0';
 
 export interface NodeInitOptions {
   /** Shown in the session picker. Defaults to the name in the package.json of the folder the server runs in. */

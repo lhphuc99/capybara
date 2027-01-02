@@ -1,5 +1,54 @@
 # @capybara-devtools/protocol
 
+## 0.12.0
+
+### Minor Changes
+
+- 3188d8f: The Performance tab reads Vue, Svelte and Angular. In a development build an interaction names your component and handler with their line in your source files, as it does for React, and Vue and Angular give render times by component. What reads them loads only on a page that shows one of them.
+  
+  Web workers are recorded. Call `initWorker()` from `@capybara-devtools/web/worker` at the top of the worker's file: its logs, errors, rejections, requests and WebSockets, and what it ran for 50 ms or more, are in the session of the page that made it, tagged with its name and on the page's clock. Logs and Network can show a worker alone, the Performance tab lists workers and draws what they did beside an interaction and in the Timeline, and `get_logs` and `get_network` take `worker`.
+  
+  A request's **Timing** says when the page's service worker answered it and how long that took to start, which used to read as waiting for the server.
+- 98c9286: The tabs are linked. A log entry, a request, a WebSocket, a state change or an interaction has **Around**: what every tab recorded within 1, 2 or 10 seconds of it, oldest first, each with how long before or after it came. It tells the order, never a cause, and marks what ran during an interaction or a request. Each line leads to its entry in its own tab; **Back** or `Alt+←` returns to where you were. Tabs now keep their filter, scroll position and open entries while another is shown, and say so when a filter hides the entry a link led to. The Performance tab's Timeline has lanes for state changes and errors, and marks failed requests.
+  
+  `capybara mcp` gets `get_moment`, the same list around a log, request, state change, interaction or time.
+  
+  Performance entries now carry the page's own clock reading (`mono`), so they stay in place beside the logs after the computer slept, and an XHR says when its headers arrived (`headersAt`), as `fetch` does, so its answer is listed before the code it woke.
+  
+  Also fixed: a component opened from the Performance overview showed nothing when Renders was on Commits; times in the Performance tab were off after the computer slept; and Next.js 16.4's hot reload socket (`/_next/hmr`) was recorded as the app's own.
+- 2a8e576: Requests can be mocked. **Mock** in a request's details starts a rule from the answer it got, or fails the next one, delays or blocks it in one step; the **Mocks** pane of the Network tab lists the app's rules, with an all-off switch. A rule answers without the server, changes the status, headers or body of the real answer, delays, fails or blocks, for as many requests as you say. Mocked requests are tagged, and a chip at the top of every tab says while rules are on.
+  
+  Rules belong to the app and go on through reloads, from the page's first request. The SDKs apply them to `fetch` and XHR, in React Native too; a page read through Chrome has them applied to everything it loads. Only the computer Capybara runs on can set them, and a page drops them within 5 seconds of Capybara stopping. What a page loads at once grows by 2.7 KB (brotli); what answers requests is a chunk of its own, loaded once there is a rule. `init({ network: { mock: false } })` leaves it out, and a production build has it only with `mock: true`.
+  
+  `capybara mcp` gets `mock_request`, `remove_mock` and `list_mocks`. A rule an assistant sets is for one request unless it asks for more.
+- 86c3fd3: See what the server did to answer a request. `@capybara-devtools/node`, a new package, records a Next.js server in development, and any server on Node's `http`: the requests it is asked and those it makes, its logs and its errors, each with the request it was for.
+  
+  A request of a page then has a **Server** tab: the page, route handler or server action that answered it, how much of the wait was the server's, and each log and request it made meanwhile, what Next.js's data cache answered included. **Around** has the server's lines in their place, the Performance tab says what the server waited for before the first byte, and each line leads to the server's own session and back. Errors and logs point at your source files.
+  
+  In Next.js, add `instrumentation.ts`; any other server starts with `node --import @capybara-devtools/node/register`. A production build has none of it. The setup guide (`get_setup_guide`, `capybara setup-guide`) covers the server too.
+  
+  `capybara mcp`: `get_request`, `get_moment` and `get_performance` tell the server's part, and `list_sessions` which server serves which page.
+  
+  Logs of server components, which React repeats in the browser, no longer carry React's badge as text; they are marked as the server's.
+- 0d380d0: The Performance tab works for React Native and Flutter apps.
+  
+  **React Native**, with the SDK or through Metro without it: how long presses take, from the touch to the views being mounted, with the handler behind each and its line; what kept the JavaScript thread for more than 50 ms; marks and measures; memory while you watch. With the SDK also how the app started, and React render times with why each component rendered. Through Metro's debugger it records CPU profiles and heap snapshots, read in Capybara as a page's are.
+  
+  **Flutter**, through the Dart VM service or with `capybara_devtools` 0.1.1: each frame that took longer than your display gives one, with its build and raster times, the frame rate while the app moves, memory, and CPU profiles with your functions at their line in `lib/`.
+  
+  `capybara mcp`: `get_performance` and `record_performance` read and record apps too, and `get_heap_summary` reads the heap of a React Native app.
+  
+  An XHR in React Native shows its steps in the Network tab, where React Native times them (checked with 0.86).
+- 27bd147: Record a page read through Chrome, and read the recording in Capybara. The new **Recordings** view of the Performance tab takes a trace, a CPU profile, coverage or a heap snapshot, from a reload or while you use the page, in Chrome on this computer, in Chrome on Android and in WebViews.
+  
+  A trace shows what the main thread did, its long tasks with the function behind each and its line in your source, pictures of the page, and every call over time. Coverage says how much of each source file and package was used. Two heap snapshots compare: which classes grew, how many objects are new, and what still holds them. A slow interaction draws its calls over time too.
+  
+  Recordings are files only you can read, kept until Capybara closes; download one to keep it.
+  
+  `capybara mcp`: `record_performance` records a page and sums it up, `get_heap_summary` reads and compares heap snapshots, and `get_performance` has a `recordings` section.
+  
+  A page Capybara's Chrome came to while it was still loading is no longer read as one without the SDK, which listed it twice.
+
 ## 0.11.1
 
 No changes in this release.

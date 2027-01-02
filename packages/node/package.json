@@ -1,6 +1,6 @@
 {
   "name": "@capybara-devtools/node",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "Node.js SDK for Capybara: the logs, errors and requests of a server in development, Next.js's included, next to those of its pages",
   "keywords": [
     "capybara",
@@ -60,8 +60,8 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@capybara-devtools/core": "0.11.1",
-    "@capybara-devtools/protocol": "0.11.1"
+    "@capybara-devtools/core": "0.12.0",
+    "@capybara-devtools/protocol": "0.12.0"
   },
   "publishConfig": {
     "access": "public"
