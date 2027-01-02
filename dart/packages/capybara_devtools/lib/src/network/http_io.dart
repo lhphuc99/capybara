@@ -57,6 +57,23 @@ final class CapybaraHttpOverrides extends HttpOverrides {
   return (check: check, remove: remove);
 }
 
+/// Sends a request as the app's `HttpClient` would, with the app's own overrides; what becomes of it is recorded.
+Future<void> sendRequest(String method, Uri url, Map<String, String> headers, List<int>? body) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
+  try {
+    final request = await client.openUrl(method, url);
+    headers.forEach((name, value) => request.headers.set(name, value, preserveHeaderCase: true));
+    if (body != null) {
+      request.contentLength = body.length;
+      request.add(body);
+    }
+    final response = await request.close();
+    await response.drain<void>().timeout(const Duration(minutes: 2));
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Map<String, String> _headers(HttpHeaders headers) {
   final out = <String, String>{};
   headers.forEach((name, values) => out[name] = values.join(', '));

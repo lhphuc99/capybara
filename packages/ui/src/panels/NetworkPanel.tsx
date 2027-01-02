@@ -8,6 +8,7 @@ import {
   operationLabel,
   siteSearchText,
   type NetworkGroup,
+  perfAppKey,
 } from '@capybara-devtools/protocol';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
@@ -34,12 +35,13 @@ import {
 } from '../format';
 import { ofSession, useKept } from '../keep';
 import { useListKeys } from '../listKeys';
-import { mayMock, useMockFilter, useMocks, useMocksView } from '../mocks';
+import { mayMock, useMockFilter, useMocks, useSidePane } from '../mocks';
 import { readPref, writePref } from '../prefs';
 import { forgetTrail, seekRow, useRevealed, useSoughtRow } from '../reveal';
 import { clearSession, type NetworkEntry, type SessionState } from '../store';
 import { MocksPane } from './network/MocksPane';
-import { MockTag } from './network/MockMarks';
+import { SendPane } from './network/SendPane';
+import { MockTag, ResentTag } from './network/MockMarks';
 import { RequestDetail } from './network/RequestDetail';
 import { SocketDetail, type SocketEntry } from './network/SocketDetail';
 
@@ -176,7 +178,10 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const shownGroup = typed ? group : 'all';
   const listed = useMemo(() => (ofServer ? nested(upTo) : upTo), [ofServer, upTo]);
   const mocks = useMocks(session);
-  const [mocksView, setMocksView] = useMocksView();
+  const [asked, setSidePane] = useSidePane();
+  // A request of another app's, left unsent, waits for that app to be chosen again.
+  const sidePane = asked !== null && typeof asked === 'object' && 'send' in asked && asked.send.app !== perfAppKey(info) ? null : asked;
+  const mocking = sidePane !== null && typeof sidePane === 'object' && 'form' in sidePane;
   const [mockFilter, setMockFilter] = useMockFilter();
   const anyMocked = useMemo(() => network.some((entry) => entry.mock), [network]);
   const { threads } = session;
@@ -233,12 +238,12 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     onActivate: (id) => pick(id === shownId ? null : id),
   });
   // Behind the Mocks pane, a press on the selected request brings its details back.
-  const shownId = mocksView === null ? selectedId : null;
+  const shownId = sidePane === null ? selectedId : null;
   const pick = (id: string | null) => {
     forgetTrail();
     setJumpedId(null);
     setSelectedId(id);
-    setMocksView(null);
+    setSidePane(null);
   };
   // The one row in the tab order: the selected one, else the first.
   const tabbable = selectedId !== null && keys.includes(selectedId) ? selectedId : keys[0];
@@ -247,7 +252,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     if (!network.some((entry) => entry.id === key)) return;
     setSelectedId(key);
     if (!back) setJumpedId(key);
-    setMocksView(null);
+    setSidePane(null);
     seekRow('network', key, back);
   });
   const hides: Array<{ by: string; undo(): void }> = [];
@@ -265,16 +270,16 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   useEffect(() => writePref(DEV_KEY, showDev ? 'shown' : null), [showDev]);
 
   useEffect(() => {
-    if (!selected && mocksView === null) return;
+    if (!selected && sidePane === null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       // What is being typed is not thrown away by one key.
-      if (mocksView === null) setSelectedId(null);
-      else if (mocksView === 'list') setMocksView(null);
+      if (sidePane === null) setSelectedId(null);
+      else if (sidePane === 'list') setSidePane(null);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [selected, setSelectedId, mocksView, setMocksView]);
+  }, [selected, setSelectedId, sidePane, setSidePane]);
 
   const resize = (
     <ResizeHandle
@@ -346,9 +351,9 @@ export function NetworkPanel({ session }: { session: SessionState }) {
           <button
             type="button"
             className={`btn mocks-toggle${mocks.on > 0 ? ' on' : ''}`}
-            aria-pressed={mocksView !== null}
+            aria-pressed={sidePane === 'list' || mocking}
             title="Answer, change, delay, fail or block the app’s requests"
-            onClick={() => setMocksView(mocksView === null ? 'list' : null)}
+            onClick={() => setSidePane(sidePane === 'list' || mocking ? null : 'list')}
           >
             Mocks{mocks.on > 0 && <span className="n">{mocks.on}</span>}
           </button>
@@ -408,7 +413,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
 
       <div
         ref={layoutRef}
-        className={`network${selected || mocksView !== null ? ' with-detail' : ''}`}
+        className={`network${selected || sidePane !== null ? ' with-detail' : ''}`}
         style={{ '--pane-width': `${pane.width}%` } as CSSProperties}
       >
         <div
@@ -489,7 +494,24 @@ export function NetworkPanel({ session }: { session: SessionState }) {
             </div>
           )}
         </div>
-        {mocksView !== null ? (
+        {sidePane !== null && typeof sidePane === 'object' && 'send' in sidePane ? (
+          <aside className="detail mocks" aria-label="Send a request">
+            {resize}
+            <SendPane
+              key={sidePane.send.of}
+              session={session}
+              form={sidePane.send}
+              onChange={(send) => setSidePane({ send })}
+              onClose={() => setSidePane(null)}
+              onSent={(id) => {
+                setSidePane(null);
+                setSelectedId(id);
+                setJumpedId(id);
+                seekRow('network', id);
+              }}
+            />
+          </aside>
+        ) : sidePane !== null ? (
           <MocksPane session={session} resize={resize} />
         ) : selected?.socket ? (
           <SocketDetail entry={selected as SocketEntry} session={session} onClose={() => setSelectedId(null)} resize={resize} />
@@ -562,6 +584,7 @@ function NetworkRow({
             {thread}
           </span>
         )}
+        {entry.resent && <ResentTag />}
         {entry.mock && <MockTag mock={entry.mock} />}
         {entry.throttled && (
           <span className="net-tag slowed" title="Capybara’s network throttling added to its time">

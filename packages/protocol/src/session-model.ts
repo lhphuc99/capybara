@@ -102,6 +102,10 @@ export interface NetworkEntry {
   /** A server's: the incoming request it made this one for. */
   during?: string;
   linkId?: string;
+  /** Asked for with the cookies of another origin. */
+  credentials?: 'include';
+  /** Capybara had the app make it, from the request `of` when it was one. */
+  resent?: { of?: string };
   /** The worker that made it: a key of `SessionModel.threads`. */
   thread?: string;
   /** What in the server answered it. */
@@ -316,6 +320,8 @@ export function applySessionEvents<T extends SessionModel>(model: T, events: Cap
           ...(p.incoming && { incoming: true as const }),
           ...(p.during && { during: p.during }),
           ...(p.linkId && { linkId: p.linkId }),
+          ...(p.credentials && { credentials: p.credentials }),
+          ...(p.resent && { resent: p.resent }),
         });
         break;
       }

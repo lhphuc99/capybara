@@ -13,6 +13,8 @@ import { isLoopbackVmUri, redactVmUri } from './flutter-discovery.js';
 import { startFlutterBridge, type FlutterBridge } from './flutter.js';
 import { DEFAULT_METRO_PORTS, startMetroBridge, type MetroBridge } from './metro.js';
 import { readPort, remoteUiFrom, updateCheckFrom } from './config.js';
+import { readMockSeed } from './mock-files.js';
+import type { MockSeed } from './mocks.js';
 import { reachableAddresses } from './server.js';
 import { PortInUseError, startOrReuse, type Started } from './start.js';
 import { fetchLatestVersions } from './updates.js';
@@ -39,6 +41,7 @@ Options:
       --chrome-android [serial]  Also read Chrome and the debuggable WebViews of this Android device, or of each
                             one adb sees when no serial is given
       --no-chrome           Don't read pages through Chrome
+      --mocks <file>        Start with the mock rules of this file, which Mocks › Save to file writes, repeatable
       --no-update-check     Don't look up newer versions on npm (or set $CAPYBARA_NO_UPDATE_CHECK)
   -h, --help                Show this help
   -v, --version             Show the version
@@ -140,6 +143,16 @@ for (const uri of flutterUris) {
   }
 }
 
+const mockSeeds: MockSeed[] = [];
+for (const file of values.mocks ?? []) {
+  try {
+    mockSeeds.push(readMockSeed(file));
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(1);
+  }
+}
+
 /** Set in the process `--background` starts, which has no terminal. */
 const backgroundLog = values.background ? process.env[BACKGROUND_LOG] : undefined;
 if (values.background && backgroundLog === undefined) await runInBackground(process.argv.slice(2));
@@ -177,6 +190,7 @@ try {
     },
     sessions: handover?.sessions,
     kept: handover?.kept,
+    mockSeeds,
     log: backgroundLog,
   });
 } catch (error) {
@@ -198,6 +212,7 @@ if (!started.server) {
     }
   }
   console.log(`\n${alreadyRunning(url, started.port, started.running)}\n`);
+  if (mockSeeds.length > 0) console.log('  The mocks given with --mocks were not loaded: open the file there, in the Network tab under Mocks.\n');
   if (values.open) openBrowser(url);
   process.exit(0);
 }
@@ -369,6 +384,7 @@ function parseCli() {
       'flutter-vm-service': { type: 'string', multiple: true },
       chrome: { type: 'string' },
       'chrome-endpoint': { type: 'string' },
+      mocks: { type: 'string', multiple: true },
       'update-check': { type: 'boolean', default: true },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },

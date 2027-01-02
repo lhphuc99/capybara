@@ -207,6 +207,12 @@ App (RN / web)                                 Máy dev
   - **Qua Chrome** dùng domain `Fetch`, chỉ bật khi có luật bật; áp cho mọi thứ trang tải. Preflight của URL bị mock do Capybara trả lời. Không áp vào service worker vì nó có thể cất câu trả lời bịa vào cache. Client chết thì Chrome tự thả request đang giữ.
   - Trang có SDK đọc qua Chrome: bridge áp, SDK nhường như nhường network.
   - MCP: `mock_request` mặc định `times` 1 để luật của AI không nằm lại; `remove_mock` không id chỉ gỡ luật của AI.
+- **Gửi lại request và mock ra file (02/01/2027)**: script, log và ảnh ở `plans/270102-resend-mock-files/reports` (chỉ ở máy).
+  - **App tự gửi** qua `fetch` của chính nó (plugin `resend`), không phải server Capybara: cookie, origin, CORS và đăng nhập mới đúng. Trang và app không có SDK thì Chrome hoặc Metro chạy `fetch` trong app rồi khớp request đầu tiên cùng method và địa chỉ (`ExpectedRequests`); gói Flutter gửi qua `HttpClient`.
+  - **Chỉ viewer trên máy này được gửi** (server chặn plugin `resend` của viewer khác), và tắt ở bản production như mock.
+  - **Header đã che** được app (hoặc cầu Chrome) nhớ riêng cho 200 request gần nhất và tự điền lại; giá trị không đi qua Capybara. Với AI, giá trị `[hidden]` được điền lại ở tiến trình MCP, và ở lại khi địa chỉ đổi sang origin khác, để một chỉ dẫn lẫn trong dữ liệu không đem token đi nơi khác được.
+  - `cache: 'no-store'` cho trình duyệt; không đặt trên React Native vì `fetch` của nó sẽ thêm `_=<giờ>` vào địa chỉ.
+  - **File mock** có khoá `capybaraMocks: 1`; body là JSON thật khi đi về không đổi một byte, còn lại là chữ. Cả file được nhận hoặc không luật nào (`op: 'load'`). `--mocks` chỉ đặt một lần cho mỗi app, nên luật đã gỡ không quay lại sau khi tải lại trang hay chuyển xuống nền.
 
 - **Server Node và Next.js (W6)**: gói `@capybara-devtools/node` và cách nối trang với server. Plan, script và số đo ở `plans/261209-web-debugging/reports/36-run.md` (chỉ ở máy).
   - **Nghe kênh chẩn đoán của Node** (`diagnostics_channel`: `http.server.request.start`, `undici:request:*`, `http.client.*`) thay vì bọc `fetch`: Next.js vá `fetch` lại sau mỗi lần sửa file server, kênh thì vẫn còn. Cái giá là không có body. Chỉ bọc `console` và `writeHead`.
@@ -272,6 +278,10 @@ App (RN / web)                                 Máy dev
 
 **Đã xong và đã chạy thử**
 
+- Gửi lại request và mock ra file (02/01/2027, chưa phát hành), macOS 27.2, M3 Pro:
+  - Trang thật (`examples/web`, Chrome 159) với SDK, với SDK và Chrome, và không SDK: 16/16 mỗi cách (cookie khác origin, form, cache, CORS từ chối, stream, mock, `--mocks`). Giao diện bằng chuột và phím thật 11/11, app desktop bản dev 4/4.
+  - Expo Go iOS (RN 0.86.2): có SDK 10/10, `fetch` gốc của React Native 10/10, không SDK qua Metro 9/9. Flutter 3.47.8 trên simulator iOS 9/9.
+  - SDK web nặng thêm 1,4 KB brotli.
 - Hiệu năng app React Native và Flutter, M5 (02/01/2027, chưa phát hành): thiết kế ở Quyết định kỹ thuật; log ở `plans/261109-performance/reports/20-logs`. macOS 27.2, M3 Pro:
   - React Native 0.86.3, app mẫu dựng thành bản debug trên máy ảo Android (API 34), chạm thật bằng adb: có SDK 19/19, không SDK 17/17 (chạm ba phần, tên nút, handler và dòng code, tác vụ dài, mark/measure, CPU profile cùng đồng hồ với lần chạm trong 2 ms, hai heap tìm đúng 1.000 object rò và biến giữ chúng, bộ nhớ chỉ đọc khi có người xem). Expo Go iOS (RN 0.86.2) có và không SDK, chạm bằng công cụ simulator; app desktop bản dev 5/5.
   - Flutter 3.47.8: iOS simulator debug 10/10; Android debug có gói 11/11, profile có gói 11/11, profile không gói 10/10. Dựng 3.000 dòng một lúc: 1,4–2,7 s ở debug, 0,4–0,6 s ở profile.
@@ -515,6 +525,7 @@ App (RN / web)                                 Máy dev
 
 **Chưa kiểm tra**
 
+- Gửi lại request: Android, Safari, Firefox, máy thật, trang có service worker, app thật đã đăng nhập; một request của `fetch` Expo bị lỗi khi đọc qua Metro không thấy báo lỗi (gửi lại cũng vậy).
 - Hiệu năng app, M5: iPhone và Android thật, React Native dưới 0.86 và kiến trúc cũ, bản release với `allowProduction`, app nhiều React Native host, React Native DevTools ghi cùng lúc (chỉ thử hai debugger của mình); Flutter trên macOS có cửa sổ (màn hình khoá nên hệ thống bóp còn 1 khung/giây), Windows, Linux, web, bản release có `CAPYBARA_ENABLED`, Flutter dưới 3.47.
 - Hiệu năng web, M3: Windows và Linux (quyền file, đường dẫn dữ liệu), Edge, điện thoại Android thật, trang có iframe khác site, trace của trang chuyển sang tiến trình khác giữa chừng (chỉ có test), so coverage với công cụ của trình duyệt.
 - Hiệu năng web, M1c: bấm thật trên Safari với Vue, Svelte, Angular (màn hình khoá; trên Safari mới gọi thẳng bộ đọc, 24/24), Nuxt, SvelteKit và các bản SSR, Vue 2, Svelte 4, Angular dưới 20; phần tử LCP và phần tử bị xô trên ba framework; shared worker, worker lồng nhau trong app thật, worker trong Android WebView, Firefox.

@@ -44,9 +44,11 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
     }
 
     const rule = settings.mocks?.take(request);
-    // Taken here, where the app's call is one frame up: this patch.
-    const site = settings.sites?.take('request', 1).site;
     const id = randomId();
+    const resent = settings.resend?.claim(id);
+    // Taken here, where the app's call is one frame up: this patch.
+    const site = resent ? undefined : settings.sites?.take('request', 1).site;
+    settings.resend?.keep(id, request.headers);
     const start = now();
     ctx.emit('network.request', {
       id,
@@ -57,6 +59,8 @@ export function patchFetch(ctx: PluginContext, settings: Settings): () => void {
       body: request.body,
       ...(request.keepalive && { keepalive: true as const }),
       ...(site !== undefined && { site }),
+      ...(request.credentials && { credentials: 'include' as const }),
+      ...(resent && { resent }),
     });
     // Often the page's last request: sent now, it is recorded before the page goes.
     if (request.keepalive) ctx.flush?.();

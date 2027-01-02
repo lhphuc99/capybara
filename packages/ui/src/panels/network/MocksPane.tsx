@@ -1,14 +1,15 @@
-import { matchesEverything, ruleEffect, ruleSummary, validateRule, type MockRule } from '@capybara-devtools/protocol';
-import { useMemo, type ReactNode } from 'react';
+import { matchesEverything, mockFileName, readMockFile, ruleEffect, ruleSummary, validateRule, writeMockFile, type MockDraft, type MockRule } from '@capybara-devtools/protocol';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { focusOnMount } from '../../listKeys';
-import { changeMocks, draftOf, emptyForm, formOf, useMockFilter, useMocks, useMocksView, type MockForm, type MocksOfSession } from '../../mocks';
+import { changeMocks, draftOf, emptyForm, formOf, useMockFilter, useMocks, useSidePane, type MockForm, type MocksOfSession } from '../../mocks';
 import type { SessionState } from '../../store';
+import { showToast } from '../../toast';
 
 /** The app's mock rules, or one being written, where a request's details are shown otherwise. */
 export function MocksPane({ session, resize }: { session: SessionState; resize: ReactNode }) {
-  const [view, setView] = useMocksView();
+  const [view, setView] = useSidePane();
   const mocks = useMocks(session);
-  if (view === null) return null;
+  if (view === null || (typeof view === 'object' && 'send' in view)) return null;
   return (
     <aside className="detail mocks" aria-label="Mocks">
       {resize}
@@ -56,6 +57,7 @@ function MockList({ session, mocks, onEdit, onClose }: { session: SessionState; 
             <div className="mocks-empty">
               <p>No mocks yet. A mock answers a request, changes its real answer, delays it, fails it or blocks it, for as long as Capybara runs.</p>
               <p>Open a request and press <strong>Mock</strong> to start from what it got, or write one with <strong>New mock</strong>.</p>
+              <p>Mocks saved to a file come back with <strong>Open file…</strong></p>
             </div>
           )
         ) : (
@@ -80,17 +82,115 @@ function MockList({ session, mocks, onEdit, onClose }: { session: SessionState; 
               : session.meta.info.platform === 'web'
                 ? 'Applied by the SDK to fetch and XHR, from the page’s first request. Images, scripts, workers and what a service worker sends are not mocked: open the page through Chrome for those.'
                 : 'Applied by the SDK to fetch and XHR once the app is connected, so a request made as it starts may go out first.'}{' '}
-            The first rule that matches wins. They go when Capybara stops.
+            The first rule that matches wins. They go when Capybara stops, unless you save them to a file.
           </p>
         )}
-        {book.rules.length > 1 && allowed && (
-          <button type="button" className="btn small danger" onClick={() => change({ op: 'clear' })}>
-            Remove all
-          </button>
-        )}
+        {supported && <MockFiles session={session} rules={book.rules} refused={refused} onClear={() => change({ op: 'clear' })} />}
       </div>
     </>
   );
+}
+
+const many = (count: number) => (count === 1 ? '1 mock' : `${count} mocks`);
+
+/** The rules to a file and back: to keep them, to commit them beside the app, or to go from one situation to another. */
+function MockFiles({ session, rules, refused, onClear }: { session: SessionState; rules: MockRule[]; refused?: string; onClear: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [opened, setOpened] = useState<{ name: string; app?: string; rules: MockDraft[] } | undefined>();
+  const [wrong, setWrong] = useState<string | undefined>();
+  const { appName } = session.meta.info;
+
+  const load = (file: { name: string; rules: MockDraft[] }, replace: boolean) =>
+    changeMocks(session, { op: 'load', rules: file.rules, ...(replace && { replace: true as const }) }).then(
+      () => {
+        setOpened(undefined);
+        showToast(`${many(file.rules.length)} from ${file.name}`);
+      },
+      () => {},
+    );
+  const open = async (file: File) => {
+    setOpened(undefined);
+    setWrong(undefined);
+    const read = readMockFile(await file.text());
+    if (!read.ok) return setWrong(`${file.name}: ${read.error}`);
+    if (read.rules.length === 0) return setWrong(`${file.name} has no mocks in it`);
+    const found = { name: file.name, rules: read.rules, ...(read.app && read.app !== appName && { app: read.app }) };
+    if (rules.length === 0 && !found.app) await load(found, false);
+    else setOpened(found);
+  };
+  return (
+    <div className="mock-files">
+      {wrong && (
+        <p className="callout error" role="alert">
+          {wrong}
+        </p>
+      )}
+      {opened && (
+        <div className="callout" role="status">
+          <p>
+            {opened.name} has {many(opened.rules.length)}
+            {opened.app && `, saved from ${opened.app}`}.
+          </p>
+          <div className="pane-actions">
+            {rules.length === 0 ? (
+              <button type="button" className="btn small primary" onClick={() => void load(opened, false)}>
+                Use here
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn small primary" onClick={() => void load(opened, true)}>
+                  Replace {rules.length === 1 ? 'the one here' : `the ${rules.length} here`}
+                </button>
+                <button type="button" className="btn small" title="Added above these, so they win" onClick={() => void load(opened, false)}>
+                  Add to them
+                </button>
+              </>
+            )}
+            <button type="button" className="btn small" onClick={() => setOpened(undefined)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="pane-actions">
+        {rules.length > 0 && (
+          <button type="button" className="btn small" title="As JSON, to keep, edit or commit beside the app" onClick={() => download(mockFileName(appName), writeMockFile(rules, appName))}>
+            Save to file
+          </button>
+        )}
+        <button type="button" className="btn small" disabled={refused !== undefined} title={refused ?? 'Mocks saved to a file before'} onClick={() => input.current?.click()}>
+          Open file…
+        </button>
+        {rules.length > 1 && refused === undefined && (
+          <button type="button" className="btn small danger" onClick={onClear}>
+            Remove all
+          </button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          aria-label="File of mocks"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            // The same file, edited since, can be opened again.
+            event.target.value = '';
+            if (file) void open(file);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function download(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 function MockRow({ rule, hits, refused, onToggle, onEdit, onRemove }: { rule: MockRule; hits: number; refused?: string; onToggle: () => void; onEdit: () => void; onRemove: () => void }) {

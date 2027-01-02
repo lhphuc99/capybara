@@ -390,7 +390,7 @@ export function observeNative(emit: PerfEmit, isConnected: () => boolean, option
         if (time < options.zero) continue;
         // Entries are the process's, and another React Native app can run in it, as Expo Go's own screens do.
         const foreign = options.events !== undefined && time > listening;
-        // Hermes keeps the last round's where nothing is given.
+        // biome-ignore lint/complexity/noUselessUndefinedInitialization: Hermes keeps the last round's where nothing is given.
         let interaction: Interaction | undefined = undefined;
         if (/^(?:touchstart|pointerdown)$/.test(name)) {
           interaction = nearest('press', time, (one) => one.start) ?? (foreign ? undefined : begin('press', time));

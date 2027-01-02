@@ -1,3 +1,8 @@
+## 0.1.2
+
+- Capybara can have the app send a request again, as it was or edited, through dart:io's `HttpClient`. Not in release
+  builds.
+
 ## 0.1.1
 
 - How the app draws, for Capybara's Performance tab: its frame rate, what building and drawing frames take, and each

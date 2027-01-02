@@ -227,7 +227,7 @@ describe('Chrome bridge', () => {
       url: 'http://localhost:5173/',
       runtime: 'Chrome 158 · no SDK',
       userAgent: 'Mozilla/5.0 (Macintosh) Chrome/158.0.0.0',
-      plugins: ['console', 'errors', 'network', 'mock', 'performance', 'storage', 'app'],
+      plugins: ['console', 'errors', 'network', 'mock', 'resend', 'performance', 'storage', 'app'],
     });
     expect(first!.info.attachedLate).toBeUndefined();
     await until(() => kinds().includes('network.response'));
@@ -335,6 +335,43 @@ describe('Chrome bridge', () => {
       fake.emit('Network.responseReceived', { requestId, type: 'Fetch', timestamp: 3.1, response: { status: 200, headers: { 'content-type': 'application/json', 'x-token': 'echo' }, mimeType: 'application/json' } }, sessionId);
       fake.emit('Network.loadingFinished', { requestId, timestamp: 3.2, encodedDataLength: 40 }, sessionId);
     };
+
+    it('has the page send a request again, with the header its app hides', async () => {
+      const { fake, server, port, joined } = await setup();
+      await sdkSession(port, 'sdk-1');
+      fake.probes.set('T1', { sdk: 'sdk-1', network: NETWORK, flagged: true });
+      const { sessionId } = fake.attachPage('about:blank');
+      await until(() => fake.callsOf('Runtime.runIfWaitingForDebugger', sessionId).length > 0);
+      fake.navigate(sessionId, 'http://localhost:5173/', 'L1');
+      fake.emit('Network.requestWillBeSent', fetchRequest('F1', 'http://localhost:5173/api/cart'), sessionId);
+      fake.domContent(sessionId);
+      await until(() => joined.length > 0);
+      const recorded = () => server.recorded().find((one) => one.info.id === 'sdk-1')?.events.filter((event) => event.kind === 'network.request').map((event) => event.payload as Record<string, any>) ?? [];
+      await until(() => recorded().some((request) => request.id === 'F1'));
+      const evaluate = fake.handlers['Runtime.evaluate']!;
+      let sent = '';
+      fake.handlers['Runtime.evaluate'] = (params, session) => {
+        if (!String(params.expression).includes('noStore')) return evaluate(params, session);
+        sent = params.expression as string;
+        setTimeout(() => fake.emit('Network.requestWillBeSent', fetchRequest('F2', 'http://localhost:5173/api/cart?n=2'), sessionId), 5);
+        return { result: {} };
+      };
+      const viewer = new WebSocket(`ws://127.0.0.1:${port}/viewer`, { origin: `http://127.0.0.1:${port}` });
+      cleanup.push(() => viewer.close());
+      await new Promise((resolve) => viewer.once('open', resolve));
+      const result = new Promise<any>((resolve) => viewer.on('message', (data) => {
+        const message = JSON.parse(String(data));
+        if (message.t === 'result') resolve(message);
+      }));
+      viewer.send(JSON.stringify({ t: 'command', id: 'v1', sessionId: 'sdk-1', plugin: 'resend', method: 'send', params: { url: '/api/cart?n=2', headers: { 'X-Token': '[redacted]' }, of: 'F1' } }));
+      expect(await result).toMatchObject({ ok: true, result: { id: 'F2' } });
+      expect(sent).toContain('"X-Token":"secret"');
+      expect(sent).toContain('"url":"http://localhost:5173/api/cart?n=2"');
+      await until(() => recorded().some((request) => request.id === 'F2'));
+      const again = recorded().find((request) => request.id === 'F2')!;
+      expect(again).toMatchObject({ resent: { of: 'F1' }, headers: { 'X-Token': '[redacted]' } });
+      expect(again.site).toBeUndefined();
+    });
 
     it('records the fetch and XHR a recent SDK leaves to it from the page’s start, as the app’s settings say', async () => {
       const { fake, server, port, joined } = await setup();

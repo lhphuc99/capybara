@@ -258,6 +258,10 @@ export interface NetworkRequestPayload {
   during?: string;
   /** An id both the page and its server know the request by, where the framework gives it one. */
   linkId?: string;
+  /** Asked for with the cookies of another origin: fetch's `credentials: 'include'`, or an XHR's `withCredentials`. */
+  credentials?: 'include';
+  /** Capybara had the app make it; `of` is the recorded request it started from. */
+  resent?: { of?: string };
 }
 
 /** What a server's framework said of a request once it was answered: what answered an incoming one, or the cache of one it made. */
@@ -1744,6 +1748,7 @@ export * from './js-stack.js';
 export * from './keys.js';
 export * from './limits.js';
 export * from './mock.js';
+export * from './mock-file.js';
 export * from './moment.js';
 export * from './network-groups.js';
 export * from './operation.js';
@@ -1755,6 +1760,7 @@ export * from './profile-model.js';
 export * from './recordings.js';
 export * from './render-why.js';
 export * from './request-status.js';
+export * from './resend.js';
 export * from './server-link.js';
 export * from './session-model.js';
 export * from './sse.js';

@@ -10,6 +10,7 @@ import 'core/client.dart';
 import 'core/serialize.dart';
 import 'core/socket.dart';
 import 'network/plugin.dart';
+import 'network/resend.dart';
 import 'network/recorder.dart';
 import 'network/websocket.dart';
 import 'performance/plugin.dart';
@@ -269,7 +270,14 @@ abstract final class Capybara {
       () => CapybaraClient(
         session: _sessionInfo(options, caller),
         targets: _targets,
-        plugins: [?network, _storage, _state, if (options.performance) PerformancePlugin()],
+        plugins: [
+          ?network,
+          // In a release build, an app that is asked to send something is somebody's app.
+          if (network != null && !kReleaseMode) ResendPlugin(),
+          _storage,
+          _state,
+          if (options.performance) PerformancePlugin(),
+        ],
         connect: connectForTesting ?? HostInfo.connect,
         diagnostic: (message) => Zone.root.print('[capybara] $message'),
       ),

@@ -1,13 +1,14 @@
 import { CHROME_SDK, isFlutterSession, perfAppKey, type MockBook, type MockDraft, type MockOp, type MockRule } from '@capybara-devtools/protocol';
 import { mockCommand } from './connection';
 import { useKept } from './keep';
+import type { SendForm } from './resend';
 import { useStore, type NetworkEntry, type SessionState } from './store';
 import { showToast } from './toast';
 
 const NONE: MockBook = { rules: [] };
 
-/** What the Mocks pane shows in place of a request's details: the app's rules, or one of them being written. */
-export type MocksView = null | 'list' | { form: MockForm };
+/** What is beside the requests in place of the details of one: the app's mock rules, one being written, or a request to send. */
+export type SidePane = null | 'list' | { form: MockForm } | { send: SendForm };
 
 /** A rule as its fields are typed. */
 export interface MockForm {
@@ -27,7 +28,7 @@ export interface MockForm {
 }
 
 /** The same whichever session is shown: a reload, which one often tries a rule with, is a new one. */
-export const useMocksView = () => useKept<MocksView>('network:mocks', null);
+export const useSidePane = () => useKept<SidePane>('network:mocks', null);
 
 /** Which mocked requests the list is narrowed to: all of them, or those of one rule. */
 export const useMockFilter = () => useKept<'all' | { rule: string; label: string } | null>('network:mock-filter', null);
@@ -86,14 +87,29 @@ export function formOf(rule: MockDraft, extra: Pick<MockForm, 'ruleId' | 'note'>
     kind: rule.match.kind,
     action: rule.action,
     status: rule.status === undefined ? '' : String(rule.status),
-    headers: Object.entries(rule.headers ?? {})
-      .map(([name, value]) => `${name}: ${value}`)
-      .join('\n'),
+    headers: headerLines(rule.headers),
     body: pretty(rule.body ?? ''),
     delay: rule.delayMs === undefined ? '' : String(rule.delayMs),
     times: rule.times === undefined ? '' : String(rule.times),
   };
 }
+
+/** Headers as they are typed, one a line. */
+export const headerLines = (headers: Record<string, string> = {}) =>
+  Object.entries(headers)
+    .map(([name, value]) => `${name}: ${value}`)
+    .join('\n');
+
+export const headersOf = (lines: string): Record<string, string> =>
+  Object.fromEntries(
+    lines
+      .split('\n')
+      .filter((line) => line.trim())
+      .map((line): [string, string] => {
+        const colon = line.indexOf(':');
+        return colon < 0 ? [line.trim(), ''] : [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
+      }),
+  );
 
 /** What the fields say, for `validateRule` to check: a number that is none stays wrong rather than being left out. */
 export function draftOf(form: MockForm, before?: MockRule): MockDraft {
@@ -102,15 +118,7 @@ export function draftOf(form: MockForm, before?: MockRule): MockDraft {
   const delayMs = number(form.delay);
   const times = number(form.times);
   const status = number(form.status);
-  const headers = Object.fromEntries(
-    form.headers
-      .split('\n')
-      .filter((line) => line.trim())
-      .map((line): [string, string] => {
-        const colon = line.indexOf(':');
-        return colon < 0 ? [line.trim(), ''] : [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
-      }),
-  );
+  const headers = headersOf(form.headers);
   return {
     ...(form.ruleId && { id: form.ruleId, enabled: true }),
     match: { kind: form.kind, url: form.url, ...(form.method.trim() && { method: form.method.split(/[\s,]+/).filter(Boolean) }) },
@@ -129,7 +137,7 @@ export function draftOf(form: MockForm, before?: MockRule): MockDraft {
 /** Past this a body is left as it came: indenting it would make the field slow to type in. */
 const MAX_PRETTY = 64 * 1024;
 
-function pretty(text: string): string {
+export function pretty(text: string): string {
   if (text.length > MAX_PRETTY || !/^\s*[[{]/.test(text)) return text;
   try {
     return JSON.stringify(JSON.parse(text), null, 2);
@@ -139,7 +147,7 @@ function pretty(text: string): string {
 }
 
 /** JSON goes out as APIs send it, without the indentation it is edited with. */
-function compact(text: string): string {
+export function compact(text: string): string {
   if (!/^\s*[[{]/.test(text)) return text;
   try {
     return JSON.stringify(JSON.parse(text));

@@ -1,13 +1,13 @@
 import { ruleFromRequest, type MockDraft } from '@capybara-devtools/protocol';
 import { useEffect, useRef, useState } from 'react';
-import { changeMocks, formOf, useMocks, useMocksView } from '../../mocks';
+import { changeMocks, formOf, useMocks, useSidePane } from '../../mocks';
 import type { NetworkEntry, SessionState } from '../../store';
 import { showToast } from '../../toast';
 
 /** In a request's details: a mock that starts from what it got, or one in a single step. */
 export function MockMenu({ entry, session }: { entry: NetworkEntry; session: SessionState }) {
   const mocks = useMocks(session);
-  const [, setView] = useMocksView();
+  const [, setView] = useSidePane();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 

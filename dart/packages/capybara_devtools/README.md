@@ -9,6 +9,7 @@ package adds what that cannot see:
 - uncaught errors of futures and zones, which never reach the VM service;
 - WebSocket messages, and requests from the app's first moment on, also on a phone that `flutter run` did not start;
 - the app's storage, which can be edited from Capybara, and its state, with what each change did;
+- sending a request again from Capybara, as it was or edited;
 - values logged with `Capybara.log`, shown as trees you can open;
 - builds without a debugger, such as a build for testers made with `--dart-define=CAPYBARA_ENABLED=true`, how they draw
   included: the frame rate, and each frame that took longer than the display gives one;

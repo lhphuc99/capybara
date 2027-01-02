@@ -34,7 +34,27 @@ final class NetworkRecorder {
     return false;
   }
 
-  HttpCall start(String method, Uri url) => HttpCall._(this, 'dart-$_prefix-${++_requests}', method.toUpperCase(), url);
+  HttpCall start(String method, Uri url) {
+    final call = HttpCall._(this, 'dart-$_prefix-${++_requests}', method.toUpperCase(), url, _asked);
+    _asked = null;
+    _claimed = call.id;
+    return call;
+  }
+
+  Map<String, Object?>? _asked;
+  String? _claimed;
+
+  /// The id of the request [send] starts before it returns, which Capybara asked for; [of] is the one it is made from.
+  String? claim(void Function() send, {String? of}) {
+    _asked = {'of': ?of};
+    _claimed = null;
+    try {
+      send();
+    } finally {
+      _asked = null;
+    }
+    return _claimed;
+  }
 
   String nextSocketId() => 'ws-$_prefix-${++_sockets}';
 
@@ -65,12 +85,13 @@ final class NetworkRecorder {
 /// One request: `network.request` once its body is known, `network.response` once the body has arrived (with
 /// what came so far after 500 ms, and every second while more comes), or `network.error`.
 final class HttpCall {
-  HttpCall._(this._recorder, this.id, this.method, this.url) : _clock = Stopwatch()..start();
+  HttpCall._(this._recorder, this.id, this.method, this.url, this._resent) : _clock = Stopwatch()..start();
 
   final NetworkRecorder _recorder;
   final String id;
   final String method;
   final Uri url;
+  final Map<String, Object?>? _resent;
   final Stopwatch _clock;
   bool _requested = false;
   bool _finished = false;
@@ -87,6 +108,7 @@ final class HttpCall {
       'url': url.toString(),
       'headers': headers,
       'body': ?body,
+      'resent': ?_resent,
     });
   }
 

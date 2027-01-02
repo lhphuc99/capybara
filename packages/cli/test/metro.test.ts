@@ -235,6 +235,23 @@ async function fixture(options: {
 }
 
 describe('Metro discovery and CDP event relay', () => {
+  it('has the app send a request through its own fetch', async () => {
+    const f = await fixture();
+    f.run('globalThis.sent = []; globalThis.fetch = (url, init) => { sent.push([url, init]); return Promise.resolve({}); };');
+    f.start();
+    await until(() => expect(f.sessions()).toHaveLength(1));
+    const { info } = f.sessions()[0].session;
+    expect(info.plugins).toEqual(['resend']);
+    f.viewer.send(JSON.stringify({ t: 'command', id: 'again', sessionId: info.id, plugin: 'resend', method: 'send', params: { url: 'https://api.example.test/users', method: 'POST', headers: { a: '1' }, body: '{"n":1}', of: 'r0' } }));
+    await until(() => expect(f.run('sent.length')).toBe(1));
+    expect(JSON.parse(f.run('JSON.stringify(sent)') as string)).toEqual([['https://api.example.test/users', { method: 'POST', headers: { a: '1' }, body: '{"n":1}' }]]);
+    f.request('r1', 'https://api.example.test/users', '{"n":1}');
+    f.request('r2', 'https://api.example.test/users', '{"n":1}');
+    await until(() => expect(f.messages.find((m) => m.id === 'again')).toMatchObject({ ok: true, result: { id: 'r1' } }));
+    await until(() => expect(f.events().filter((e) => e.kind === 'network.request')).toMatchObject([{ payload: { id: 'r1', resent: { of: 'r0' } } }, { payload: { id: 'r2' } }]));
+    expect(f.events().filter((e) => e.kind === 'network.request')[1].payload.resent).toBeUndefined();
+  });
+
   it('discovers a private MMKV instance through CDP and restores hooks before disconnecting', async () => {
     const f = await fixture();
     f.run(`
