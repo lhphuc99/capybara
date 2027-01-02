@@ -27,6 +27,7 @@ import { PageRecorder } from './chrome-record.js';
 import type { RecordingHost } from './recorder.js';
 import { ChromeStorage } from './chrome-storage.js';
 import { debug } from './debug.js';
+import type { PageSeed } from './lighthouse.js';
 import { CdpError, METHOD_NOT_FOUND, type CdpCall, type CdpEvent, type EvaluateResult } from './metro-debugger.js';
 import { relayEvent, releaseEvent, siteOf, type Request, type SiteTable } from './metro-events.js';
 import { MAX_HELD_EVENTS, openSession, type Session } from './metro-relay.js';
@@ -152,7 +153,7 @@ const CONTROL_NAMES: Record<PerfControlName, string> = {
 
 /** Controls that write a file, which takes a place to keep it. */
 const RECORDED = new Set<PerfControlName>(['trace', 'profile', 'heap', 'coverage']);
-const RECORDED_BY: Record<RecordingKind, PerfControlName> = { trace: 'trace', cpu: 'profile', heap: 'heap', coverage: 'coverage' };
+const RECORDED_BY: Record<Exclude<RecordingKind, 'lighthouse'>, PerfControlName> = { trace: 'trace', cpu: 'profile', heap: 'heap', coverage: 'coverage' };
 
 const OVERLAY_NAMES = new Set<PerfOverlay>(['paint', 'layout-shifts', 'fps']);
 
@@ -934,8 +935,21 @@ export class PageWatcher {
     }
     this.host.setPerfControl(sessionId, {
       act: (action) => (doc === this.doc && !this.ended ? this.act(action, sessionId) : Promise.reject(new Error('The page has gone'))),
+      seed: () => this.seed(doc),
     });
     this.recorder?.adopt(sessionId);
+  }
+
+  /** What signs its user in: the cookies of the page and of what it asked, and its own storage. */
+  private async seed(doc: Doc): Promise<PageSeed> {
+    const urls = [...new Set([doc.url, ...(doc.network?.addresses() ?? [])])];
+    const [{ cookies }, stores] = await Promise.all([
+      this.host.call<{ cookies: Array<Record<string, unknown>> }>('Network.getCookies', { urls }, { sessionId: this.sessionId }),
+      this.evaluate(`JSON.stringify({ origin: location.origin, localStorage: Object.entries(localStorage), sessionStorage: Object.entries(sessionStorage) })`),
+    ]);
+    const own = JSON.parse(String(stores ?? 'null')) as Omit<PageSeed, 'cookies'> | null;
+    if (!own) throw new Error('The page did not say what it has stored');
+    return { ...own, cookies: cookies.map(cookieParam) };
   }
 
   private async act(action: PerfAction, session: string): Promise<unknown> {
@@ -948,7 +962,7 @@ export class PageWatcher {
         lacking('monitor');
         return { until: this.monitor.lease(action.ttl) };
       case 'record': {
-        if (!this.recorder || !Object.hasOwn(RECORDED_BY, action.what)) throw new Error('Unknown recording');
+        if (!this.recorder || action.what === 'lighthouse' || !Object.hasOwn(RECORDED_BY, action.what)) throw new Error('Unknown recording');
         lacking(RECORDED_BY[action.what]);
         return this.recorder.record(session, action);
       }
@@ -1133,4 +1147,20 @@ function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** A cookie as the browser told of it, as it takes one: without a domain when it is of that host alone. */
+function cookieParam({ name, value, domain, path, secure, httpOnly, sameSite, expires, priority, partitionKey }: Record<string, any>): object {
+  return {
+    name,
+    value,
+    path,
+    secure,
+    httpOnly,
+    ...(String(domain).startsWith('.') ? { domain } : { url: `${secure ? 'https' : 'http'}://${domain}${path}` }),
+    ...(sameSite && { sameSite }),
+    ...(expires > 0 && { expires }),
+    ...(priority && { priority }),
+    ...(partitionKey && { partitionKey }),
+  };
 }

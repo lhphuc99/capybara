@@ -49,6 +49,7 @@ import { capybaraDataDir } from './data-dir.js';
 import { createHeapAnalyzer } from './heap-analysis.js';
 import { checkUrl, diagnoseRequest, urlFromHere } from './diagnose.js';
 import { openInEditor } from './editor.js';
+import { LighthouseRunner, type LighthouseHost, type PageSeed } from './lighthouse.js';
 import { createMocks, type MockSeed } from './mocks.js';
 import { createRecordingStore, type StoredRecording } from './recordings.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
@@ -131,6 +132,8 @@ export interface ServerOptions {
   sessions?: RecordedSession[];
   /** What that server kept of apps (`kept()`). */
   kept?: KeptOfApps;
+  /** How Lighthouse runs, for a test that must not. */
+  lighthouse?: Partial<LighthouseHost>;
   /** Mock rules an app starts with when it first connects, from files. */
   mockSeeds?: readonly MockSeed[];
 }
@@ -180,6 +183,8 @@ export interface ChromeControl {
 export interface PerfControl {
   /** Asked by any viewer for `monitor`; by one on this computer for the rest. */
   act(action: PerfAction): Promise<unknown>;
+  /** What signs the page's user in, to measure it in another browser. */
+  seed?(): Promise<PageSeed>;
 }
 
 /** Adds events to a session from inside this process, e.g. what a bridge measures on a page that runs the SDK. */
@@ -215,6 +220,8 @@ export interface CapybaraServer {
   setChrome(control: ChromeControl | undefined): void;
   /** Where recordings are kept, and how a session is told of its own. */
   readonly recordings: RecordingHost;
+  /** Ends a run of Lighthouse, its browser with it; `close` does too. */
+  endLighthouse(): Promise<void>;
   /** What slows a session's page down and watches it; undefined once it no longer can, as when the page went. */
   setPerfControl(sessionId: string, control: PerfControl | undefined): void;
   /** What applies an app's mock rules to a session from outside its page: called now and whenever they change, until it is undefined. */
@@ -401,6 +408,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     const session = sessions.get(sessionId);
     if (session) add(session, [{ seq: 0, ts: Date.now(), kind: 'perf.recording', payload } as CapybaraEvent]);
   };
+  const lighthouse = new LighthouseRunner({ store: recordings, tell: tellRecording, ...options.lighthouse });
   const hinted = new Set<string>();
   // Whoever tried probably sits at this computer too, and may not know about --remote-ui.
   const refused = (req: http.IncomingMessage) => {
@@ -535,6 +543,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     stop: options.onStop !== undefined && viewer !== undefined && localViewers.get(viewer) === true,
     edit: viewer !== undefined && localViewers.get(viewer) === true,
     record: viewer !== undefined && localViewers.get(viewer) === true,
+    ...(viewer !== undefined && localViewers.get(viewer) === true && lighthouse.available() && { lighthouse: true }),
     ...(options.log && viewer !== undefined && localViewers.get(viewer) === true && { log: options.log }),
     clear: [...CLEAR_SCOPES],
     mock: viewer !== undefined && localViewers.get(viewer) === true,
@@ -1054,7 +1063,19 @@ export function createServer(options: ServerOptions): CapybaraServer {
         return fail(error instanceof Error ? error.message : String(error));
       }
     }
+    if (message.action.kind === 'stop' && lighthouse.owns(message.action.id)) {
+      lighthouse.stop(message.action.id);
+      return send(viewer, { t: 'result', id: message.id, ok: true });
+    }
     const control = perfControls.get(message.sessionId);
+    if (message.action.kind === 'lighthouse') {
+      if (sessions.get(message.sessionId)?.info.platform !== 'web') return fail('Lighthouse measures web pages');
+      try {
+        return send(viewer, { t: 'result', id: message.id, ok: true, result: await lighthouse.run(message.sessionId, message.action, control?.seed) });
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+    }
     if (!control) return fail(sessions.get(message.sessionId)?.socket ? 'Capybara can neither slow this app down nor record it' : 'The app is not connected');
     try {
       const result = await control.act(message.action);
@@ -1362,6 +1383,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         httpServer.close(() => resolve());
         httpServer.closeAllConnections();
       });
+      await lighthouse.close();
       await recordings.close();
     },
 
@@ -1382,6 +1404,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       broadcastServer();
     },
 
+    endLighthouse: () => lighthouse.close(),
     recordings: { store: recordings, tell: tellRecording, locate: (sessionId, positions) => locateIn(sessions.get(sessionId), positions).catch(() => positions.map(() => null)) },
 
     setPerfControl(sessionId, control) {

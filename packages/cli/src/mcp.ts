@@ -64,7 +64,7 @@ import {
   unknownStore,
 } from './mcp-state.js';
 import { PERF_SECTIONS, performanceText } from './mcp-perf.js';
-import { recordingsText, registerHeapTool, registerRecordTool, type RecordingToolContext } from './mcp-recordings.js';
+import { recordingsText, registerHeapTool, registerLighthouseTool, registerRecordTool, type RecordingToolContext } from './mcp-recordings.js';
 import { adapterLine, storageEntryLines, storageEntryText } from './mcp-storage.js';
 import { clock, newest, pickSession, sessionHeader, sessionLine } from './mcp-text.js';
 import { MOCK_INSTRUCTIONS, registerMockReads, registerMockWrites } from './mcp-mocks.js';
@@ -823,6 +823,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
   registerHeapTool(server, recordingTools);
   if (!options.readOnly) {
     registerRecordTool(server, recordingTools);
+    registerLighthouseTool(server, recordingTools);
     registerWriteTools(server, { connection, run, openState, currentStores, pickStore, findEntry });
     registerMockWrites(server, { connection, run, open, redact });
     registerResendTool(server, { connection, run, open, redact });

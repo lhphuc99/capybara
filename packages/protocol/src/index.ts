@@ -1,3 +1,4 @@
+import type { LighthouseDevice } from './lighthouse.js';
 import type { MockAction, MockBook, MockOp } from './mock.js';
 import type { PerfBaseline } from './perf-model.js';
 import type { PerfRecordingPayload, RecordingKind } from './recordings.js';
@@ -1549,6 +1550,8 @@ export interface ServerInfo {
   edit?: boolean;
   /** This viewer may have pages and apps recorded: only viewers on this computer may. */
   record?: boolean;
+  /** This viewer may run Lighthouse on a page: one on this computer, which has a browser for it. */
+  lighthouse?: boolean;
   /**
    * What `clear` clears on its own. Missing from servers before 0.10, which clear `state` and `perf` on their own
    * and everything for any other scope.
@@ -1641,6 +1644,12 @@ export type PerfAction =
    */
   | { kind: 'record'; what: RecordingKind; seconds?: number; reload?: boolean; shots?: boolean; confirm?: boolean }
   | { kind: 'stop'; id: string }
+  /**
+   * Runs Lighthouse on `url` in a browser of its own, out of sight: with `signedIn`, with the cookies and storage of the
+   * page asked from, which has to be read through Chrome. Answered with `{ id }`, and told of in `perf.recording`; or,
+   * while Lighthouse is not installed, with `{ install: LighthouseInstall }` until `install` says to go ahead.
+   */
+  | { kind: 'lighthouse'; url: string; device: LighthouseDevice; signedIn?: boolean; install?: true }
   /** Deletes a recording. */
   | { kind: 'forget'; id: string }
   /**
@@ -1746,6 +1755,7 @@ export * from './cpu-profile.js';
 export * from './dart-stack.js';
 export * from './js-stack.js';
 export * from './keys.js';
+export * from './lighthouse.js';
 export * from './limits.js';
 export * from './mock.js';
 export * from './mock-file.js';

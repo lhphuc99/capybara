@@ -179,10 +179,12 @@ export class ViewerConnection {
   }
 
   /** Records a page, and resolves once that is over; or to the size of a heap too large to be written unasked. */
-  async record(sessionId: string, action: Extract<PerfAction, { kind: 'record' }>, timeout: number): Promise<{ recording: PerfRecordingPayload; sessionId: string } | { heap: number }> {
+  /** `Asks` is what it is answered with in place of a recording, when something has to be agreed to first. */
+  async record<Asks extends object = { heap: number }>(sessionId: string, action: Extract<PerfAction, { kind: 'record' | 'lighthouse' }>, timeout: number): Promise<{ recording: PerfRecordingPayload; sessionId: string } | Asks> {
     // A reload moves it to another session, so what is told of it is heard whoever it is of.
-    const answer = await this.perf<{ id: string } | { heap: number }>(sessionId, action);
-    if ('heap' in answer) return answer;
+    const answer = await this.perf<{ id: string } | Asks>(sessionId, action);
+    if (!('id' in answer)) return answer;
+    const { id } = answer as { id: string };
     return new Promise((resolve, reject) => {
       const done = (settle: () => void) => {
         clearTimeout(timer);
@@ -190,7 +192,7 @@ export class ViewerConnection {
         settle();
       };
       const watcher = (recording: PerfRecordingPayload, of: string) => {
-        if (recording.id !== answer.id) return;
+        if (recording.id !== id) return;
         if (recording.state === 'done') done(() => resolve({ recording, sessionId: of }));
         else if (recording.state === 'failed') done(() => reject(new Error(`The recording failed: ${recording.error ?? 'no reason given'}`)));
       };

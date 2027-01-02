@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -107,6 +107,9 @@ export interface LaunchOptions {
   headless?: boolean;
   /** Milliseconds to wait for the browser's port. */
   timeout?: number;
+  args?: string[];
+  /** Given the browser's process as it starts, by whoever ends it too. */
+  onSpawn?(browser: ChildProcess): void;
 }
 
 /**
@@ -114,7 +117,7 @@ export interface LaunchOptions {
  * process that opened it, and is found again with `reuseBrowser`. Not `--enable-automation`: that shows a banner, and
  * the port alone already tells pages they are driven (`navigator.webdriver`).
  */
-export async function launchBrowser(browser: Browser, profileDir: string, { headless = false, timeout = 20_000 }: LaunchOptions = {}): Promise<DevToolsEndpoint> {
+export async function launchBrowser(browser: Browser, profileDir: string, { headless = false, timeout = 20_000, args: more = [], onSpawn }: LaunchOptions = {}): Promise<DevToolsEndpoint> {
   // The file of the last run would otherwise be read before this browser writes its own.
   rmSync(join(profileDir, 'DevToolsActivePort'), { force: true });
   const args = [
@@ -125,9 +128,11 @@ export async function launchBrowser(browser: Browser, profileDir: string, { head
     // Edge asks to sign in and sync in a window that takes the focus the first time a profile opens.
     ...(browser.name === 'Edge' ? ['--disable-sync'] : []),
     ...(headless ? ['--headless=new'] : []),
+    ...more,
     'about:blank',
   ];
   const child = spawn(browser.executable, args, { detached: true, stdio: 'ignore' });
+  onSpawn?.(child);
   let exited: number | null | undefined;
   let failed: Error | undefined;
   child.once('exit', (code) => (exited = code));

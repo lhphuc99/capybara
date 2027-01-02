@@ -535,6 +535,17 @@ Functions and files are those of your source, mapped as stack traces are. A reco
 - Chrome on Android and WebViews record the same way. Checked with Chrome 157 and WebView 158 on an emulator.
 - All recordings together take 2 GB at most; the oldest are deleted first.
 
+#### Run Lighthouse
+
+**Recordings › Lighthouse** runs Google's [Lighthouse](https://github.com/GoogleChrome/lighthouse) on the page and shows its scores for performance, accessibility, best practices and SEO, the metrics behind the first, and what to fix, the costliest first, with the elements and files it is about. Run it again after a change: each score says what it was before. **Open the full report** opens Lighthouse's own.
+
+- **It loads the page in a browser of its own**, out of sight and with an empty profile, as on a mid-range phone on slow 4G or on a desktop computer. Your windows, tabs and storage stay as they are. It takes Chrome, Edge, Brave or Chromium on the computer Capybara runs on, and about ten seconds.
+- **For any web page** in the app menu, with the SDK alone too. A page read [through Chrome](#read-a-page-through-chrome) can be measured **signed in**, with a copy of its cookies and storage that is deleted after; the others are measured as a first visit. What an app keeps in IndexedDB is not copied.
+- **The first run downloads it**, once you agree: 71 packages from npm, 15 MB, which take 63 MB in Capybara's data folder. They are the versions this Capybara was released with, each checked by its checksum, and none of their install scripts run. It takes no npm, so it works in the desktop app too.
+- The page is measured without Capybara's SDK. Run it on a production build: a dev server sends far more code, so its performance score is low whatever you do.
+- Lighthouse makes up the conditions of one page load. For why a real click or page load was slow, look at the rest of the Performance tab.
+- Behind a registry of your own, `npx` passes its address on; `npm_config_registry` sets it otherwise.
+
 #### Where the numbers come from
 
 The Web Vitals, interactions, long frames, layout shifts, resources and render times are measurements that the browser, Google's Web Vitals library and React already make in your page; Capybara adds what caused them and where they are in your code.
@@ -713,6 +724,7 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_heap_summary` | The objects of a heap snapshot by class; with `compare_with`, what grew since an earlier one; with `holders`, what keeps the objects of a class there. Never the content of strings |
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
 | `set_performance_conditions` | Slow a page read through Chrome down, as **Slow down** does: its CPU, its network (Fast 4G, Slow 4G, 3G, offline) and its cache; `reset` brings it back to full speed |
+| `run_lighthouse` | Have Lighthouse score a web page and say what to fix, and on a second run what each score was before. It says what it has to download first, and does so only once you agreed |
 | `mock_request`, `remove_mock`, `list_mocks` | Give the app another answer to a request, or change, delay, fail or block it, e.g. to see its error screen. A rule the assistant sets is for one request unless it asks for more; `remove_mock` takes back the assistant's own rules, and yours only when you say so. `get_network` marks the requests a rule was for |
 | `save_mocks`, `load_mocks` | Write an app's mocks to a JSON file, and set them from one, as the Mocks pane does |
 | `send_request` | Have the app send a request again, as it was or with another address, method, headers or body, and read the answer. Values hidden from the assistant go with it unseen, and stay behind when the address is of another origin |

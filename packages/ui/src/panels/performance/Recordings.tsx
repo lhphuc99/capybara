@@ -23,15 +23,18 @@ import { CoverageView } from './CoverageView';
 import { FlameChart, type TimeWindow } from './FlameChart';
 import { ProfileFunctions } from './Functions';
 import { HeapView } from './HeapView';
+import { LighthouseForm, lighthouseSummary, LighthouseView } from './LighthouseView';
 import { Legend, PhaseBar } from './charts';
 import { ConditionsTag, type PerfContext } from './shared';
 import { WORK_LABELS, workParts } from './work';
 
-const KINDS: Array<{ kind: RecordingKind; control: PerfControlName; about: string }> = [
+const KINDS: Array<{ kind: RecordingKind; control?: PerfControlName; about: string }> = [
   { kind: 'trace', control: 'trace', about: 'All the main thread does: JavaScript, style, layout, paint and garbage collection, with the functions that ran.' },
   { kind: 'cpu', control: 'profile', about: 'Which functions run, looked at every tenth of a millisecond. Lighter than a trace.' },
   { kind: 'coverage', control: 'coverage', about: 'How much of each script and style sheet the page uses, by source file.' },
   { kind: 'heap', control: 'heap', about: 'Every object the page holds. Take one before and one after what you suspect, and compare them to find a leak.' },
+  // By a browser of its own, so it takes no control over the page's.
+  { kind: 'lighthouse', about: '' },
 ];
 /** What an app's recordings are of, which has no page. */
 const APP_ABOUT: Record<NonNullable<PerfContext['app']>, Partial<Record<RecordingKind, string>>> = {
@@ -86,7 +89,8 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
   const local = useStore((state) => state.server?.record === true || state.server?.chrome !== undefined);
   const what = ctx.app ? 'app' : 'page';
   const can = (ctx.app ? Object.values(ctx.slice.env) : [chromeEnv(ctx.session)]).flatMap((env) => env?.controls ?? []);
-  const kinds = KINDS.filter(({ control }) => can.includes(control));
+  const lighthouse = useStore((state) => state.server?.lighthouse === true) && !ctx.app;
+  const kinds = KINDS.filter(({ control }) => (control ? can.includes(control) : lighthouse));
   const saved = readPref(KIND_KEY);
   const [chosen, setChosen] = useState<RecordingKind>(KINDS.some(({ kind }) => kind === saved) ? (saved as RecordingKind) : 'trace');
   const [seconds, setSeconds] = useState(RECORDING_DEFAULT_SECONDS);
@@ -96,6 +100,7 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
   const picked = kinds.find(({ kind }) => kind === chosen) ?? kinds[0];
   if (!picked) return ctx.app ? <NoDebugger app={ctx.app} /> : <NoChrome ctx={ctx} />;
 
+  const timed = picked.kind !== 'heap' && picked.kind !== 'lighthouse';
   const start = async (confirm = false) => {
     setBusy(true);
     try {
@@ -133,7 +138,7 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
             </button>
           ))}
         </fieldset>
-        {picked.kind !== 'heap' && (
+        {timed && (
           <select className="pf-select" aria-label="For how long" value={seconds} onChange={(event) => setSeconds(Number(event.target.value))}>
             {SECONDS.map((one) => (
               <option key={one} value={one}>
@@ -142,7 +147,7 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
             ))}
           </select>
         )}
-        {picked.kind !== 'heap' && !ctx.app && (
+        {timed && !ctx.app && (
           <label className="pf-check">
             <input type="checkbox" checked={reload} onChange={(event) => setReload(event.target.checked)} />
             Reload the page first
@@ -154,11 +159,20 @@ function Recorder({ ctx }: { ctx: PerfContext }) {
             Pictures of the page
           </label>
         )}
-        <button type="button" className="btn primary" disabled={busy || !local || !ctx.connected} onClick={() => void start()}>
-          {picked.kind === 'heap' ? 'Take a snapshot' : 'Record'}
-        </button>
+        {picked.kind !== 'lighthouse' && (
+          <button type="button" className="btn primary" disabled={busy || !local || !ctx.connected} onClick={() => void start()}>
+            {picked.kind === 'heap' ? 'Take a snapshot' : 'Record'}
+          </button>
+        )}
       </div>
-      <p className="note">{local ? ((ctx.app && APP_ABOUT[ctx.app][picked.kind]) ?? picked.about) : `Only the computer Capybara runs on can record the ${what}.`}</p>
+      {picked.kind === 'lighthouse' ? (
+        <>
+          <LighthouseForm ctx={ctx} onStarted={(id) => asked.add(id)} onError={say} />
+          {kinds.length === 1 && <NoChrome ctx={ctx} />}
+        </>
+      ) : (
+        <p className="note">{local ? ((ctx.app && APP_ABOUT[ctx.app][picked.kind]) ?? picked.about) : `Only the computer Capybara runs on can record the ${what}.`}</p>
+      )}
     </section>
   );
 }
@@ -178,7 +192,7 @@ function NoDebugger({ app }: { app: NonNullable<PerfContext['app']> }) {
 function NoChrome({ ctx }: { ctx: PerfContext }) {
   return (
     <div className="callout">
-      Recording a page takes Capybara's connection to Chrome. Open it there, with its SDK or without:{' '}
+      A trace, a CPU profile, coverage and heap snapshots take Capybara's connection to Chrome. Open the page there, with its SDK or without:{' '}
       <code>npx capybara-devtools --chrome {ctx.pageUrl ?? 'http://localhost:5173'}</code>, or <strong>Open in Chrome…</strong> in the app menu.
     </div>
   );
@@ -192,18 +206,19 @@ function Running({ ctx, recording }: { ctx: PerfContext; recording: PerfRecordin
     return () => clearInterval(timer);
   }, []);
   const limit = recording.duration ?? 0;
+  const lighthouse = recording.kind === 'lighthouse';
   const gone = Math.min(Math.max(0, now - recording.startedAt), limit || Number.POSITIVE_INFINITY);
-  const recordingNow = recording.state === 'recording' && recording.kind !== 'heap';
+  const recordingNow = recording.state === 'recording' && recording.kind !== 'heap' && !lighthouse;
   const share = recordingNow ? gone / Math.max(limit, 1) : recording.progress;
   const name = RECORDING_NAMES[recording.kind].toLowerCase().replace('cpu', 'CPU');
   return (
     <output className="pf-rec-new pf-rec-running">
       <span className="pf-rec-dot" aria-hidden />
-      <span>{recordingNow ? `Recording a ${name} · ${Math.floor(gone / 1_000)} s of ${Math.round(limit / 1_000)} s` : recording.kind === 'heap' ? `Taking a heap snapshot: the ${ctx.app ? 'app' : 'page'} stands still meanwhile` : `Saving the ${name}…`}</span>
+      <span>{lighthouse ? (recording.progress === undefined ? 'Lighthouse is loading and measuring the page, in a browser of its own' : 'Getting Lighthouse from npm…') : recordingNow ? `Recording a ${name} · ${Math.floor(gone / 1_000)} s of ${Math.round(limit / 1_000)} s` : recording.kind === 'heap' ? `Taking a heap snapshot: the ${ctx.app ? 'app' : 'page'} stands still meanwhile` : `Saving the ${name}…`}</span>
       <span className="pf-rec-bar">
         <i style={{ width: `${Math.round((share ?? 1) * 100)}%` }} className={share === undefined ? 'waiting' : undefined} />
       </span>
-      {recordingNow && (
+      {(recordingNow || (lighthouse && recording.state === 'recording')) && (
         <button
           type="button"
           className="btn"
@@ -241,7 +256,8 @@ function RecordingRow({ ctx, recording, onOpen }: { ctx: PerfContext; recording:
 
 /** What a recording comes to, in a line. */
 export function recordingSummary(recording: PerfRecordingEntry): string {
-  const { trace, cpu, heap, coverage } = recording;
+  const { trace, cpu, heap, coverage, lighthouse } = recording;
+  if (lighthouse) return lighthouseSummary(lighthouse);
   if (trace) {
     const most = WORK_GROUPS.filter((group) => group !== 'other' && (trace.work[group] ?? 0) >= 1).slice(0, 3);
     return [`${trace.longTasks === 0 ? 'no long task' : trace.longTasks === 1 ? '1 long task' : `${trace.longTasks} long tasks`}`, ...most.map((group) => `${WORK_LABELS[group].label} ${formatMs(trace.work[group])}`)].join(' · ');
@@ -292,7 +308,7 @@ function viewOf(id: string): Promise<RecordingView> {
 
 function RecordingDetail({ ctx, recording, onClose }: { ctx: PerfContext; recording: PerfRecordingEntry; onClose: () => void }) {
   const [view, setView] = useState<RecordingView | string | undefined>();
-  const drawn = recording.kind !== 'heap';
+  const drawn = recording.kind !== 'heap' && recording.kind !== 'lighthouse';
   useEffect(() => {
     if (!drawn) return;
     let current = true;
@@ -305,7 +321,8 @@ function RecordingDetail({ ctx, recording, onClose }: { ctx: PerfContext; record
     };
   }, [recording.id, drawn]);
   let body: ReactNode;
-  if (recording.kind === 'heap') body = <HeapView ctx={ctx} recording={recording} />;
+  if (recording.kind === 'lighthouse') body = <LighthouseView ctx={ctx} recording={recording} />;
+  else if (recording.kind === 'heap') body = <HeapView ctx={ctx} recording={recording} />;
   else if (typeof view === 'string') body = <p className="callout">{view}</p>;
   else if (!view) body = <p className="note">Reading the recording…</p>;
   else if (recording.kind === 'coverage') body = <CoverageView ctx={ctx} recording={recording} files={view.coverage ?? []} />;
