@@ -180,6 +180,28 @@ On older versions, call it at the top of a client component rendered from the ro
   - The SDK loads its readers the first time the Storage tab lists the stores, so a page loads about 0.6 KB more (brotli) for them.
 - `react-native-mmkv` on the web keeps values as text in localStorage under `<id>\<key>`, so they appear in **Local Storage** with their exact values. Edits made there are read by MMKV, but listeners from `addOnValueChangedListener` (and hooks built on them) are not notified. Instances that fall back to memory because localStorage is blocked are not visible.
 
+#### Web workers
+
+A web worker runs apart from its page, and so needs a line of its own: call `initWorker()` at the top of the worker's file.
+
+```ts
+// search.worker.ts
+import { initWorker } from '@capybara-devtools/web/worker';
+
+initWorker();
+```
+
+What the worker does then shows in the session of the page that made it, tagged with the worker's name: its logs, uncaught errors and rejections with their stacks, its `fetch`, XHR and WebSocket traffic, and each message handler or timer that ran for 50 ms or more. Logs and Network can show a worker alone. In the Performance tab the overview lists the workers, an interaction's details show what they did meanwhile, and the Timeline has a lane for them, all on the page's clock.
+
+- Name it with `new Worker(url, { name: 'search' })` or `initWorker({ name: 'search' })`; otherwise it goes by its file's name.
+- Modules the worker imports run before its own code. If one logs or asks for something as it loads, put `initWorker()` in a file of its own and import that first.
+- The page has to run `init()` before it makes the worker, which the setup above sees to. A worker whose page does not is listed as an app of its own.
+- The worker connects to Capybara itself: what it records does not pass through the page. It learns which page made it from one message each way, which neither side's own listeners see.
+- Like `init()`, it does nothing in a production build unless you pass `allowProduction: true`. `logs`, `network`, `callSites` and `tasks` turn parts off.
+- Browsers time no long tasks in a worker: the SDK times them, by handler, and does not say which functions ran. A mock rule answers the page's requests, not a worker's.
+- A worker that is terminated takes what it recorded in its last 50 ms with it. Shared workers and service workers are not recorded; the **Timing** of a request says when the page's service worker answered it, and how long it took to start.
+- Tried with Vite (dev server and production build) and Next.js (Turbopack and webpack) in Chrome, and with Vite in Safari.
+
 #### A page on a phone, or inside an app's WebView
 
 A page in a phone's browser, or in the WebView of a mobile app, is a web page like any other: with `init()` in it, Capybara records its logs, requests, state and [performance](#why-a-page-is-slow-web), measured on the phone itself, which is slower than your computer. The SDK looks for Capybara at the host the page was loaded from, so open the page from this computer's dev server and there is nothing to configure:
@@ -412,13 +434,13 @@ With the web SDK, or for a page read [through Chrome](#read-a-page-through-chrom
 
 - **Web Vitals** (LCP, INP, CLS, FCP, TTFB) of each page load, and of each route of a single-page app where Chrome reports soft navigations, rated against Google's thresholds, each with what caused it. The (i) beside a name says what that metric measures and how it is rated. Click one for its parts: for LCP, the wait for the first byte, how late the image started loading, how long it took to arrive (and how much of that was the server) and to paint. The tab shows everything since the page loaded, so a slow click that changes the route stays in view; pick a route to see it alone.
 - **Interactions**: every click, tap or key press of 16 ms or more, split into input delay, processing and presentation. Their details say what took the time, with the handler that ran, the React components that rendered and for how long, and the scripts the browser ran, on one time axis. The app's own scripts point to their line in your source files, read from the dev server's source maps as stack traces are; a package's scripts are named by the package, and React's handling of an event is called that.
-- **Where it is in your code**: with a development build of React, an interaction names your own component, not the UI library's inside it, and the file and line where you gave the control its handler, or where you use it when the handler is the library's (a router's link, a menu's item). The image behind LCP and the elements that shifted say which of your components renders them, and where. **Open in editor** opens that line through the dev server of Vite or Next.js, from the Capybara on the same computer.
+- **Where it is in your code** ([Vue, Svelte and Angular](#vue-svelte-and-angular) too): with a development build of React, an interaction names your own component, not the UI library's inside it, and the file and line where you gave the control its handler, or where you use it when the handler is the library's (a router's link, a menu's item). The image behind LCP and the elements that shifted say which of your components renders them, and where. **Open in editor** opens that line through the dev server of Vite or Next.js, from the Capybara on the same computer.
 - **Long frames** with their scripts, **layout shifts** with the elements that moved and how far, a **waterfall** of what the page loaded (the dev server's own modules hidden until you ask for them), `performance.mark()` and `measure()`, and **React render times** by commit and by component, with why a component rendered again: its props were the same (a component above it rendered), a prop changed and how (a new function, a new object, a new value), its own state or a store it reads changed, or a context it reads. Up to 50 updates of a component are looked at in each commit, and props are compared by identity, never read. **What to fix** advises from that: memo when the props were the same, making functions and objects once when they were new each time, passing each row only what it shows when a value changed, a narrower store selector, or a split context.
 - **What to fix**: the overview lists what to change, the most at stake first, each with why, what to do, and where: the element (**Highlight in page**), the line of your code, and the entries it was worked out from. It reads what the page measured and, while the page loads, a few facts the page itself has: whether the LCP image is lazy-loaded, asked for first or a CSS background, and how large its file is for where it is shown; what likely moved the page in a layout shift (an image or iframe with no size given, a web font that just arrived, an animation of a property that changes layout); images larger than shown or far down the page and loaded with the first screen; web fonts that hide text while they load; the number of elements when laying them out is slow; the viewport tag on a touch screen; and why going back reloaded the page instead of restoring it. **Check the page again** reads those facts once more after a change.
 - **Which functions ran** in a slow interaction or long frame, from the page's call stacks: [one header](#which-functions-ran) on the dev server turns it on.
 - **Timeline**: the page load and what ran after it on one time axis: the steps of the navigation, the resources by kind, long frames, interactions, layout shifts, React commits, state changes and errors, with the first paint, the LCP and each route change marked. Drag to zoom, click a box for its details.
 - While the overview is open, a monitor samples the JS heap (Chrome and Edge), the number of DOM nodes and the frame rate once a second; for a page read through Chrome, also Chrome's own CPU use and layouts per second. **Highlight in page** outlines an element in the page for a moment.
-- In the Network tab, a request's **Timing** shows its steps (queueing, DNS, connecting, waiting for the server, download) and the server's own `Server-Timing`.
+- In the Network tab, a request's **Timing** shows its steps (queueing, starting the page's service worker, DNS, connecting, waiting for the server, download) and the server's own `Server-Timing`.
 
 **Set baseline** keeps what the page measures now. Change the code, do the same again, and each interaction says how much faster or slower it is than before, phase by phase. The Web Vitals say so after a reload, because they count everything since the page loaded: LCP, FCP and TTFB at once, INP once the interaction that was the slowest was done again, CLS once the page has had as long to shift. Until then the card says what has to happen first: *reload to compare*, or which button to press again. Take the baseline on a page you have reloaded once, so that both loads find the dev server's files cached. The baseline stays through **Clear** and reloads until you press the button again or Capybara restarts; an assistant takes one with `set_performance_baseline`, and `get_performance` then tells it what changed.
 
@@ -432,6 +454,19 @@ Numbers from a development build run higher than in production: Vite serves ever
 - `init({ performance: false })` turns it off. It adds about 17 KB (brotli) to a bundle with the SDK, a third of it the `web-vitals` library.
 - The facts read from the page take a millisecond or two while it loads and when it moves; what to fix is worked out in Capybara, not in the page.
 - React Native and Flutter apps are not measured yet.
+
+#### Vue, Svelte and Angular
+
+Web Vitals, interactions, long frames, layout shifts, the waterfall and the timeline come from the browser, and are the same whatever the page is made with. What Capybara says of your own code depends on what each framework tells in its development build:
+
+| | Component and handler of an interaction | Where it points | Render times |
+|---|---|---|---|
+| React | Yes | The line that gives the control its handler | By component, with why it rendered again |
+| Vue 3 | Yes | The handler's line | By component |
+| Angular | Yes | The handler's line; for an expression in a template, the component's class | By component |
+| Svelte 5 | Yes | The element's line in the `.svelte` file | Not told by Svelte |
+
+Call `init()` before the app starts, as [for the web](#web-react-vite-nextjs-client): Vue gives render times only to a tool that is there when it starts. Tried with Vue 3.5, Svelte 5 and Angular 20.3 and 22. In their production builds an interaction is named by its element alone. The code that reads them loads once the page shows one of them (about 4 KB, brotli); a page of React loads none of it.
 
 #### Which functions ran
 
@@ -594,7 +629,7 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `get_state` | The app's state stores with their ids and latest change, or one store's current state, whole or at a `path` such as `cart.items[0]` |
 | `get_state_actions` | Changes to the stores, newest last: the action and the paths it changed, with skipped and missed changes marked; one change in full by `seq`. Works after the app disconnects |
 | `get_queries` | TanStack Query and SWR entries, filtered by status (`error`, `pending`, `success`, `fetching`, `stale`) or key; one entry's data by `key` |
-| `get_performance` | Why a web page is slow: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, React render times and marks; with a baseline, how each changed since and what is fixed. `section` picks one list and `search` filters it |
+| `get_performance` | Why a web page is slow: what to fix first, the Web Vitals of each page load and route with what caused them, the slowest interactions with the React components, functions and scripts behind them and where they are in the source files, a timeline of the load, long frames, layout shifts with what likely moved the page, slow resources, render times of React, Vue and Angular, what web workers did for long, and marks; with a baseline, how each changed since and what is fixed. `section` picks one list and `search` filters it |
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
 | `set_performance_conditions` | Slow a page read through Chrome down, as **Slow down** does: its CPU, its network (Fast 4G, Slow 4G, 3G, offline) and its cache; `reset` brings it back to full speed |
 | `mock_request`, `remove_mock`, `list_mocks` | Give the app another answer to a request, or change, delay, fail or block it, e.g. to see its error screen. A rule the assistant sets is for one request unless it asks for more; `remove_mock` takes back the assistant's own rules, and yours only when you say so. `get_network` marks the requests a rule was for |

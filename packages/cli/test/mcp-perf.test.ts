@@ -46,7 +46,7 @@ describe('get_performance on a production build', () => {
   it('leaves out names a minifier made, and says the bundle has them', async () => {
     const text = await performanceText(meta, production(), { section: 'summary', redact: redactor(true), locate: async (positions) => positions.map(() => null) });
     expect(text).toContain('A production build: its numbers are the real ones');
-    expect(text).toContain('React render times need a development build of React.');
+    expect(text).toContain('React render times come from development builds of React; this is a production build.');
     expect(text).toContain('click on button#slow-save ("Slow click (300 ms)")  640 ms');
     expect(text).not.toMatch(/in Ba|handler d\b/);
     expect(text).toContain(`cp (minified name) 604 ms  DIV#root.onclick · ${BUNDLE}`);
@@ -329,5 +329,37 @@ describe('get_performance with sampled call stacks', () => {
     // The functions on their own: one ask, every frame of the app's code in the bundle.
     expect(asked.at(-1)).toHaveLength(4);
     expect(await performanceText(meta, slice, { section: 'frames', redact: redactor(true), locate: files })).toContain(`Long frame 110 ms at 1.00 s, blocking 60 ms\n  ${line}`);
+  });
+});
+
+describe('get_performance of a page with workers', () => {
+  const threads = { w1: { id: 'w1', name: 'search', url: 'http://localhost:4173/search.js', started: 0 } };
+  const task = (start: number, duration: number) => ({ ...event('perf.task', { start, duration, cause: 'message', handler: 'onRequest' }), thread: 'w1' }) as CapybaraEvent;
+  const slice = () =>
+    readPerf([
+      event('perf.env', { source: 'sdk', build: 'development', entryTypes: ['event', 'long-animation-frame'] }),
+      event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:4173/', start: 0, timing: { requestStart: 1, responseStart: 2, responseEnd: 3, load: 40 } }),
+      event('perf.interaction', { id: 1, type: 'click', target: { selector: 'button', text: 'Search' }, start: 4_000, duration: 24, inputDelay: 1, processing: 2, presentation: 21 }),
+      task(4_002, 300),
+      task(9_000, 60),
+    ]);
+  const read = (section: 'summary' | 'interactions' | 'frames' | 'timeline') => performanceText(meta, slice(), { section, redact: redactor(true), threads });
+
+  it('says what they did for long, apart from what held up the page', async () => {
+    expect(await read('summary')).toMatch(/Workers: 2 tasks of 50 ms or more, which the page does not wait for; the longest 300 ms at 4\.00 s in the worker search, onRequest \(a message handler\)\. Section frames lists them\./);
+    const frames = await read('frames');
+    expect(frames).toContain('2 long tasks in workers, which the page does not wait for:');
+    expect(frames).toMatch(/- seq \d+ {2}60 ms at 9\.00 s in the worker search, onRequest/);
+  });
+
+  it('names what ran in one during an interaction, and when in a load', async () => {
+    const interactions = await read('interactions');
+    expect(interactions.match(/Meanwhile, which the page does not wait for/g)).toHaveLength(1);
+    expect(interactions).toContain('300 ms at 4.00 s in the worker search');
+    expect(await read('timeline')).toMatch(/in the worker search: 300 ms in onRequest/);
+  });
+
+  it('says nothing of workers for a page without', async () => {
+    expect(await performanceText(meta, production(), { section: 'summary', redact: redactor(true), locate: async (positions) => positions.map(() => null) })).not.toContain('orker');
   });
 });

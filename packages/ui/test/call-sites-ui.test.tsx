@@ -53,6 +53,7 @@ function session(): SessionState {
     state: {} as SessionState['state'],
     perf: emptyPerfSlice(),
     sites: new Map(SITES.map((site) => [site.id, site])),
+    threads: {},
   };
 }
 

@@ -5,7 +5,7 @@ import type { CapybaraEvent } from '@capybara-devtools/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createServer } from '../src/server.js';
-import { mapScriptPositions } from '../src/source-maps.js';
+import { mapScriptPositions, offsetsOf } from '../src/source-maps.js';
 import { localWebOrigin, needsSymbolication, symbolicateEvents } from '../src/symbolicate.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -376,6 +376,28 @@ describe('script positions of long frames', () => {
     ]);
     // The module and the chunk once each, though App.tsx was asked for twice.
     expect(dev.requested.sort()).toEqual(['/_next/static/chunks/page.js', '/_next/static/chunks/page.js.map', '/src/App.tsx']);
+  });
+
+  it('finds a function by the length and hashes of its text, and only when it is in one place', async () => {
+    const dev = await fakeDevServer();
+    const url = `${dev.origin}/assets/index-3f9a.js`;
+    const told = (text: string, scripts = [url]) => {
+      let [a, b] = [0, 0];
+      for (const unit of text) [a, b] = [(Math.imul(a, 31) + unit.charCodeAt(0)) | 0, (Math.imul(b, 131) + unit.charCodeAt(0)) | 0];
+      return { scripts, length: text.length, hash: [a >>> 0, b >>> 0] as [number, number] };
+    };
+    const arrow = '()=>a(500)';
+    expect(offsetsOf(SHOP_BUNDLE, arrow.length, told(arrow).hash)).toEqual([SHOP_BUNDLE.indexOf(arrow)]);
+    expect(offsetsOf('abcabcabc', 3, told('abc').hash)).toEqual([0, 3]);
+    expect(offsetsOf('ab', 3, told('abc').hash)).toEqual([]);
+
+    const mapped = await mapScriptPositions(
+      [told(arrow), told('()=>b(500)'), told('n.toFixed(2)'), told(arrow, ['http://cdn.example.test/lib.js', `${dev.origin}/admin/delete`]), told(arrow, [`${dev.origin}/src/App.tsx`, url]), { ...told(arrow), length: -1 }],
+      dev.origin,
+      AbortSignal.timeout(5_000),
+    );
+    expect(mapped.map((one) => one && [one.file, one.line])).toEqual([['src/Shop.tsx', 10], null, null, null, ['src/Shop.tsx', 10], null]);
+    expect(dev.requested).not.toContain('/admin/delete');
   });
 
   it('names the functions of a production bundle from the source its map carries, and tells one put into its caller', async () => {

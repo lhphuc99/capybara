@@ -14,9 +14,14 @@ interface Step {
   color: ChartColor;
 }
 
+/** The page's service worker answered it, as far as the browser tells: one that left it to the cache looks the same. */
+const byServiceWorker = (timing: TimingValues) => timing.worker !== undefined && timing.cached === true;
+
 /** Each step on the request's own time axis; TLS is the end of connecting, as Chrome draws it. */
 export function timingSteps(timing: TimingValues): { steps: Step[]; total: number; reused: boolean } {
-  const queued = timing.queued ?? 0;
+  const before = timing.queued ?? 0;
+  const worker = timing.worker ?? 0;
+  const queued = before + worker;
   const dns = timing.dns ?? 0;
   const connect = timing.connect ?? 0;
   const tls = Math.min(timing.tls ?? 0, connect);
@@ -27,13 +32,14 @@ export function timingSteps(timing: TimingValues): { steps: Step[]; total: numbe
   const add = (label: string, group: string, start: number, duration: number, color: ChartColor) => {
     if (duration > 0) steps.push({ label, group, start, duration, color });
   };
-  add('Queueing', 'Resource scheduling', 0, queued, 'q');
+  add('Queueing', 'Resource scheduling', 0, before, 'q');
+  add('Starting service worker', 'Resource scheduling', before, worker, 'l');
   add('DNS lookup', 'Connection start', queued, dns, 5);
   add('Initial connection', 'Connection start', queued + dns, connect, 6);
   add('TLS', 'Connection start', queued + dns + connect - tls, tls, 2);
   const requested = queued + dns + connect;
   add('Request sent', 'Request and response', requested, sent, 1);
-  add('Waiting for server', 'Request and response', requested + sent, waiting, 4);
+  add(byServiceWorker(timing) ? 'Waiting for service worker' : 'Waiting for server', 'Request and response', requested + sent, waiting, 4);
   add('Content download', 'Request and response', requested + sent + waiting, download, 3);
   const end = requested + sent + waiting + download;
   return { steps, total: Math.max(timing.total ?? 0, end), reused: dns + connect === 0 };
@@ -96,16 +102,21 @@ export function timingSummary(timing: TimingValues, host: string, serverTiming: 
   const { total } = timingSteps(timing);
   const connection = (timing.dns ?? 0) + (timing.connect ?? 0);
   const candidates: Array<[string, number, ChartColor]> = [
-    ['Waiting for the server', timing.waiting ?? 0, 4],
+    [byServiceWorker(timing) ? 'Waiting for the service worker' : 'Waiting for the server', timing.waiting ?? 0, 4],
     ['Downloading the response', timing.download ?? 0, 3],
     ['Setting up the connection', connection, 6],
     ['Waiting in the browser', timing.queued ?? 0, 'q'],
+    ['Starting the service worker', timing.worker ?? 0, 'l'],
   ];
   const [label, value, color] = candidates.reduce((largest, candidate) => (candidate[1] > largest[1] ? candidate : largest));
   const title = `${label}: ${formatMs(value)} of ${formatMs(total)}`;
   const timed = serverTiming.filter((metric) => metric.dur !== undefined).sort((a, b) => b.dur! - a.dur!)[0];
   const text =
-    label === 'Waiting for the server'
+    label === 'Waiting for the service worker'
+      ? "The page's service worker answered it: this is its own work, with what it asked the network or a cache for."
+      : label === 'Starting the service worker'
+        ? "The page's service worker was not running, and has to be before any request of the page goes out. Navigation preload, or answering without it what it has no part in, avoids the wait."
+    : label === 'Waiting for the server'
       ? `The time from sending the request to the first byte of the answer: the server's work plus the round trip.${timed ? ` Its Server-Timing header says ${timed.desc ?? timed.name} took ${formatMs(timed.dur)}.` : ''}`
       : label === 'Downloading the response'
         ? 'The answer took that long to arrive after its first byte: a large body, or a slow link.'
@@ -156,7 +167,7 @@ export function TimingTab({ entry, session }: { entry: NetworkEntry; session: Se
             ? 'The browser gives no steps for a request that failed.'
             : readsWithoutSdk(session.meta.info)
               ? 'Capybara reads this app without its SDK, which is where the steps come from.'
-              : 'The browser gave no steps for this request. Requests a service worker answered have none, nor do apps with a Capybara SDK older than 0.9.'}
+              : 'The browser gave no steps for this request. Apps with a Capybara SDK older than 0.9 send none.'}
       </p>
     );
   }
@@ -164,7 +175,7 @@ export function TimingTab({ entry, session }: { entry: NetworkEntry; session: Se
   const meta = [
     `Started ${formatTime(entry.ts)}`,
     timing.protocol && (timing.protocol === 'h2' ? 'HTTP/2' : timing.protocol === 'h3' ? 'HTTP/3' : timing.protocol.toUpperCase()),
-    timing.cached ? 'from the cache' : 'not from the cache',
+    byServiceWorker(timing) ? 'from the service worker' : timing.cached ? 'from the cache' : 'not from the cache',
   ].filter(Boolean);
 
   return (
@@ -177,10 +188,14 @@ export function TimingTab({ entry, session }: { entry: NetworkEntry; session: Se
           <div className="diagnosis-head">
             <strong>Total {formatMs(timing.total)}, steps hidden</strong>
           </div>
-          <p>
-            {host || 'The server'} is another origin and does not send Timing-Allow-Origin, so the browser gives only the total. Add{' '}
-            <code>Timing-Allow-Origin</code> to its responses to see the steps.
-          </p>
+          {host && host === splitUrl(session.meta.info.url ?? '').host ? (
+            <p>The browser gives only the total, as Safari does for what the page’s service worker answered.</p>
+          ) : (
+            <p>
+              {host || 'The server'} is another origin and does not send Timing-Allow-Origin, so the browser gives only the total. Add{' '}
+              <code>Timing-Allow-Origin</code> to its responses to see the steps.
+            </p>
+          )}
         </div>
       ) : (
         <>

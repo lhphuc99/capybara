@@ -1,8 +1,10 @@
 import type {
+  CodePlace,
   EventOf,
   PerfCommit,
   PerfEnvPayload,
   PerfFramePayload,
+  PerfFramework,
   PerfInteractionPayload,
   PerfMetricName,
   PerfMetricPayload,
@@ -16,8 +18,10 @@ import type {
   PerfSamplesPayload,
   PerfScript,
   PerfShiftPayload,
+  PerfTaskPayload,
   PerfSource,
   PerfTimingPayload,
+  ScriptPosition,
   SourcePosition,
 } from './index.js';
 import { PERF_MAX_NOT_RESTORED, PERF_MAX_PAGE_FONTS, PERF_MAX_PAGE_IMAGES } from './limits.js';
@@ -39,7 +43,8 @@ export type PerfEvent =
   | EventOf<'perf.samples'>
   | EventOf<'perf.profile'>
   | EventOf<'perf.page'>
-  | EventOf<'perf.presses'>;
+  | EventOf<'perf.presses'>
+  | EventOf<'perf.task'>;
 
 /** Epoch ms of page time 0, by the page's two clocks as the entry was sent; from SDKs since 0.12. */
 interface Dated {
@@ -86,10 +91,45 @@ export interface PerfNavigationView {
   origin?: number;
 }
 
+const FRAMEWORKS: Record<PerfFramework['name'] | 'react', string> = { react: 'React', vue: 'Vue', svelte: 'Svelte', angular: 'Angular' };
+export const frameworkName = (name: PerfFramework['name'] | undefined) => FRAMEWORKS[name ?? 'react'] ?? 'React';
+
+/** What rendered these, by name: `React`, or `React and Vue` on a page of both. */
+export function rendererName(commits: ReadonlyArray<Pick<PerfCommit, 'framework'>>): string {
+  return [...new Set(commits.map((commit) => frameworkName(commit.framework)))].join(' and ') || 'React';
+}
+
+/** Why there are no render times on a page, when a framework was seen that did not give them. */
+export function missingRenders(env: Pick<PerfEnvPayload, 'react' | 'frameworks' | 'notes' | 'build'> | undefined): string | undefined {
+  if (env?.react?.profiling || env?.frameworks?.some((one) => one.renders)) return undefined;
+  const other = env?.frameworks?.find((one) => one.note);
+  if (other) {
+    const name = frameworkName(other.name);
+    return env?.build === 'production' && other.name !== 'svelte' ? `${name} render times come from development builds of ${name}; this is a production build.` : other.note;
+  }
+  if (!env?.react) return undefined;
+  return (
+    env.notes?.find((text) => text.startsWith('React reports render times')) ??
+    (env.build === 'production' ? 'React render times come from development builds of React; this is a production build.' : 'React did not report render times for this page.')
+  );
+}
+
+/** What the server is asked for a place of the page's code, and the key its answer goes by; undefined for one that needs no asking. */
+export function placeToLocate(place: CodePlace): { key: string; position: ScriptPosition } | undefined {
+  if ('url' in place) return { key: `${place.url} ${place.line}:${place.column}`, position: place };
+  return place.fn && { key: `${place.fn.scripts.join(' ')} ${place.fn.length} ${place.fn.hash.join()}`, position: place.fn };
+}
+
+/** `src/App.tsx:42:7`, or the file alone where no line is known, as Vue keeps none. */
+export const placeText = ({ file, line, column }: Pick<SourcePosition, 'file' | 'line' | 'column'>) => (line > 0 ? `${file}:${line}:${column}` : file);
+
+/** `thread`: a key of `SessionModel.threads`. */
+export type PerfTaskEntry = PerfTaskPayload & Recorded & { thread?: string };
+
 export type PerfPageEntry = PerfPagePayload & Recorded;
 export type PerfPressEntry = PerfPressesPayload['presses'][number] & { seq: number };
 
-export type PerfListKind = 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles' | 'presses';
+export type PerfListKind = 'tasks' | 'interactions' | 'shifts' | 'frames' | 'resources' | 'timings' | 'commits' | 'profiles' | 'presses';
 
 export interface PerfSlice {
   env: Partial<Record<PerfSource, PerfEnvEntry>>;
@@ -106,6 +146,8 @@ export interface PerfSlice {
   /** Every press, quick ones too, oldest first: what a baseline knows an interaction done again by. */
   presses: PerfPressEntry[];
   samples: PerfSampleEntry[];
+  /** What the page's workers did for long, oldest first. */
+  tasks: PerfTaskEntry[];
   /** Entries the app dropped to its rate limits, by list. */
   skipped: Partial<Record<PerfListKind, number>>;
 }
@@ -164,6 +206,7 @@ export function emptyPerfSlice(): PerfSlice {
     profiles: [],
     presses: [],
     samples: [],
+    tasks: [],
     skipped: {},
   };
 }
@@ -257,6 +300,8 @@ export function applyPerfEvent(
       return pushEntry(slice, owned, 'shifts', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.shifts);
     case 'perf.frame':
       return pushEntry(slice, owned, 'frames', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.frames);
+    case 'perf.task':
+      return pushEntry(slice, owned, 'tasks', { ...event.payload, ...(event.thread && { thread: event.thread }) }, { seq: event.seq, ts: event.ts, ...dated }, max.timings);
     case 'perf.timing':
       return pushEntry(slice, owned, 'timings', event.payload, { seq: event.seq, ts: event.ts, ...dated }, max.timings);
     case 'perf.resources': {
@@ -438,6 +483,7 @@ export function overlapping(slice: PerfSlice, start: number, end: number) {
     commits: slice.commits.filter((commit) => within(commit.start, Math.max(commit.duration, 0.1))),
     shifts: slice.shifts.filter((shift) => shift.start >= start && shift.start <= end),
     resources: slice.resources.filter((resource) => within(resource.start, Math.max(resource.duration, 0.1))),
+    tasks: slice.tasks.filter((task) => within(task.start, task.duration)),
   };
 }
 
@@ -889,7 +935,7 @@ function editableList<K extends PerfListKind | 'navigations' | 'samples'>(slice:
   return copy;
 }
 
-function pushEntry<K extends 'shifts' | 'frames' | 'timings'>(
+function pushEntry<K extends 'shifts' | 'frames' | 'timings' | 'tasks'>(
   slice: PerfSlice,
   owned: WeakSet<object>,
   key: K,

@@ -66,6 +66,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('a page of another framework', () => {
+  const env = (frameworks: object[], build = 'development') => event('perf.env', { source: 'sdk', build, timeOrigin: 1, frameworks } as never);
+  const loaded = () => event('perf.navigation', { id: 0, type: 'navigate', url: 'http://localhost:5173/', start: 0 } as never);
+  const pressed = () => event('perf.interaction', { id: 5, type: 'click', target: { selector: 'button#save', text: 'Save', component: 'App', handler: 'slowSave', source: { file: '/work/shop/src/App.vue', line: 0, column: 0 } }, start: 2_000, duration: 300, inputDelay: 2, processing: 280, presentation: 18 });
+
+  it('is spoken of by its name, and a place without a line by its file', async () => {
+    await render([env([{ name: 'vue', version: '3.5.49', renders: true }]), loaded(), pressed(), event('perf.render', { commits: [{ framework: 'vue', start: 2_010, duration: 120, components: [{ name: 'ListRow', self: 90, total: 90, count: 3_000 }] }] })]);
+    expect(container.textContent).toContain('render times are Vue’s');
+    await view('Interactions');
+    await click(all('.pf-body [role=option]').find((row) => row.textContent?.includes('button#save')));
+    expect(text('.pf-why-where')).toBe('slowSave in App · …/shop/src/App.vue');
+    expect(text('.pf-detail')).toContain('Vue rendered for 120 ms');
+    expect(text('.pf-detail')).toContain('Vue components');
+    expect(text('.pf-detail')).not.toContain('React');
+  });
+
+  it('says why it has no render times', async () => {
+    const note = 'Svelte does not say how long its components take to render.';
+    await render([env([{ name: 'svelte', version: '5', renders: false, note }]), loaded(), pressed()]);
+    await view('Renders');
+    expect(container.textContent).toContain(note);
+    expect(container.textContent).not.toContain('React');
+  });
+});
+
 describe('the Performance overview', () => {
   it('shows the Web Vitals of the page load with what each points at, and explains one when clicked', async () => {
     await render();
@@ -713,7 +738,7 @@ describe('the Performance timeline', () => {
       'Long frames',
       'Layout shifts',
       'Interactions',
-      'React',
+      'Renders',
       'Marks',
     ]);
     expect(boxes('Images').map((box) => box.textContent)).toEqual(['slow-image']);
@@ -968,5 +993,41 @@ describe('what the page told about itself', () => {
     await render([...pageEvents(), event('perf.page', { navigation: 0, dpr: 2, viewport: 'width=device-width, initial-scale=1', elements: 120 })], { id: 'page1' });
     await click(find('.pf-fix .link-button', 'Check the page again'));
     expect(perfCommand).toHaveBeenCalledWith('page1', 'inspect', undefined);
+  });
+
+  describe('with workers', () => {
+    const started = (id: string, name = 'search') => event('thread.start', { id, name, url: `http://localhost:5173/${name}.worker.ts` });
+    const task = (start: number, duration: number, thread = 'w1', extra = {}) => ({ ...event('perf.task', { start, duration, cause: 'message', handler: 'onRequest', ...extra }), thread }) as CapybaraEvent;
+    const section = () => text('.pf-workers');
+
+    it('lists them with the longest thing each did, and nothing for a page without', async () => {
+      await render();
+      expect(section()).toBe('');
+      await render([...pageEvents(), started('w1'), task(5_000, 300), task(6_000, 80), started('w2', 'parse')]);
+      expect(all('.pf-workers p').map((line) => line.textContent)).toEqual(['searchrunning2 long tasks, the longest 300 ms in onRequest', 'parserunningnothing that long']);
+      await render([...pageEvents(), started('w1'), started('w2'), event('thread.end', { id: 'w1' })]);
+      expect(section()).toContain('1 running, 1 ended');
+    });
+
+    it('draws what a worker did during an interaction in a lane of its own', async () => {
+      const events = pageEvents();
+      const press = events.find((one) => one.kind === 'perf.interaction' && one.payload.target === SAVE)!.payload as { start: number };
+      await render([...events, started('w1'), task(press.start + 10, 120), task(press.start + 60_000, 90)]);
+      await view('Interactions');
+      await click(all('.pf-body [role=option]')[0]);
+      expect(all('.pf-lane-label').map((label) => label.textContent)).toContain('search');
+      expect(all('.pf-lanes [title]').filter((one) => one.getAttribute('title')?.includes('onRequest'))).toHaveLength(1);
+    });
+
+    it('has a lane for them in the timeline, and says what one is', async () => {
+      await render([...pageEvents(), started('w1'), task(100, 300)]);
+      await view('Timeline');
+      const label = all('.pf-lane-label').find((one) => one.textContent?.startsWith('Workers'));
+      expect(label).toBeDefined();
+      const box = all('.pf-tl-lanes button').find((one) => one.getAttribute('title')?.startsWith('onRequest'));
+      await click(box);
+      expect(text('.pf-tl-card')).toContain('search · 300 ms');
+      expect(text('.pf-tl-card')).toContain('the page could go on');
+    });
   });
 });

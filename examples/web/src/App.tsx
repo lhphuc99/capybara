@@ -7,6 +7,7 @@ import { addItem, clearCart, fetchUsers, store } from './state/redux';
 import { userKey } from './state/swr';
 import { login, queryClient, userQuery, usersQuery } from './state/tanstack';
 import { useCounterStore, useUiStore } from './state/zustand';
+import { Workers } from './Workers';
 
 interface Action {
   label: string;
@@ -439,6 +440,7 @@ export function App() {
         </section>
       ))}
       <Performance />
+      <Workers />
       <LiveState />
       <p className="status" role="status">
         {status}

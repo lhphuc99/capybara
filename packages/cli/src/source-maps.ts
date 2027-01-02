@@ -1,6 +1,6 @@
 import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ScriptPosition, SourcePosition } from '@capybara-devtools/protocol';
+import type { FunctionText, ScriptPosition, SourcePosition } from '@capybara-devtools/protocol';
 import { AnyMap, originalPositionFor, sourceContentFor, type TraceMap } from '@jridgewell/trace-mapping';
 import { functionNameAt, lineOf } from './function-names.js';
 import { formatFrame, parseFrame, type Frame } from './stack-frames.js';
@@ -20,6 +20,8 @@ const SCRIPT = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 interface Loaded {
   map: TraceMap;
   lines: Uint32Array;
+  /** The script as served, to find a function in (`FunctionText`); left out past `MAX_FIND_CHARS`. */
+  text?: string;
   /** The sources the map's ignore list names, made once for the map. */
   ignored?: Set<string>;
 }
@@ -37,6 +39,10 @@ export interface MappedPlace {
   /** Capybara's own SDK, linked into an example app of this repo rather than installed. */
   package?: string;
 }
+
+/** A whole Angular app in one script is a few MB. */
+const MAX_FIND_CHARS = 8 * 1024 * 1024;
+const MAX_FIND_SCRIPTS = 20;
 
 const maps = new Map<string, { at: number; map: Promise<Loaded | undefined> }>();
 
@@ -104,18 +110,71 @@ export async function mapPlaces(
 export async function mapScriptPositions(positions: readonly ScriptPosition[], origin: string, signal: AbortSignal): Promise<Array<SourcePosition | null>> {
   return Promise.all(
     positions.map(async (position) => {
-      if (!position || typeof position.url !== 'string' || !fetchable(position.url, origin)) return null;
+      if (!position) return null;
+      if ('hash' in position) {
+        const at = await findFunction(position, origin, signal);
+        return at ? sourceAt(at.loaded, at.place, origin) : null;
+      }
+      if (typeof position.url !== 'string' || !fetchable(position.url, origin)) return null;
       const loaded = await mapOf(position.url, origin, signal);
       if (!loaded) return null;
       const generated = 'offset' in position ? lineAndColumn(loaded.lines, position.offset) : { line: position.line, column: position.column - 1 };
-      if (!generated || !Number.isInteger(generated.line) || !Number.isInteger(generated.column) || generated.column < 0) return null;
-      const found = originalPositionFor(loaded.map, generated);
-      if (found.source === null || found.line === null || found.column === null) return null;
-      const file = displayPath(found.source, origin);
-      const sdk = ownPackage(file);
-      return { file, line: found.line, column: found.column + 1, ...nameAt(loaded.map, found.source, found.line, found.column, found.name), ...(sdk && { package: sdk }) };
+      return generated ? sourceAt(loaded, generated, origin) : null;
     }),
   );
+}
+
+function sourceAt(loaded: Loaded, generated: { line: number; column: number }, origin: string): SourcePosition | null {
+  if (!Number.isInteger(generated.line) || !Number.isInteger(generated.column) || generated.column < 0) return null;
+  const found = originalPositionFor(loaded.map, generated);
+  if (found.source === null || found.line === null || found.column === null) return null;
+  const file = displayPath(found.source, origin);
+  const sdk = ownPackage(file);
+  return { file, line: found.line, column: found.column + 1, ...nameAt(loaded.map, found.source, found.line, found.column, found.name), ...(sdk && { package: sdk }) };
+}
+
+/** The one place in the scripts where a function has this text. Undefined where none has, or several do. */
+async function findFunction(wanted: FunctionText, origin: string, signal: AbortSignal): Promise<{ loaded: Loaded; place: { line: number; column: number } } | undefined> {
+  const { scripts, length, hash } = wanted;
+  if (!Array.isArray(scripts) || !Number.isInteger(length) || length < 1 || !Array.isArray(hash)) return undefined;
+  const urls = scripts.filter((url) => typeof url === 'string' && fetchable(url, origin)).slice(0, MAX_FIND_SCRIPTS);
+  const loaded = await Promise.all(urls.map((url) => mapOf(url, origin, signal)));
+  let only: { loaded: Loaded; place: { line: number; column: number } } | undefined;
+  for (const script of loaded) {
+    if (!script?.text) continue;
+    for (const offset of offsetsOf(script.text, length, hash)) {
+      if (only) return undefined;
+      only = { loaded: script, place: lineAndColumn(script.lines, offset)! };
+    }
+  }
+  return only;
+}
+
+/** Where a text of this length and these hashes begins (see `FunctionText`), at most two places. */
+export function offsetsOf(text: string, length: number, [first, second]: [number, number]): number[] {
+  const found: number[] = [];
+  if (length > text.length) return found;
+  // What the unit that leaves the window still counts for.
+  let leavesA = 1;
+  let leavesB = 1;
+  for (let i = 1; i < length; i++) {
+    leavesA = Math.imul(leavesA, 31);
+    leavesB = Math.imul(leavesB, 131);
+  }
+  let a = 0;
+  let b = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (i >= length) {
+      const gone = text.charCodeAt(i - length);
+      a = (a - Math.imul(gone, leavesA)) | 0;
+      b = (b - Math.imul(gone, leavesB)) | 0;
+    }
+    const code = text.charCodeAt(i);
+    a = (Math.imul(a, 31) + code) | 0;
+    b = (Math.imul(b, 131) + code) | 0;
+    if (i >= length - 1 && a >>> 0 === first && b >>> 0 === second && found.push(i - length + 1) === 2) break;
+  }
+  return found;
 }
 
 /**
@@ -188,12 +247,13 @@ async function loadMap(url: string, origin: string, signal: AbortSignal): Promis
   const reference = [...script.text.matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] ?? script.header;
   if (!reference) return undefined;
   const lines = lineStarts(script.text);
-  if (reference.startsWith('data:')) return { map: new AnyMap(decodeDataUrl(reference), resolvable(url)), lines };
+  const text = script.text.length <= MAX_FIND_CHARS ? script.text : undefined;
+  if (reference.startsWith('data:')) return { map: new AnyMap(decodeDataUrl(reference), resolvable(url)), lines, text };
   const mapUrl = new URL(reference, url);
   // A map elsewhere would be a request Capybara makes for the page; it stays on the page's dev server.
   if (mapUrl.origin !== origin) return undefined;
   const map = await fetchText(reachable(mapUrl.href), signal);
-  return map === undefined ? undefined : { map: new AnyMap(map.text, resolvable(mapUrl.href)), lines };
+  return map === undefined ? undefined : { map: new AnyMap(map.text, resolvable(mapUrl.href)), lines, text };
 }
 
 /**

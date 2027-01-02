@@ -15,7 +15,7 @@ export { consolePlugin, type ConsolePluginOptions } from './plugins/console.js';
 export { headersToRecord } from './plugins/network/body.js';
 export { networkPlugin } from './plugins/network.js';
 export type { NetworkPluginOptions } from './plugins/network.js';
-export { observePerformance, performancePlugin, sampleStacks, type PerfCollectorKind } from './plugins/performance/index.js';
+export { observePerformance, performancePlugin, readFrameworks, sampleStacks, timeTasks, type PerfCollectorKind } from './plugins/performance/index.js';
 export type { ObserveOptions, PerfCollector, PerfEmit, PerformancePlatform, PerformancePluginOptions, SamplerOptions, StackSampler, WebVitalsLike } from './plugins/performance/index.js';
 export { hookWebSockets } from './plugins/websocket.js';
 export type { WebSocketEventKind, WebSocketHookOptions } from './plugins/websocket.js';

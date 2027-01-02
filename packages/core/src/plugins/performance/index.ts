@@ -1,16 +1,20 @@
 import { PERF_MAX_MONITOR_MS, type PerfCommit, type PerfEnvPayload, type PerformanceCommands } from '@capybara-devtools/protocol';
 import { getActiveClient, type Plugin, type PluginContext } from '../../client.js';
+import { awaitFrameworks, type FrameworkLoader } from './await-frameworks.js';
+import type { FrameworkReader } from './frameworks.js';
 import type { PerfCollector, PerfEmit } from './observe.js';
 import type { StackSampler } from './profile.js';
 import { watchRenders } from './renders.js';
 
+export { readFrameworks, type FrameworkHost, type FrameworkReader } from './frameworks.js';
 export { observePerformance, type ObserveOptions, type PerfCollector, type PerfCollectorKind, type PerfEmit, type WebVitalsLike } from './observe.js';
+export { timeTasks } from './tasks.js';
 export { sampleStacks, type SamplerOptions, type StackSampler } from './profile.js';
 
 export interface PerformancePluginOptions {
   /** Interactions quicker than this many ms are not recorded. Default 16, the shortest browsers report. */
   interactionThreshold?: number;
-  /** React component render times, from development builds of React. Default true. */
+  /** Component render times, from development builds of React, Vue and Angular. Default true. */
   renders?: boolean;
   /** What the page loads, from Resource Timing. Default true. */
   resources?: boolean;
@@ -24,7 +28,9 @@ export interface PerformancePluginOptions {
 /** What a platform measures with; the web SDK observes the page and its Web Vitals. */
 export interface PerformancePlatform {
   build: 'development' | 'production';
-  observe?: (emit: PerfEmit, isConnected: () => boolean, options: { threshold: number; resources: boolean; serialize: (value: unknown) => unknown }) => PerfCollector;
+  observe?: (emit: PerfEmit, isConnected: () => boolean, options: { threshold: number; resources: boolean; serialize: (value: unknown) => unknown; readers?: readonly FrameworkReader[] }) => PerfCollector;
+  /** What reads Vue, Svelte and Angular, loaded once the page has one. */
+  frameworks?: FrameworkLoader;
   /** Starts sampling numbers for `monitor` until `stop`. */
   monitor?: () => { read(): Record<string, number>; stop(): void };
   highlight?: (selector: string) => boolean;
@@ -36,7 +42,7 @@ export interface PerformancePlatform {
   profile?: (connected: () => boolean) => StackSampler;
 }
 
-/** React commits sent per batch, the slowest; the rest are counted as skipped. */
+/** Commits sent per batch, the slowest; the rest are counted as skipped. */
 const COMMITS_PER_BATCH = 20;
 /** Commits held while Capybara is not connected. */
 const COMMITS_WAITING = 200;
@@ -179,11 +185,50 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
         });
       }
 
+      // What components took to render, from whichever framework says so.
+      let commits: PerfCommit[] = [];
+      let skipped = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const flush = () => {
+        timer = undefined;
+        if (!isConnected()) {
+          if (commits.length > 0) timer = setTimeout(flush, BATCH_MS);
+          return;
+        }
+        const batch = commits.splice(0).sort((a, b) => b.duration - a.duration);
+        skipped += Math.max(0, batch.length - COMMITS_PER_BATCH);
+        const sent = batch.slice(0, COMMITS_PER_BATCH).sort((a, b) => a.start - b.start);
+        if (sent.length > 0) context.emit('perf.render', skipped > 0 ? { commits: sent, skipped } : { commits: sent });
+        skipped = 0;
+      };
+      const report = (commit: PerfCommit) => {
+        if (options.renders === false) return;
+        commits.push(commit);
+        if (commits.length > COMMITS_WAITING) {
+          skipped += commits.length - COMMITS_WAITING;
+          commits = commits.slice(-COMMITS_WAITING);
+        }
+        timer ??= setTimeout(flush, BATCH_MS);
+      };
+      teardowns.push(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+
+      const frameworks =
+        platform.frameworks &&
+        awaitFrameworks(platform.frameworks, {
+          report,
+          found: (framework) => announce({ frameworks: [...(env.frameworks ?? []).filter((one) => one.name !== framework.name), framework] }),
+          failed: (name, error) => announce({ notes: [...(env.notes ?? []), `Stopped reading ${name}: ${error instanceof Error ? error.message : String(error)}`] }),
+        });
+      if (frameworks) teardowns.push(() => frameworks.stop());
+
       if (platform.observe) {
         const observed = platform.observe(emit, isConnected, {
           threshold: options.interactionThreshold ?? 16,
           resources: options.resources !== false,
           serialize: context.serialize,
+          ...(frameworks && { readers: [frameworks.reader] }),
         });
         collector = observed;
         teardowns.push(() => {
@@ -193,30 +238,8 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
       }
 
       if (options.renders !== false) {
-        let commits: PerfCommit[] = [];
-        let skipped = 0;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const flush = () => {
-          timer = undefined;
-          if (!isConnected()) {
-            if (commits.length > 0) timer = setTimeout(flush, BATCH_MS);
-            return;
-          }
-          const batch = commits.splice(0).sort((a, b) => b.duration - a.duration);
-          skipped += Math.max(0, batch.length - COMMITS_PER_BATCH);
-          const sent = batch.slice(0, COMMITS_PER_BATCH).sort((a, b) => a.start - b.start);
-          if (sent.length > 0) context.emit('perf.render', skipped > 0 ? { commits: sent, skipped } : { commits: sent });
-          skipped = 0;
-        };
         const stop = watchRenders(
-          (commit) => {
-            commits.push(commit);
-            if (commits.length > COMMITS_WAITING) {
-              skipped += commits.length - COMMITS_WAITING;
-              commits = commits.slice(-COMMITS_WAITING);
-            }
-            timer ??= setTimeout(flush, BATCH_MS);
-          },
+          report,
           (react) => {
             const notes = (env.notes ?? []).filter((note) => !note.startsWith('React reports render times'));
             if (react.note) notes.push(react.note);
@@ -228,10 +251,7 @@ export function performancePlugin(options: PerformancePluginOptions, platform: P
             announce({ notes: [...(env.notes ?? []), note] });
           },
         );
-        teardowns.push(() => {
-          stop();
-          if (timer !== undefined) clearTimeout(timer);
-        });
+        teardowns.push(stop);
       }
 
       return () => {

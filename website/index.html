@@ -265,7 +265,7 @@
                   lazy-loaded, a handler that keeps a click busy, an image with no size that moves the page, images larger than
                   they are shown. The Web Vitals are measured by Google's <code>web-vitals</code> library, the way Chrome
                   measures them, and rated against Google's thresholds; interactions, frames and resources are the browser's
-                  own timings, and render times React's. A page on a phone, or inside a mobile app's WebView, is measured the
+                  own timings, and render times the framework's. A page on a phone, or inside a mobile app's WebView, is measured the
                   same way, on the phone itself.
                 </p>
               </div>
@@ -294,7 +294,9 @@
                   Each click, tap or key press split into input delay, processing and paint: the handler that ran and the line
                   where you wired it, one click from your editor, the React components that rendered and for how long, and
                   with <a href="https://github.com/lhphuc99/capybara#which-functions-ran">one header on your dev server</a>,
-                  the functions that took the time and the call tree. Set a baseline, change the code, do the same again, and
+                  the functions that took the time and the call tree. Components, handlers and lines are there
+                  <a href="https://github.com/lhphuc99/capybara#vue-svelte-and-angular">for Vue, Svelte and Angular</a> too, and
+                  render times for Vue and Angular. Set a baseline, change the code, do the same again, and
                   see how much faster it got. Numbers from a development build say so; you can also
                   <a href="https://github.com/lhphuc99/capybara#why-a-page-is-slow-web">measure a production build</a>.
                 </p>
@@ -513,7 +515,8 @@
                 fetch, XHR and axios, or dio and <code>package:http</code> in Flutter, with headers, bodies and timing.
                 EventSource and beacons, GraphQL and JSON-RPC requests named by their operation. WebSocket messages both ways, with
                 socket.io frames decoded. On the web, and in React Native with the SDK, each request says which line of your code
-                made it. With the SDK, React Native lists the images <code>&lt;Image&gt;</code> failed to load.
+                made it, and a <a href="https://github.com/lhphuc99/capybara#web-workers">web worker's</a> logs and requests are in
+                its page's session. With the SDK, React Native lists the images <code>&lt;Image&gt;</code> failed to load.
               </p>
             </article>
             <article class="feature">
@@ -695,7 +698,7 @@ export default defineConfig({
           <div class="section-head">
             <h2>Numbers you can check</h2>
             <p class="section-lead">
-              The Performance tab's timings come from your browser, Google's Web Vitals library and React, measured in your page.
+              The Performance tab's timings come from your browser, Google's Web Vitals library and your framework, measured in your page.
               Capybara adds what caused each one and where it is in your code.
             </p>
           </div>
@@ -705,7 +708,7 @@ export default defineConfig({
               <p>
                 LCP, INP, CLS, FCP and TTFB come from Google's <code>web-vitals</code> library, which measures them the way Chrome does
                 for Google's own reports. Interactions, long frames, layout shifts and resources are the browser's own entries, as their
-                published specifications define them; render times are React's.
+                published specifications define them; render times are React's, Vue's or Angular's.
               </p>
             </article>
             <article class="feature">

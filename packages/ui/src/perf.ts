@@ -147,16 +147,18 @@ export function largestPart(parts: readonly Part[]): Part {
 }
 
 /** A resource's steps; without them (another origin without Timing-Allow-Origin) one bar for the whole of it. */
-export function resourceParts(resource: Pick<PerfResourceEntry, 'duration' | 'dns' | 'connect' | 'tls' | 'waiting' | 'download'>): Part[] {
+export function resourceParts(resource: Pick<PerfResourceEntry, 'duration' | 'dns' | 'connect' | 'tls' | 'waiting' | 'download' | 'worker'>): Part[] {
   if (resource.waiting === undefined && resource.download === undefined) return [{ label: 'Total', value: resource.duration, color: 'n' }];
   const dns = resource.dns ?? 0;
   const connect = resource.connect ?? 0;
   const tls = Math.min(resource.tls ?? 0, connect);
   const waiting = resource.waiting ?? 0;
   const download = resource.download ?? 0;
-  const queued = Math.max(0, resource.duration - dns - connect - waiting - download);
+  const worker = resource.worker ?? 0;
+  const queued = Math.max(0, resource.duration - dns - connect - waiting - download - worker);
   return [
     { label: 'Queued', value: queued, color: 'q' },
+    ...(worker > 0 ? [{ label: 'Service worker', value: worker, color: 'l' as const }] : []),
     { label: 'DNS', value: dns, color: 5 },
     { label: 'Connect', value: connect - tls, color: 6 },
     { label: 'TLS', value: tls, color: 2 },

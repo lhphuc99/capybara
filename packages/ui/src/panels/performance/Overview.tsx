@@ -20,7 +20,8 @@ import { Duration, HBar, PhaseBar, Sparkline } from './charts';
 import { frameDuring, frameKey } from './Frames';
 import { InsightsPanel } from './Insights';
 import { DeltaTag, interactionDelta, interactionKey, phaseMax } from './Interactions';
-import { componentKey, renderNote } from './Renders';
+import { taskLabel, threadNames } from '../../threads';
+import { componentKey, renderNote, rendererOf } from './Renders';
 import { resourceKey, resourceName } from './Resources';
 import { shiftKey, shiftTarget } from './Shifts';
 import { timingKey } from './Timings';
@@ -119,7 +120,7 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
           rows={components.length}
           note={lists.commits.length > 0 ? count(lists.commits.length, lists.commits.length === 1 ? 'commit' : 'commits') : undefined}
           onAll={open('renders')}
-          empty={renderNote(ctx) ?? 'No React renders over 1 ms yet.'}
+          empty={renderNote(ctx) ?? `No ${rendererOf(ctx)} renders over 1 ms yet.`}
         >
           {components.map((component) => (
             <button key={component.name} type="button" className="pf-prow pf-p-rn" onClick={() => ctx.open('renders', componentKey(component))}>
@@ -186,11 +187,12 @@ export function Overview({ ctx, metric, onMetric }: { ctx: PerfContext; metric: 
           ))}
         </Panel>
       </div>
+      <WorkersSection ctx={ctx} />
       <Monitor ctx={ctx} />
       {/* Whose numbers these are: they are worth what their source is. */}
       <p className="pf-measured note">
         Web Vitals are measured in the page by Google’s web-vitals library, the way Chrome measures them, and rated against Google’s thresholds.
-        Interactions, frames, layout shifts and resources are the browser’s own timings; render times are React’s.
+        Interactions, frames, layout shifts and resources are the browser’s own timings; render times are {rendererOf(ctx)}’s.
         {sampling && ` ${sampling}`}
       </p>
     </div>
@@ -214,6 +216,37 @@ function samplingText(state: NonNullable<PerfEnvPayload['profiler']>['state'] | 
 
 function count(total: number, what: string): string | undefined {
   return total > 0 ? `${total.toLocaleString('en-US')} ${what}` : undefined;
+}
+
+/** The page's workers that run the SDK, and what each did for long. */
+function WorkersSection({ ctx }: { ctx: PerfContext }) {
+  const { threads } = ctx.session;
+  const list = useMemo(
+    () =>
+      threadNames(threads).map((name) => {
+        const own = Object.values(threads).filter((thread) => thread.name === name);
+        const tasks = ctx.slice.tasks.filter((task) => own.some((thread) => thread.id === task.thread)).sort((a, b) => b.duration - a.duration);
+        return { name, running: own.filter((thread) => thread.ended === undefined).length, made: own.length, tasks };
+      }),
+    [threads, ctx.slice.tasks],
+  );
+  if (list.length === 0) return null;
+  return (
+    <section className="pf-workers" aria-label="Workers">
+      <h3>
+        Workers <span className="pf-h3note">what ran for 50 ms or more in one go; the page could go on meanwhile</span>
+      </h3>
+      {list.map(({ name, running, made, tasks }) => (
+        <p key={name}>
+          <b>{name}</b>
+          <span className="note">{running === 0 ? 'ended' : made > running ? `${running} running, ${made - running} ended` : running > 1 ? `${running} running` : 'running'}</span>
+          <span>
+            {tasks.length === 0 ? 'nothing that long' : `${tasks.length === 1 ? '1 long task' : `${tasks.length} long tasks`}, the longest ${formatMs(tasks[0]!.duration)} in ${taskLabel(tasks[0]!)}`}
+          </span>
+        </p>
+      ))}
+    </section>
+  );
 }
 
 function Panel({ title, note, rows, onAll, empty, children }: { title: string; note?: string; rows: number; onAll: () => void; empty: string; children: ReactNode }) {

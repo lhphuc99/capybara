@@ -16,6 +16,7 @@ import {
   type LogEntry,
   type NetworkEntry,
   type SessionMeta,
+  type SessionModel,
   type StatePath,
 } from '@capybara-devtools/protocol';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -101,6 +102,7 @@ const limit = (fallback: number, max: number) =>
 const after = z.number().int().optional().describe('Only entries after this seq, e.g. the last seq you saw.');
 const before = z.number().int().optional().describe('Only entries before this seq, to page back through older ones.');
 const search = z.string().optional().describe('Text to find, case-insensitive, or /pattern/flags for a regular expression.');
+const worker = z.string().optional().describe('Only what this web worker of the page did, by its name as the lines show it, or "page" for the page itself.');
 const statePath = z
   .string()
   .optional()
@@ -125,6 +127,17 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     const { sessions } = await connection.listSessions();
     const meta = pickSession(sessions, id);
     return { meta, sessions, ...readEvents(await connection.history(meta.info.id)) };
+  };
+  /** The name of the page's worker an entry is from. */
+  const workerOf = (threads: SessionModel['threads'], entry: { thread?: string }) => (entry.thread === undefined ? undefined : (threads[entry.thread]?.name ?? entry.thread));
+  /** Lets through what the worker asked for did, or the page itself. */
+  const inThread = (threads: SessionModel['threads'], worker: string | undefined) => {
+    if (worker === undefined) return undefined;
+    const names = [...new Set(Object.values(threads).map((thread) => thread.name))];
+    if (worker !== 'page' && !names.includes(worker)) {
+      throw new Error(names.length > 0 ? `The page has no worker ${worker} that runs Capybara's SDK; it has ${names.join(', ')}.` : 'No worker of this page runs Capybara’s SDK: initWorker() of @capybara-devtools/web/worker, called first in its file, records it.');
+    }
+    return (entry: { thread?: string }) => (worker === 'page' ? entry.thread === undefined : workerOf(threads, entry) === worker);
   };
   const findRequest = (requests: NetworkEntry[], id: string) => {
     const entry = requests.find((request) => request.id === id);
@@ -247,6 +260,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           .describe(
             'uncaught: thrown errors nothing caught. unhandledrejection: rejected promises nothing handled. browser: what the browser itself reported of a page read through Chrome, as a request CORS blocked or a cookie it refused, with the request it is about.',
           ),
+        worker,
         seq: z.number().int().optional().describe('Read this entry in full.'),
         after,
         before,
@@ -256,18 +270,18 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     },
     (args) =>
       run(async () => {
-        const { meta, logs, sites } = await open(args.session);
+        const { meta, logs, sites, threads } = await open(args.session);
         const siteOf = (entry: LogEntry) => callSiteOf({ sites }, entry);
         if (args.seq !== undefined) {
           const entry = logs.find((log) => log.seq === args.seq);
           if (!entry) throw new Error(`There is no log entry #${args.seq} in this session.`);
-          return `${sessionHeader(meta)}\n${logText(entry, redact, true, siteOf(entry))}\nAround it: get_moment with log: ${entry.seq}.`;
+          return `${sessionHeader(meta)}\n${logText(entry, redact, true, siteOf(entry), workerOf(threads, entry))}\nAround it: get_moment with log: ${entry.seq}.`;
         }
-        const matched = filterLogs(logs, args, redact, siteOf);
+        const matched = filterLogs(logs, args, redact, siteOf, inThread(threads, args.worker));
         const { shown, omitted } = newest(matched, args.limit ?? 50);
         const lines = [`${sessionHeader(meta)}: ${matched.length} of ${logs.length} log entries match.`];
         if (omitted > 0) lines.push(`Showing the newest ${shown.length}; pass before: ${shown[0]!.seq} for older ones.`);
-        lines.push(...shown.map((entry) => logText(entry, redact, false, siteOf(entry))));
+        lines.push(...shown.map((entry) => logText(entry, redact, false, siteOf(entry), workerOf(threads, entry))));
         if (shown.length > 0) lines.push(`Pass seq for one entry in full, or after: ${shown.at(-1)!.seq} for newer ones.`);
         return lines.join('\n');
       }),
@@ -288,6 +302,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
           .string()
           .optional()
           .describe('A status (404), a class (4xx, 5xx), "failed" for requests that got no response, or "pending".'),
+        worker,
         mocked: z.boolean().optional().describe('Only requests a mock rule was for (see list_mocks).'),
         errors: z.boolean().optional().describe('Only failed requests, responses with status 400 or above, and GraphQL or JSON-RPC answers that hold errors.'),
         type: z
@@ -307,9 +322,9 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     },
     (args) =>
       run(async () => {
-        const { meta, requests } = await open(args.session);
+        const { meta, requests, threads } = await open(args.session);
         const modules = args.devModules || args.type === 'script' || args.type === 'stylesheet' ? new Set<string>() : devModules(requests, meta.info.url);
-        const all = filterRequests(requests, args, redact);
+        const all = filterRequests(requests, args, redact, inThread(threads, args.worker));
         const matched = modules.size > 0 ? all.filter((entry) => !modules.has(entry.id)) : all;
         const { shown, omitted } = newest(matched, args.limit ?? 50);
         const lines = [`${sessionHeader(meta)}: ${matched.length} of ${requests.length} requests match.`];
@@ -322,7 +337,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         }
         if (all.length > matched.length) lines.push(`Left out: ${all.length - matched.length} modules the dev server served; pass devModules: true to list them.`);
         if (omitted > 0) lines.push(`Showing the newest ${shown.length}; pass before: ${shown[0]!.seq} for older ones.`);
-        if (shown.length > 0) lines.push('id  time  method  status  duration  type  url', ...shown.map((entry) => requestLine(entry, redact)));
+        if (shown.length > 0) lines.push('id  time  method  status  duration  type  url', ...shown.map((entry) => requestLine(entry, redact, workerOf(threads, entry))));
         // React Native's <Image> loads in native code, which reports to no inspector: say what is listed of it.
         const reactNative = (meta.info.platform === 'ios' || meta.info.platform === 'android') && !isFlutterSession(meta.info);
         if (reactNative && meta.info.plugins?.includes('images')) {
@@ -741,6 +756,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
         const model = readSession(await connection.history(meta.info.id));
         const servers = model.perf.navigations.some((navigation) => navigation.serverId) ? await readServers(connection, sessions) : [];
         return performanceText(meta, model.perf, {
+          threads: model.threads,
           onServer: (navigation) => {
             const side = serverSideOfNavigation(navigation, servers);
             return side && firstByteText(side, redact);

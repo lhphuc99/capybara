@@ -12,7 +12,12 @@ import {
   overlapping,
   PERF_MAX_LOCATE,
   topFunctions,
+  frameworkName,
+  missingRenders,
   perfInsights,
+  rendererName,
+  placeText as writtenPlace,
+  placeToLocate,
   profileFor,
   propChangeText,
   resolvedInsights,
@@ -33,6 +38,8 @@ import {
   type PerfResourceEntry,
   type PerfScript,
   type PerfSlice,
+  type PerfTaskEntry,
+  type SessionModel,
   type PerfTarget,
   type ScriptPosition,
   type SessionMeta,
@@ -59,6 +66,8 @@ export interface PerfTextOptions {
   baseline?: PerfBaseline;
   /** What the other tabs recorded meanwhile, for the timeline. */
   events?: PageEvents;
+  /** The page's workers, by the id its tasks name. */
+  threads?: SessionModel['threads'];
   /** What its server says of a page load, where Capybara reads it too. */
   onServer?: (navigation: PerfNavigationView) => string | undefined;
 }
@@ -111,9 +120,9 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       if (options.baseline) lines.push('', ...baselineLines(meta, slice, options.baseline, redact, production));
       if (slowest.length > 0) {
         lines.push('', `Slowest interactions (${count(slice.interactions.length, 'interaction')}, ${slice.interactions.filter((entry) => entry.duration >= 200).length} at 200 ms or more):`);
-        for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
+        for (const interaction of slowest) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id, options.threads));
       }
-      lines.push(...overviewLines(slice, redact, production));
+      lines.push(...overviewLines(slice, redact, production, options.threads));
       lines.push('', 'Pass section (insights, vitals, timeline, interactions, frames, shifts, resources, timings, renders, samples) for the full lists.');
       break;
     }
@@ -149,7 +158,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         options,
       );
       const what = navigation.type === 'soft-navigation' ? 'the route change to' : 'the load of';
-      const shown = steps.map((step) => timelineLine(step, located, redact, production)).filter((line, index) => !matcher || steps[index]!.kind === 'mark' || matcher.test(line));
+      const shown = steps.map((step) => timelineLine(step, located, redact, production, options.threads)).filter((line, index) => !matcher || steps[index]!.kind === 'mark' || matcher.test(line));
       lines.push(
         `What happened during ${what} ${redact.url(navigation.url)}, in order. Times are page time: 0 is when the page began loading.${omitted > 0 ? ` The ${steps.length} steps that took longest; ${omitted} more left out, pass limit for more.` : ''}`,
         ...shown,
@@ -177,7 +186,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         [...shown].sort((a, b) => b.duration - a.duration).flatMap((entry) => functionPlaces(slice, entry.start, entry.start + entry.duration)),
       );
       lines.push(`${count(matched.length, 'interaction')} at 16 ms or more${omitted > 0 ? `; showing the newest ${shown.length}, pass before: ${shown[0]!.seq} for older ones` : ''}.`);
-      for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id));
+      for (const interaction of shown) lines.push(...interactionLines(slice, interaction, located, redact, production, options.baseline, meta.info.id, options.threads));
       break;
     }
     case 'frames': {
@@ -195,6 +204,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
         const functions = functionsLine(slice, frame.start, frame.start + frame.duration, located, production);
         if (functions) lines.push(`  ${functions}`);
       }
+      if (slice.tasks.length > 0) lines.push('', `${count(slice.tasks.length, 'long task')} in workers, which the page does not wait for:`, ...slice.tasks.slice(-(options.limit ?? 20)).map((task) => `- seq ${task.seq}  ${taskText(task, options.threads)}`));
       break;
     }
     case 'shifts': {
@@ -237,7 +247,7 @@ export async function performanceText(meta: SessionMeta, slice: PerfSlice, optio
       const components = topComponents(slice.commits, options.limit ?? 20).filter((component) => !matcher || matcher.test(component.name));
       const truncated = slice.commits.filter((commit) => commit.truncated).length;
       lines.push(
-        `${count(slice.commits.length, 'React commit')}; components by their own render time, child components left out${truncated > 0 ? `; ${count(truncated, 'commit')} had a tree too large to walk whole` : ''}:`,
+        `${count(slice.commits.length, `${rendererName(slice.commits)} commit`)}; components by their own render time, child components left out${truncated > 0 ? `; ${count(truncated, 'commit')} had a tree too large to walk whole` : ''}:`,
       );
       for (const component of components) {
         lines.push(`${component.name}  ${duration(component.self)} self  ${duration(component.total)} with children  ${count(component.count, 'render')} in ${count(component.commits, 'commit')}${component.mounts ? `, ${count(component.mounts, 'mount')}` : ''}`);
@@ -286,7 +296,8 @@ function introLines(meta: SessionMeta, slice: PerfSlice): string[] {
   if (env?.background && !wholePage(slice)?.metrics.LCP) {
     lines.push('The page loaded in the background, where browsers time no paint: it has no LCP and no FCP. Have it reloaded in a tab that is in view to measure them.');
   }
-  if (env?.react && !env.react.profiling) lines.push('React render times need a development build of React.');
+  const missingTimes = missingRenders(env);
+  if (missingTimes) lines.push(missingTimes);
   const sampling = env?.profiler?.state;
   if (sampling === 'on' || sampling === 'paused') lines.push('Slow interactions and long frames of 100 ms or more list the functions that ran, from the page’s call stacks sampled every 10 ms.');
   if (sampling === 'blocked') {
@@ -404,6 +415,7 @@ function interactionLines(
   production: boolean,
   baseline?: PerfBaseline,
   sessionId?: string,
+  threads?: SessionModel['threads'],
 ): string[] {
   const before = baselineInteraction(baseline, interaction, sessionId);
   const other = before && interactionUnderOther(slice, before, interaction);
@@ -412,11 +424,11 @@ function interactionLines(
   const lines = [
     `- seq ${interaction.seq}  ${at(interaction.start)}  ${interaction.type} on ${targetText(interaction.target, production, located) || 'an element no longer on the page'}  ${duration(interaction.duration)} = input delay ${duration(interaction.inputDelay)} + processing ${duration(interaction.processing)} + presentation ${duration(interaction.presentation)}${under ? `  at ${under}` : ''}${compared}`,
   ];
-  const { frames, commits } = overlapping(slice, interaction.start, interaction.start + interaction.duration);
+  const { frames, commits, tasks } = overlapping(slice, interaction.start, interaction.start + interaction.duration);
   const components = topComponents(commits, 5);
   if (components.length > 0) {
     const cut = commits.some((commit) => commit.truncated) ? ' (a large tree: components it had no time to reach count toward those above)' : '';
-    lines.push(`  React rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
+    lines.push(`  ${rendererName(commits)} rendered: ${components.map((c) => `${c.name} ${duration(c.self)}${c.count > 1 ? ` (${c.count} renders)` : ''}`).join(', ')}${cut}`);
     // The component rendered most often, which a rerender insight is about.
     const most = components.reduce((best, component) => (component.count > best.count ? component : best));
     if (most.count > 1 && most.why) lines.push(`  Why ${most.name} rendered: ${whyText(most.why)}`);
@@ -424,6 +436,7 @@ function interactionLines(
   const functions = functionsLine(slice, interaction.start, interaction.start + interaction.duration, located, production);
   if (functions) lines.push(`  ${functions}`);
   for (const frame of frames) lines.push(...frameLines(frame, located, redact, '  ', production));
+  for (const task of tasks) lines.push(`  Meanwhile, which the page does not wait for: ${taskText(task, threads)}`);
   return lines;
 }
 
@@ -535,12 +548,20 @@ function scriptName(script: { fn?: string; url?: string }): string {
   return script.fn || script.url?.split('/').pop()?.split('?')[0] || '(anonymous)';
 }
 
-function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean): string[] {
+const workerName = (task: PerfTaskEntry, threads: SessionModel['threads'] = {}) => threads[task.thread ?? '']?.name ?? task.thread ?? '(unknown)';
+const taskText = (task: PerfTaskEntry, threads: SessionModel['threads'] = {}) =>
+  `${duration(task.duration)} at ${at(task.start)} in the worker ${workerName(task, threads)}, ${task.handler ? `${task.handler} (a ${task.cause} handler)` : `a ${task.cause} handler`}`;
+
+function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean, threads?: SessionModel['threads']): string[] {
   const lines: string[] = [];
   const frames = slice.frames;
   if (frames.length > 0) {
     const longest = frames.reduce((a, b) => (b.duration > a.duration ? b : a));
     lines.push('', `Long frames: ${frames.length}; the longest ${duration(longest.duration)} at ${at(longest.start)}.`);
+  }
+  if (slice.tasks.length > 0) {
+    const longest = slice.tasks.reduce((a, b) => (b.duration > a.duration ? b : a));
+    lines.push(`Workers: ${count(slice.tasks.length, 'task')} of 50 ms or more, which the page does not wait for; the longest ${taskText(longest, threads)}. Section frames lists them.`);
   }
   if (slice.shifts.length > 0) {
     const counted = slice.shifts.filter((shift) => !shift.hadRecentInput);
@@ -554,7 +575,7 @@ function overviewLines(slice: PerfSlice, redact: Redactor, production: boolean):
     lines.push(`Slowest resources (${resources.length}${dev > 0 ? `, ${dev} dev-server modules left out` : ''}):`, ...slowest.map((entry) => `  ${resourceLine(entry, redact)}`));
   }
   const components = topComponents(slice.commits, 3);
-  if (components.length > 0) lines.push(`Most React render time: ${components.map((c) => `${c.name} ${duration(c.self)} in ${count(c.commits, 'commit')}`).join(', ')}.`);
+  if (components.length > 0) lines.push(`Most ${rendererName(slice.commits)} render time: ${components.map((c) => `${c.name} ${duration(c.self)} in ${count(c.commits, 'commit')}`).join(', ')}.`);
   return lines;
 }
 
@@ -598,7 +619,7 @@ const GROUP_NAMES: Record<TimelineResourceGroup, [string, string]> = {
   other: ['other resource', 'other resources'],
 };
 
-function timelineLine(step: TimelineStep, located: Located, redact: Redactor, production: boolean): string {
+function timelineLine(step: TimelineStep, located: Located, redact: Redactor, production: boolean, threads?: SessionModel['threads']): string {
   const when = 'end' in step && step.end !== undefined && step.end - step.at >= 1 ? `${at(step.at)}–${at(step.end)}` : at(step.at);
   switch (step.kind) {
     case 'mark':
@@ -621,9 +642,11 @@ function timelineLine(step: TimelineStep, located: Located, redact: Redactor, pr
     case 'interaction':
       return `${when}  ${step.entry.type} on ${targetText(step.entry.target, production) || 'an unknown element'}, ${duration(step.entry.duration)} to the next paint`;
     case 'commit':
-      return `${when}  React commit ${duration(step.entry.duration)}: ${step.entry.components.slice(0, 3).map((component) => `${component.name} ${duration(component.self)}`).join(', ')}`;
+      return `${when}  ${frameworkName(step.entry.framework)} commit ${duration(step.entry.duration)}: ${step.entry.components.slice(0, 3).map((component) => `${component.name} ${duration(component.self)}`).join(', ')}`;
     case 'timing':
       return `${when}  ${step.entry.kind} ${step.entry.name}${step.entry.duration === undefined ? '' : ` ${duration(step.entry.duration)}`}`;
+    case 'task':
+      return `${when}  in the worker ${workerName(step.entry, threads)}: ${duration(step.entry.duration)} in ${step.entry.handler ?? `a ${step.entry.cause} handler`}`;
     case 'change':
       return `${when}  state: ${step.entry.title}${step.entry.note ? ` · ${step.entry.note}` : ''}`;
     case 'error':
@@ -633,15 +656,16 @@ function timelineLine(step: TimelineStep, located: Located, redact: Redactor, pr
 
 function resourceLine(entry: PerfResourceEntry, redact: Redactor): string {
   const size = entry.transfer === 0 && entry.size ? 'cached' : entry.size !== undefined ? formatBytes(entry.size) : '';
-  const steps = [entry.waiting !== undefined && `waiting ${duration(entry.waiting)}`, entry.download !== undefined && `download ${duration(entry.download)}`].filter(Boolean).join(', ');
+  const steps = [entry.worker !== undefined && (entry.transfer === 0 ? 'answered by the service worker' : `started the service worker ${duration(entry.worker)}`), entry.waiting !== undefined && `waiting ${duration(entry.waiting)}`, entry.download !== undefined && `download ${duration(entry.download)}`].filter(Boolean).join(', ');
   return `${redact.url(entry.url)}  ${entry.type}  ${duration(entry.duration)}${size ? `  ${size}` : ''}${entry.renderBlocking ? '  render-blocking' : ''}${steps ? `  (${steps})` : ''}`;
 }
 
 /** `at src/App.tsx:12:3` for a place in the app's own files, once mapped; nothing for one that is not. */
 function placeText(place: CodePlace | undefined, located: Located | undefined): string | undefined {
-  const mapped = !place ? undefined : 'file' in place ? place : located?.get(placeKey(place));
+  const sought = place && placeToLocate(place);
+  const mapped = (sought && located?.get(sought.key)) ?? (place && 'file' in place ? place : undefined);
   // A chunk the page took for the app's own can turn out to hold a package.
-  return mapped && !/(?:^|[\\/])node_modules[\\/]/.test(mapped.file) ? `at ${mapped.file}:${mapped.line}:${mapped.column}` : undefined;
+  return mapped && !/(?:^|[\\/])node_modules[\\/]/.test(mapped.file) ? `at ${writtenPlace(mapped)}` : undefined;
 }
 
 function targetText(target: PerfTarget | undefined, production: boolean, located?: Located): string {
@@ -704,7 +728,7 @@ function placeKey(place: { url: string; line: number; column: number }): string 
 }
 
 /**
- * Source files of the scripts in these frames and of the places React knows for these elements, through the server's
+ * Source files of the scripts in these frames and of the places the page’s framework knows for these elements, through the server's
  * `locate`; none when it fails.
  */
 async function locateAll(
@@ -728,7 +752,8 @@ async function locateAll(
   const scripts = wanted.size;
   for (const target of targets) {
     const place = target?.source;
-    if (place && 'url' in place && wanted.size - scripts < MAX_LOCATED) wanted.set(placeKey(place), place);
+    const sought = place && placeToLocate(place);
+    if (sought && wanted.size - scripts < MAX_LOCATED) wanted.set(sought.key, sought.position);
   }
   // Functions are asked for on their own: a production bundle has many, and each answer names one and tells whose it is.
   const own = new Map<string, ScriptPosition>();

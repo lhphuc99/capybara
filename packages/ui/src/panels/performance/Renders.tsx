@@ -1,4 +1,4 @@
-import { perfRowKey, topComponents, type ComponentTotals, type PerfCommitEntry, type PerfRenderWhy, type PropChangeKind } from '@capybara-devtools/protocol';
+import { frameworkName, missingRenders, perfRowKey, rendererName, topComponents, type ComponentTotals, type PerfCommitEntry, type PerfRenderWhy, type PropChangeKind } from '@capybara-devtools/protocol';
 import { useMemo } from 'react';
 import { EmptyMessage } from '../../components/EmptyMessage';
 import { commitSearchText, formatAt, formatMs, targetLabel } from '../../perf';
@@ -12,16 +12,12 @@ export type RenderMode = 'commits' | 'components';
 export const commitKey = perfRowKey.renders;
 export const componentKey = (entry: ComponentTotals) => entry.name;
 
-/** Why there are no render times, when React was seen but did not give them. */
-export function renderNote(ctx: PerfContext): string | undefined {
-  const react = ctx.env?.react;
-  if (!react || react.profiling) return undefined;
-  const note = ctx.env?.notes?.find((text) => text.startsWith('React reports render times'));
-  if (note) return note;
-  return ctx.env?.build === 'production'
-    ? 'React render times come from development builds of React; this is a production build.'
-    : 'React did not report render times for this page.';
-}
+/** Why there are no render times, when a framework was seen but did not give them. */
+export const renderNote = (ctx: PerfContext): string | undefined => missingRenders(ctx.env);
+
+/** What the page renders with, as far as it has said. */
+export const rendererOf = (ctx: PerfContext): string =>
+  ctx.env?.react ? 'React' : rendererName((ctx.env?.frameworks ?? []).map(({ name }) => ({ framework: name })));
 
 export function RendersView({
   ctx,
@@ -44,11 +40,11 @@ export function RendersView({
   const skipped = ctx.slice.skipped.commits;
   const note = renderNote(ctx);
   const empty = (
-    <EmptyMessage title={all.length > 0 ? 'No renders match' : note ? 'No render times' : 'No React renders yet'}>
+    <EmptyMessage title={all.length > 0 ? 'No renders match' : note ? 'No render times' : `No ${rendererOf(ctx)} renders yet`}>
       <p>
         {all.length > 0
           ? 'Change the filter to see the others.'
-          : (note ?? 'Capybara times what React renders in development builds of React. Commits quicker than 1 ms are left out.')}
+          : (note ?? `Capybara times what ${rendererOf(ctx)} renders in development builds of ${rendererOf(ctx)}. Commits quicker than 1 ms are left out.`)}
       </p>
     </EmptyMessage>
   );
@@ -112,7 +108,7 @@ export function RendersView({
       items={commits}
       rowKey={commitKey}
       columns="pf-cm"
-      label="React commits"
+      label={`${rendererName(commits)} commits`}
       strip={strip}
       selectedKey={selectedKey}
       onSelect={onSelect}
@@ -151,7 +147,7 @@ function CommitDetail({ ctx, commit, onClose }: { ctx: PerfContext; commit: Perf
   }, [ctx.lists.interactions, commit]);
   return (
     <>
-      <DetailHead title={`React commit · ${formatMs(commit.duration)}`} note={clock ? `${formatAt(commit.start)} · ${clock}` : formatAt(commit.start)} onClose={onClose} />
+      <DetailHead title={`${frameworkName(commit.framework)} commit · ${formatMs(commit.duration)}`} note={clock ? `${formatAt(commit.start)} · ${clock}` : formatAt(commit.start)} onClose={onClose} />
       <div className="detail-body">
         <ComponentsSection commits={[commit]} limit={10} />
         <section className="section">
@@ -168,7 +164,7 @@ function CommitDetail({ ctx, commit, onClose }: { ctx: PerfContext; commit: Perf
               ],
             ]}
           />
-          <p className="note">The slowest 10 components of each commit are kept; times are from React's development build, which runs slower than production.</p>
+          <p className="note">The slowest 10 components of each commit are kept; times are from {frameworkName(commit.framework)}’s development build, which runs slower than production.</p>
         </section>
       </div>
     </>

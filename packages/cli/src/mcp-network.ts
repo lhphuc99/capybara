@@ -41,7 +41,7 @@ export interface NetworkQuery {
   before?: number;
 }
 
-export function filterRequests(requests: NetworkEntry[], query: NetworkQuery, redact: Redactor): NetworkEntry[] {
+export function filterRequests(requests: NetworkEntry[], query: NetworkQuery, redact: Redactor, inThread: (entry: NetworkEntry) => boolean = () => true): NetworkEntry[] {
   const matcher = searchMatcher(query.search);
   const status = statusFilter(query.status);
   return requests.filter((entry) => {
@@ -49,6 +49,7 @@ export function filterRequests(requests: NetworkEntry[], query: NetworkQuery, re
     if (query.type && !isOfType(entry, query.type)) return false;
     if (query.errors && !isError(entry)) return false;
     if (query.mocked && !entry.mock) return false;
+    if (!inThread(entry)) return false;
     if (status && !status(entry)) return false;
     if (query.minDuration !== undefined && (entry.duration ?? 0) < query.minDuration) return false;
     if (query.after !== undefined && entry.seq <= query.after) return false;
@@ -112,7 +113,8 @@ function statusFilter(spec: string | undefined): ((entry: NetworkEntry) => boole
   throw new Error(`Unknown status filter "${spec}". Use a status such as 404, a class such as 4xx or 5xx, "failed" or "pending".`);
 }
 
-export function requestLine(entry: NetworkEntry, redact: Redactor): string {
+/** `worker`: the name of the page's worker that made it. */
+export function requestLine(entry: NetworkEntry, redact: Redactor, worker?: string): string {
   const columns = [
     entry.id,
     clock(entry.ts),
@@ -123,7 +125,7 @@ export function requestLine(entry: NetworkEntry, redact: Redactor): string {
     redact.url(entry.url),
   ];
   const operation = entry.operation ? `  [${operationLabel(entry.operation)}]` : '';
-  return columns.join('  ') + operation + requestTags(entry) + requestNote(entry, redact);
+  return columns.join('  ') + operation + (worker ? `  {in the worker ${worker}}` : '') + requestTags(entry) + requestNote(entry, redact);
 }
 
 const SOCKET_STATES: Record<NetworkEntry['state'], string> = { pending: 'connecting', open: 'open', done: 'closed', failed: 'failed' };

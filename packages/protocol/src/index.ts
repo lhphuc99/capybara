@@ -451,6 +451,11 @@ export interface NetworkTimingPayload {
   protocol?: string;
   /** Answered from the browser's cache, or by a service worker. */
   cached?: boolean;
+  /**
+   * It went to the page's service worker first, and waited this long for that to be ready. When it is `cached` too,
+   * `waiting` is the worker's own time rather than a server's, unless the worker left it to the browser's cache.
+   */
+  worker?: number;
 }
 
 /** A WebSocket the app created. Later `ws.*` events refer to it by `id`. */
@@ -621,7 +626,20 @@ export type PerfNavigationType =
  * A place in the page's code: in a script as the dev server served it, which the server maps to its source file
  * (`locate`), or in a source file already, as React 18 records its elements. `line` and `column` are 1-based.
  */
-export type CodePlace = { url: string; line: number; column: number } | { file: string; line: number; column: number };
+export type CodePlace =
+  | { url: string; line: number; column: number }
+  /** `line` 0: only the file is known. `fn`: a function in it, whose place the server finds (`locate`), better than this one. */
+  | { file: string; line: number; column: number; fn?: FunctionText };
+
+/**
+ * A function told by its text, without sending any: its length, and two rolling hashes of its UTF-16 units (each the last
+ * times 31, or 131, plus the next, modulo 2^32). `scripts` are the page's own it can be in, as the dev server served them.
+ */
+export interface FunctionText {
+  scripts: string[];
+  length: number;
+  hash: [number, number];
+}
 
 /** An element someone interacted with, or one that moved. For an interaction, the control around what was hit. */
 export interface PerfTarget {
@@ -629,9 +647,9 @@ export interface PerfTarget {
   selector: string;
   /** Its text, shortened. */
   text?: string;
-  /** The component of the app's own code that `source` is in; from development builds of React. */
+  /** The component of the app's own code that `source` is in; from development builds of React, Vue, Svelte and Angular. */
   component?: string;
-  /** The React event handler the interaction ran, e.g. `onSave`; left out when it is a package's own. */
+  /** The event handler the interaction ran, e.g. `onSave`; left out when it is a package's own. */
   handler?: string;
   /**
    * Where to look in the app's own code: where it gave the element its handler, or, when the handler is a package's
@@ -664,6 +682,14 @@ export interface PerfConditions {
 }
 
 /** What a session can measure, and under which conditions. The latest of each source is kept through `clear`. */
+export interface PerfFramework {
+  name: 'vue' | 'svelte' | 'angular';
+  version?: string;
+  /** It says how long components take to render; `note` says why not. */
+  renders: boolean;
+  note?: string;
+}
+
 export interface PerfEnvPayload {
   source: PerfSource;
   /** Development builds are several times slower; their numbers are for comparing before and after a change. */
@@ -674,6 +700,8 @@ export interface PerfEnvPayload {
   entryTypes?: string[];
   /** Only development builds of React report render times. */
   react?: { version?: string; profiling: boolean };
+  /** The page's other frameworks that Capybara reads. */
+  frameworks?: PerfFramework[];
   /** Why part of the measuring stopped, e.g. React internals it could not read. */
   notes?: string[];
   /** The page was not in view when it began loading: browsers time no paint for it, so it has no LCP and no FCP. */
@@ -892,6 +920,24 @@ export type PerfFramePayload =
     }
   | { type: 'longtask'; start: number; duration: number; skipped?: number };
 
+/** Something a worker did in one go for 50 ms or more, timed by the SDK: browsers report no long tasks there. */
+export interface PerfTaskPayload {
+  start: number;
+  duration: number;
+  /** What ran it. */
+  cause: 'message' | 'timer';
+  /** The function's name. */
+  handler?: string;
+}
+
+/** A worker of the page, which connects on its own and adds to the page's session. */
+export interface ThreadInfo {
+  id: string;
+  /** What `new Worker(url, { name })` called it, else its script's file name. */
+  name: string;
+  url: string;
+}
+
 /** A resource the page loaded, from Resource Timing. Step times are missing when the server did not allow them. */
 export interface PerfResource {
   url: string;
@@ -916,6 +962,8 @@ export interface PerfResource {
   encoding?: string;
   /** Where the browser took it from besides the network (`deliveryType`), e.g. `cache`. */
   delivery?: string;
+  /** As `NetworkTimingPayload.worker`. */
+  worker?: number;
   /** A module of the dev server (Vite, Next.js), which the UI can hide. */
   dev?: boolean;
 }
@@ -988,8 +1036,10 @@ export interface PerfComponentTime {
 }
 
 export interface PerfCommit {
+  /** What rendered it; React when it does not say. */
+  framework?: PerfFramework['name'];
   start: number;
-  /** How long React took to render the tree for this commit. */
+  /** How long it took to render what changed at once: React's commit, Vue's flush, Angular's change detection. */
   duration: number;
   /** The slowest ones, by `self`. */
   components: PerfComponentTime[];
@@ -1167,6 +1217,10 @@ export interface EventPayloads {
   'perf.profile': PerfProfilePayload;
   'perf.page': PerfPagePayload;
   'perf.presses': PerfPressesPayload;
+  'perf.task': PerfTaskPayload;
+  /** Added by the server as a worker joins its page's session, and as it ends. */
+  'thread.start': ThreadInfo;
+  'thread.end': { id: string };
 }
 
 export type EventKind = keyof EventPayloads;
@@ -1180,6 +1234,8 @@ export type CapybaraEvent = {
      * not do, as browsers stop that clock while the computer sleeps.
      */
     mono?: number;
+    /** What ran it, when that is a worker of the page rather than the page: the `id` of its `thread.start`. */
+    thread?: string;
     kind: K;
     payload: EventPayloads[K];
   };
@@ -1354,7 +1410,7 @@ export interface NetworkCommands {
 }
 
 /** A place in a script as the dev server served it: a UTF-16 `offset`, or a 1-based `line` and `column`. */
-export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number };
+export type ScriptPosition = { url: string; offset: number } | { url: string; line: number; column: number } | FunctionText;
 
 /** `line` and `column` are 1-based. */
 export interface SourcePosition {
@@ -1377,7 +1433,11 @@ export type CommandResult =
   | { t: 'result'; id: string; ok: false; error: string };
 
 export type ClientToServer =
-  | { t: 'hello'; protocol: number; session: SessionInfo }
+  /**
+   * `join`: a worker adds to the session of the page that made it. `shift` is how many ms after the page's clock its own
+   * began. `session` is its own, for when that page is not known here, and for servers that do not know `join`.
+   */
+  | { t: 'hello'; protocol: number; session: SessionInfo; join?: { sessionId: string; thread: ThreadInfo; shift: number } }
   | { t: 'events'; events: CapybaraEvent[] }
   | CommandResult;
 
@@ -1402,6 +1462,8 @@ export interface SessionMeta {
    * this computer, whose dev server opens them. Missing from older servers.
    */
   editable?: boolean;
+  /** Workers of the page that are connected now. */
+  workers?: number;
   /** What sources that joined the session say of it, as what Capybara's Chrome bridge does not record of a page. */
   notes?: string[];
 }

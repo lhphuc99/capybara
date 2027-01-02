@@ -136,6 +136,8 @@ export interface RecordedSession {
   seq?: number;
   lastSeen: number;
   address?: string;
+  /** The page's workers, so that one that reconnects sends only what is missing. */
+  threads?: Array<{ id: string; sitesFrom: number; shift: number; lastSeq: number }>;
 }
 
 /** What a source that joins a session answers itself: commands of these plugins go to it instead of the app. */
@@ -251,7 +253,28 @@ interface Session {
   siteContext?: SiteContext;
   /** Sources that joined it and answer commands themselves. */
   joined?: Joined[];
+  /** The page's workers by id, oldest first, which connect on their own and add to its session. */
+  threads: Map<string, Thread>;
 }
+
+/** A worker of a page. */
+interface Thread {
+  /** What its call sites' ids begin at here: each thread of a page counts its own from 1. */
+  sitesFrom: number;
+  /** Its clock began this many ms after the page's. */
+  shift: number;
+  lastSeq: number;
+  socket: WebSocket | null;
+  started: EventOf<'thread.start'>;
+  ended?: EventOf<'thread.end'>;
+}
+
+/** Workers of one page read at a time, and remembered. */
+const MAX_LIVE_THREADS = 16;
+const MAX_THREADS = 100;
+const SITES_PER_THREAD = 1_000_000;
+/** A worker can be up before its page's SDK has connected. */
+const JOIN_WAIT_MS = 3_000;
 
 interface SiteEvents {
   defined?: EventOf<'code.site'>;
@@ -437,6 +460,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       s.perf.pins.size +
       s.sites.size,
     ...(s.address && { address: s.address }),
+    ...([...s.threads.values()].some(live) && { workers: [...s.threads.values()].filter(live).length }),
     ...(s.joined?.some((source) => source.note) && { notes: s.joined.flatMap((source) => (source.note ? [source.note] : [])) }),
   });
 
@@ -452,6 +476,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       ...s.perf.samples,
       ...s.perf.profiles,
       ...[...s.sites.values()].flatMap((site) => [site.defined, site.mapped].filter((event) => event !== undefined)),
+      ...[...s.threads.values()].flatMap((thread) => [thread.started, ...(thread.ended ? [thread.ended] : [])]),
     ].sort((a, b) => a.seq - b.seq);
 
   const serverInfo = (viewer?: WebSocket): ServerInfo => ({
@@ -535,13 +560,80 @@ export function createServer(options: ServerOptions): CapybaraServer {
         address,
         page,
         sites: new Map(),
+        threads: new Map(),
       };
       sessions.set(info.id, session);
     }
     session.lastSeen = Date.now();
     broadcast({ t: 'session', session: meta(session) });
     prune();
+    for (const wait of [...waitingToJoin]) if (wait.sessionId === info.id) wait.now();
     return session;
+  };
+
+  const waitingToJoin = new Set<{ sessionId: string; now(): void }>();
+  /** The session a worker joins: the page's, connected from the same address, which may still be connecting itself. */
+  const sessionToJoin = (sessionId: string, address: string | undefined): Promise<Session | undefined> => {
+    const found = () => {
+      const session = sessions.get(sessionId);
+      return session?.socket && session.address === address ? session : undefined;
+    };
+    const now = found();
+    if (now) return Promise.resolve(now);
+    return new Promise((done) => {
+      const wait = {
+        sessionId,
+        now() {
+          clearTimeout(timer);
+          waitingToJoin.delete(wait);
+          done(found());
+        },
+      };
+      const timer = setTimeout(wait.now, JOIN_WAIT_MS);
+      timer.unref?.();
+      waitingToJoin.add(wait);
+    });
+  };
+
+  const live = (thread: Thread) => thread.socket !== null;
+  /** Undefined when the page has too many already. */
+  const attachThread = (session: Session, join: NonNullable<Extract<ClientToServer, { t: 'hello' }>['join']>, ws: WebSocket): Thread | undefined => {
+    const { thread: info } = join;
+    let thread = session.threads.get(info.id);
+    if (thread) {
+      if (thread.socket && thread.socket !== ws) thread.socket.close();
+      thread.socket = ws;
+      if (thread.ended) {
+        thread.ended = undefined;
+        add(session, [thread.started]);
+        broadcast({ t: 'session', session: meta(session) });
+      }
+      return thread;
+    }
+    if ([...session.threads.values()].filter(live).length >= MAX_LIVE_THREADS) return undefined;
+    const started = { seq: 0, ts: Date.now(), kind: 'thread.start', payload: { id: info.id, name: info.name.slice(0, 80), url: info.url.slice(0, 512) } } as EventOf<'thread.start'>;
+    const last = Math.max(0, ...[...session.threads.values()].map((one) => one.sitesFrom));
+    thread = { sitesFrom: last + SITES_PER_THREAD, shift: join.shift, lastSeq: 0, socket: ws, started };
+    session.threads.set(info.id, thread);
+    while (session.threads.size > MAX_THREADS) {
+      const over = [...session.threads].find(([, one]) => !live(one));
+      if (!over) break;
+      session.threads.delete(over[0]);
+    }
+    add(session, [started]);
+    broadcast({ t: 'session', session: meta(session) });
+    return thread;
+  };
+  const endThread = (session: Session, thread: Thread) => {
+    thread.socket = null;
+    add(session, [{ seq: 0, ts: Date.now(), kind: 'thread.end', payload: { id: thread.started.payload.id } } as CapybaraEvent]);
+    broadcast({ t: 'session', session: meta(session) });
+  };
+  /** What the server itself has to say of a session, after what is still being mapped. */
+  const add = (session: Session, events: CapybaraEvent[]) => {
+    const current = () => !closed && sessions.get(session.info.id) === session;
+    if (session.queue) inOrder(session, () => (current() ? store(session, events) : undefined));
+    else if (current()) store(session, events);
   };
 
   const pin = (stores: Session['state']['stores'], event: EventOf<'state.store'>) => {
@@ -611,6 +703,14 @@ export function createServer(options: ServerOptions): CapybaraServer {
   };
 
   const keep = (session: Session, event: CapybaraEvent) => {
+    if (event.kind === 'thread.start' || event.kind === 'thread.end') {
+      const known = session.threads.get(event.payload.id);
+      if (event.kind === 'thread.end') {
+        if (known) known.ended = event;
+      } else if (known) known.started = event;
+      else session.threads.set(event.payload.id, { sitesFrom: (session.threads.size + 1) * SITES_PER_THREAD, shift: 0, lastSeq: 0, socket: null, started: event });
+      return;
+    }
     if (event.kind === 'code.site' || event.kind === 'code.site.mapped') {
       keepSite(session, event);
       return;
@@ -645,22 +745,38 @@ export function createServer(options: ServerOptions): CapybaraServer {
       lastSeen: recorded.lastSeen,
       address: recorded.address,
       sites: new Map(),
+      threads: new Map(),
     };
     for (const event of recorded.events) keep(session, event);
+    for (const { id, ...thread } of recorded.threads ?? []) Object.assign(session.threads.get(id) ?? {}, thread);
     sessions.set(recorded.info.id, session);
   }
 
-  const ingest = (session: Session, events: unknown) => {
+  /** An event of a worker as one of its page's: in the page's time, with call sites that are not taken for the page's. */
+  const fromThread = ({ sitesFrom, shift, started }: Thread, event: CapybaraEvent): CapybaraEvent => {
+    const payload: Record<string, unknown> = { ...(event.payload as object) };
+    if (typeof payload.site === 'number') payload.site += sitesFrom;
+    if (event.kind === 'code.site' && typeof payload.id === 'number') payload.id += sitesFrom;
+    if (event.kind.startsWith('perf.') && typeof payload.start === 'number') payload.start += shift;
+    return { ...event, ...(typeof event.mono === 'number' && { mono: event.mono + shift }), payload, thread: started.payload.id } as CapybaraEvent;
+  };
+
+  const ingest = (session: Session, events: unknown, thread?: Thread) => {
     if (!Array.isArray(events)) return;
+    const source = thread ?? session;
     const fresh: CapybaraEvent[] = [];
     // After a reconnect the app replays from its buffer; anything at or below lastSeq is a duplicate.
     for (const event of events as CapybaraEvent[]) {
-      if (event && typeof event.seq === 'number' && typeof event.kind === 'string' && event.seq > session.lastSeq) {
-        session.lastSeq = event.seq;
-        // Only the server maps call sites.
-        if (event.kind === 'code.site.mapped') continue;
-        const stack = event.kind === 'code.site' ? event.payload?.stack : undefined;
-        fresh.push(typeof stack === 'string' && stack.length > MAX_SITE_STACK ? { ...event, payload: { ...event.payload, stack: stack.slice(0, MAX_SITE_STACK) } } as CapybaraEvent : event);
+      if (event && typeof event.seq === 'number' && typeof event.kind === 'string' && event.seq > source.lastSeq) {
+        source.lastSeq = event.seq;
+        // Only the server maps call sites, and tells of workers.
+        if (event.kind === 'code.site.mapped' || event.kind === 'thread.start' || event.kind === 'thread.end') continue;
+        if (thread) {
+          const own = fromThread(thread, event);
+          fresh.push(cutSite(own));
+          continue;
+        }
+        fresh.push(cutSite(event));
       }
     }
     if (fresh.length === 0) return;
@@ -723,6 +839,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
   const acceptClient = (ws: WebSocket, req: http.IncomingMessage) => {
     watch(ws);
     let session: Session | undefined;
+    let thread: Thread | undefined;
     const address = isLocalConnection(req.socket) ? undefined : unmapped(req.socket.remoteAddress);
     const page = req.headers.origin !== undefined;
 
@@ -743,6 +860,17 @@ export function createServer(options: ServerOptions): CapybaraServer {
           return;
         }
         const info = message.session;
+        const { join } = message;
+        if (isJoin(join)) {
+          void sessionToJoin(join.sessionId, address).then((found) => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            thread = found && attachThread(found, join, ws);
+            // A page this server does not know, or one with too many: a session of its own says what it does all the same.
+            session = thread ? found : attach(Number.isFinite(info.startedAt) ? info : { ...info, startedAt: Date.now() }, ws, address, page);
+            send(ws, { t: 'welcome', lastSeq: (thread ?? session!).lastSeq });
+          });
+          return;
+        }
         session = attach(Number.isFinite(info.startedAt) ? info : { ...info, startedAt: Date.now() }, ws, address, page);
         send(ws, { t: 'welcome', lastSeq: session.lastSeq });
         // Sent without rules too: a page that kept some from before its reload learns here which still hold.
@@ -752,14 +880,15 @@ export function createServer(options: ServerOptions): CapybaraServer {
       const current = session;
       if (!current) return;
       if (message.t === 'events') {
-        ingest(current, message.events);
-      } else if (message.t === 'result') {
+        ingest(current, message.events, thread);
+      } else if (message.t === 'result' && !thread) {
         if (pending.get(message.id)?.sessionId === current.info.id) finish(message.id, message);
       }
     });
 
     ws.on('close', () => {
       const current = session;
+      if (current && thread?.socket === ws) endThread(current, thread);
       if (!current || current.socket !== ws) return;
       current.socket = null;
       current.lastSeen = Date.now();
@@ -1189,6 +1318,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         seq: s.seq,
         lastSeen: s.lastSeen,
         ...(s.address && { address: s.address }),
+        ...(s.threads.size > 0 && { threads: [...s.threads].map(([id, { sitesFrom, shift, lastSeq }]) => ({ id, sitesFrom, shift, lastSeq })) }),
       })),
 
     kept: () => ({ baselines: Object.fromEntries(baselines), mocks: mocks.all() }),
@@ -1245,6 +1375,17 @@ function withJoinedPlugins(session: Session): SessionInfo {
   if (!own || !session.joined?.length) return session.info;
   const plugins = [...new Set([...own, ...session.joined.flatMap((source) => source.plugins)])];
   return plugins.length === own.length ? session.info : { ...session.info, plugins };
+}
+
+/** A call site's stack as long as one is kept. */
+function cutSite(event: CapybaraEvent): CapybaraEvent {
+  const stack = event.kind === 'code.site' ? event.payload?.stack : undefined;
+  return typeof stack === 'string' && stack.length > MAX_SITE_STACK ? ({ ...event, payload: { ...event.payload, stack: stack.slice(0, MAX_SITE_STACK) } } as CapybaraEvent) : event;
+}
+
+function isJoin(join: unknown): join is NonNullable<Extract<ClientToServer, { t: 'hello' }>['join']> {
+  const { sessionId, thread, shift } = (join ?? {}) as Partial<NonNullable<Extract<ClientToServer, { t: 'hello' }>['join']>>;
+  return typeof sessionId === 'string' && typeof thread?.id === 'string' && typeof thread.name === 'string' && typeof thread.url === 'string' && Number.isFinite(shift);
 }
 
 /** In the order viewers list them. */

@@ -10,7 +10,7 @@ import type {
   PerfShiftEntry,
   PerfSlice,
 } from './perf-model.js';
-import { describeScript, inNavigation, inpInteraction, METRIC_THRESHOLDS, topComponents, type ComponentTotals } from './perf-model.js';
+import { describeScript, frameworkName, inNavigation, inpInteraction, METRIC_THRESHOLDS, rendererName, topComponents, type ComponentTotals } from './perf-model.js';
 import { resourceGroup } from './perf-timeline.js';
 import { mainReason, type PropChangeKind } from './render-why.js';
 
@@ -500,8 +500,19 @@ const interactionEvidence = (entry: PerfInteractionEntry) => ({ view: 'interacti
 const VIRTUALIZE = 'Keep long lists virtualized, so only the rows in view render.';
 const STABLE_KIND: Partial<Record<PropChangeKind, string>> = { function: 'a new function', object: 'a new object', children: 'new elements' };
 
+/** How each framework is told to skip a component that has nothing new to show. */
+const SKIP: Record<string, (name: string) => string> = {
+  Vue: (name) => `Pass each ${name} only what it shows, so its props stay the same and Vue skips it; v-memo does that for a row of plain elements.`,
+  Angular: (name) => `Give ${name} changeDetection: ChangeDetectionStrategy.OnPush, so Angular checks it only when an input or a signal it reads changes.`,
+};
+const RENDER_LESS: Record<string, string> = {
+  React: 'Render less: memo components that render again with the same props, and keep long lists virtualized.',
+  Vue: 'Render less: keep the props of components that show nothing new the same, and keep long lists virtualized.',
+  Angular: 'Render less: components with OnPush change detection, and long lists virtualized.',
+};
+
 /** What to do about a component that rendered many times in one interaction, from why its updates rendered. */
-function rerenderInsight(entry: PerfInteractionEntry, component: ComponentTotals, commits: number): Draft {
+function rerenderInsight(entry: PerfInteractionEntry, component: ComponentTotals, commits: number, by: string): Draft {
   const { name, count, self, mounts, why } = component;
   const over = commits > 1 ? `, over ${plural(commits, 'commit')}` : '';
   const base = { id: `rerender:${name}`, stake: { metric: 'INP' as const, ms: self }, evidence: [interactionEvidence(entry)] };
@@ -521,7 +532,7 @@ function rerenderInsight(entry: PerfInteractionEntry, component: ComponentTotals
       ...base,
       title,
       why: `${head}: most of them likely show nothing new.`,
-      fix: [`Wrap ${name} in memo, and keep the props it gets the same between renders (useCallback, useMemo).`, VIRTUALIZE],
+      fix: [SKIP[by]?.(name) ?? `Wrap ${name} in memo, and keep the props it gets the same between renders (useCallback, useMemo).`, VIRTUALIZE],
     };
   }
   const seen = `In ${main.count.toLocaleString('en-US')} of the ${plural(why.sampled, 'update')} Capybara looked at`;
@@ -624,22 +635,23 @@ const INP_RULES: Rule[] = [
         commits.flatMap((commit) => commit.components),
         (component) => component.self,
       );
+      const by = rendererName(commits);
       const handler = entry.target?.handler;
       const who = handler ? `${handler}${entry.target?.component ? ` in ${entry.target.component}` : ''}` : 'Its handlers';
       return [
         {
           id: `inp-processing:${entry.target?.selector ?? entry.type}`,
           title: `${interactionName(entry)} spends ${ms(entry.processing)} in JavaScript`,
-          why: `${who} and what ${handler ? 'it' : 'they'} set off run for ${ms(entry.processing)}${rendered > 0 ? `; React renders for ${ms(rendered)}${top ? `, most of it in ${top.name} (${ms(top.self)})` : ''}` : ''}.`,
+          why: `${who} and what ${handler ? 'it' : 'they'} set off run for ${ms(entry.processing)}${rendered > 0 ? `; ${by} renders for ${ms(rendered)}${top ? `, most of it in ${top.name} (${ms(top.self)})` : ''}` : ''}.`,
           fix: [
             'Do only what the next frame needs in the handler; move the rest after it, e.g. with setTimeout.',
-            ...(rendered > 0 ? ['Render less: memo components that render again with the same props, and keep long lists virtualized.'] : []),
+            ...(rendered > 0 ? [RENDER_LESS[by] ?? RENDER_LESS.React!] : []),
           ],
           stake: { metric: 'INP', ms: entry.processing },
-          evidence: [interactionEvidence(entry), ...commits.map((commit) => ({ view: 'renders' as const, label: `React commit at ${ms(commit.start)}`, entry: commit }))],
+          evidence: [interactionEvidence(entry), ...commits.map((commit) => ({ view: 'renders' as const, label: `${frameworkName(commit.framework)} commit at ${ms(commit.start)}`, entry: commit }))],
           ...(entry.target && { target: entry.target.selector }),
           ...(entry.target?.source && { source: entry.target.source }),
-          ...(rendered > 0 && !facts.production && { caveat: 'React’s development build renders several times slower than production.' }),
+          ...(rendered > 0 && !facts.production && { caveat: `${by}’s development build renders several times slower than production.` }),
         },
       ];
     },
@@ -652,14 +664,15 @@ const INP_RULES: Rule[] = [
       const entry = slowInteraction(facts);
       if (!entry || entry.presentation < Math.max(entry.inputDelay, entry.processing)) return [];
       const end = entry.start + entry.duration;
+      const during = facts.commits.filter((commit) => commit.start < end && commit.start + commit.duration > entry.start);
       const mounts = sum(
-        facts.commits.filter((commit) => commit.start < end && commit.start + commit.duration > entry.start).flatMap((commit) => commit.components.map((component) => component.mounts ?? 0)),
+        during.flatMap((commit) => commit.components.map((component) => component.mounts ?? 0)),
       );
       return [
         {
           id: `inp-presentation:${entry.target?.selector ?? entry.type}`,
           title: `${interactionName(entry)} takes ${ms(entry.presentation)} to paint after its handlers`,
-          why: `After the handlers, the browser spends ${ms(entry.presentation)} on style, layout and paint${mounts > 0 ? `; React mounted ${plural(mounts, 'component')}` : ''}.`,
+          why: `After the handlers, the browser spends ${ms(entry.presentation)} on style, layout and paint${mounts > 0 ? `; ${rendererName(during)} mounted ${plural(mounts, 'component')}` : ''}.`,
           fix: ['Change less of the page at once: show a first part, keep long lists virtualized.', 'Avoid CSS that is costly to lay out and paint on what changes, as large shadows, filters or animated sizes.'],
           stake: { metric: 'INP', ms: entry.presentation },
           evidence: [interactionEvidence(entry)],
@@ -673,14 +686,14 @@ const INP_RULES: Rule[] = [
     group: 'INP',
     dev: 'report',
     find({ interactions, commits }) {
-      let worst: { entry: PerfInteractionEntry; component: ComponentTotals; commits: number } | undefined;
+      let worst: { entry: PerfInteractionEntry; component: ComponentTotals; commits: number; by: string } | undefined;
       for (const entry of interactions) {
         const end = entry.start + entry.duration;
         const during = commits.filter((commit) => commit.start < end && commit.start + commit.duration > entry.start);
         const component = topComponents(during, Number.POSITIVE_INFINITY).find((totals) => totals.count >= 50 && totals.self >= 20);
-        if (component && (!worst || component.self > worst.component.self)) worst = { entry, component, commits: during.length };
+        if (component && (!worst || component.self > worst.component.self)) worst = { entry, component, commits: during.length, by: rendererName(during.filter((commit) => commit.components.some((one) => one.name === component.name))) };
       }
-      return worst ? [rerenderInsight(worst.entry, worst.component, worst.commits)] : [];
+      return worst ? [rerenderInsight(worst.entry, worst.component, worst.commits, worst.by)] : [];
     },
   },
 ];

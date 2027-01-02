@@ -1,4 +1,4 @@
-import { PERF_MAX_LOCATE, type CodePlace, type PerfScript, type ScriptPosition, type SourcePosition } from '@capybara-devtools/protocol';
+import { PERF_MAX_LOCATE, placeText, placeToLocate, type CodePlace, type PerfScript, type ScriptPosition, type SourcePosition } from '@capybara-devtools/protocol';
 import { useEffect, useSyncExternalStore } from 'react';
 import { locate } from '../connection';
 
@@ -16,10 +16,6 @@ let version = 0;
 
 function keyOf(sessionId: string, script: Pick<PerfScript, 'url' | 'char'>): string {
   return `${sessionId}\n${script.url}\n${script.char}`;
-}
-
-function placeKey(sessionId: string, place: { url: string; line: number; column: number }): string {
-  return `${sessionId}\n${place.url}\n${place.line}:${place.column}`;
 }
 
 function subscribe(listener: () => void) {
@@ -95,16 +91,25 @@ export function useMapped(sessionId: string, places: ReadonlyArray<CodePlace | u
 
   useEffect(() => {
     const wanted = new Map<string, ScriptPosition>();
-    for (const place of places) if (place && 'url' in place) wanted.set(placeKey(sessionId, place), place);
+    for (const place of places) {
+      const sought = place && placeToLocate(place);
+      if (sought) wanted.set(`${sessionId}\n${sought.key}`, sought.position);
+    }
     ask(sessionId, wanted);
   }, [sessionId, places]);
 
-  return (place) => (!place ? null : 'file' in place ? place : answer(placeKey(sessionId, place)));
+  return (place) => {
+    if (!place) return null;
+    const sought = placeToLocate(place);
+    const position = sought && answer(`${sessionId}\n${sought.key}`);
+    // The file is known meanwhile, and when the function in it is not found.
+    return 'file' in place ? (position ?? place) : position;
+  };
 }
 
 /** `src/App.tsx:42:7`; the server already gives the path as people read it. */
 export function sourceText(position: SourcePosition): string {
-  return `${position.file}:${position.line}:${position.column}`;
+  return placeText(position);
 }
 
 /** A path as short as still tells the file: one inside the project as it is, one elsewhere on the computer by its end. */

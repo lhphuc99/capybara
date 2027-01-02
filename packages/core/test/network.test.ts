@@ -706,6 +706,26 @@ describe('networkPlugin: timing', () => {
     expect(ResourceObserver.current).toBeUndefined();
   });
 
+  it('says how long the page waited for its service worker, apart from the queue', async () => {
+    vi.stubGlobal('PerformanceObserver', ResourceObserver);
+    globalThis.fetch = vi.fn(async () => new Response('{}'));
+    const { of, teardown } = harness({ xhr: false });
+    const start = performance.now();
+    await fetch('https://api.test/made');
+    await fetch('https://api.test/safari');
+    const plain = (name: string, at: number) => ({ ...entry(name, at), domainLookupStart: at, domainLookupEnd: at, connectStart: at, connectEnd: at, secureConnectionStart: 0 });
+    ResourceObserver.deliver(
+      { ...plain('https://api.test/made', start + 2), workerStart: start + 3, fetchStart: start + 9, requestStart: start + 10, transferSize: 0 },
+      // Safari's entry begins once its service worker is done with it.
+      { ...plain('https://api.test/safari', start + 200), workerStart: start + 40, fetchStart: start + 200, requestStart: start + 201, responseStart: start + 260, responseEnd: start + 280 },
+    );
+    expect(of('network.timing')).toEqual([
+      { id: expect.any(String), queued: 2, dns: 0, connect: 0, waiting: 52, download: 20, total: 80, protocol: 'h2', cached: true, worker: 6 },
+      { id: expect.any(String), queued: 1, dns: 0, connect: 0, waiting: 59, download: 20, total: 80, protocol: 'h2', worker: 0 },
+    ]);
+    teardown();
+  });
+
   it('can be turned off, and does nothing where the runtime has no resource entries', async () => {
     vi.stubGlobal('PerformanceObserver', ResourceObserver);
     globalThis.fetch = vi.fn(async () => new Response('{}'));

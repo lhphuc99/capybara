@@ -282,3 +282,48 @@ describe('pageEventsOf', () => {
     expect(steps.filter((step) => step.kind === 'error')).toHaveLength(1);
   });
 });
+
+describe('what a worker of the page did', () => {
+  const withWorker = () => {
+    const { events, add, model } = recorder();
+    const inWorker = () => Object.assign(events.at(-1)!, { thread: 'w1' });
+    add(0, 'perf.env', { source: 'sdk', timeOrigin: START });
+    add(10, 'thread.start', { id: 'w1', name: 'search', url: `${PAGE}search.js` });
+    add(5_000, 'log', { level: 'log', source: 'console', args: ['Found 3'] });
+    const log = inWorker().seq;
+    add(5_000, 'log', { level: 'log', source: 'console', args: ['Found 3'] });
+    add(5_010, 'perf.task', { start: 4_700, duration: 300, cause: 'message', handler: 'onRequest' }, 5_010);
+    inWorker();
+    add(5_020, 'network.request', { id: 'r1', initiator: 'fetch', method: 'GET', url: `${PAGE}api/index`, headers: {} });
+    inWorker();
+    return { events, add, model, log };
+  };
+
+  it('is part of a moment, by the name of the worker, and not folded with the same of the page', () => {
+    const { model, log } = withWorker();
+    expect(lines(momentOf(model(), { tab: 'logs', key: String(log) }, { pageUrl: PAGE }))).toEqual([
+      '−300 ms worker task onRequest · 300 ms in the worker search',
+      'this log Found 3 · in the worker search',
+      '+0 ms log Found 3',
+      '+20 ms request GET /api/index · no answer yet · in the worker search',
+    ]);
+  });
+
+  it('is in the model by the worker, which says when it ended and that it is back', () => {
+    const { add, model } = withWorker();
+    expect(model().threads.w1).toEqual({ id: 'w1', name: 'search', url: `${PAGE}search.js`, started: START + 10 });
+    expect([model().logs.map((entry) => entry.thread), model().network[0]!.thread, model().perf.tasks[0]!.thread]).toEqual([['w1', undefined], 'w1', 'w1']);
+    add(6_000, 'thread.end', { id: 'w1' });
+    add(6_000, 'thread.end', { id: 'never heard of' });
+    expect(model().threads).toEqual({ w1: expect.objectContaining({ ended: START + 6_000 }) });
+    add(7_000, 'thread.start', { id: 'w1', name: 'search', url: `${PAGE}search.js` });
+    expect(model().threads.w1!.ended).toBeUndefined();
+  });
+
+  it('has a lane in the timeline once there is any', () => {
+    const { model } = withWorker();
+    const lane = timelineOf(model().perf, undefined).lanes.find((one) => one.kind === 'tasks');
+    expect(lane?.items).toEqual([expect.objectContaining({ from: 4_700, to: 5_000, count: 1, weight: 300 })]);
+    expect(timelineOf(checkout().model.perf, undefined).lanes.some((one) => one.kind === 'tasks')).toBe(false);
+  });
+});

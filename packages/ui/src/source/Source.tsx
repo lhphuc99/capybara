@@ -1,4 +1,4 @@
-import type { CodePlace, SourcePosition } from '@capybara-devtools/protocol';
+import { placeText, type CodePlace, type SourcePosition } from '@capybara-devtools/protocol';
 import { editSource } from '../connection';
 import { canOpenFiles, useStore } from '../store';
 import { showToast } from '../toast';
@@ -7,7 +7,7 @@ import { shortFile } from './locate';
 /** `src/App.tsx:42:7`, or the file alone; where the server may have files opened, a button that opens it in the editor. */
 export function SourceLink({ sessionId, position, fileOnly = false }: { sessionId: string; position: SourcePosition; fileOnly?: boolean }) {
   const allowed = useStore((state) => canOpenFiles(state, sessionId));
-  const text = fileOnly ? shortFile(position.file) : `${shortFile(position.file)}:${position.line}:${position.column}`;
+  const text = fileOnly ? shortFile(position.file) : placeText({ ...position, file: shortFile(position.file) });
   if (!allowed) {
     return (
       <span className="pf-loc" title={position.file}>
@@ -35,7 +35,7 @@ export function OpenSourceButton({ sessionId, position }: { sessionId: string; p
   const allowed = useStore((state) => canOpenFiles(state, sessionId));
   if (!allowed || !position) return null;
   return (
-    <button type="button" className="btn small" title={`Open ${position.file}:${position.line} in your editor`} onClick={() => void open(sessionId, position)}>
+    <button type="button" className="btn small" title={`Open ${position.file}${position.line > 0 ? `:${position.line}` : ''} in your editor`} onClick={() => void open(sessionId, position)}>
       Open in editor
     </button>
   );

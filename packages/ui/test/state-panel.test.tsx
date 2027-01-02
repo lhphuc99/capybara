@@ -45,7 +45,7 @@ function session(withQueries: boolean): SessionState {
     storageVersions: {},
     state,
     perf: emptyPerfSlice(),
-    sites: new Map(),
+    sites: new Map(), threads: {},
   };
 }
 

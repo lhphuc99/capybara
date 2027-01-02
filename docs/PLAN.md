@@ -217,6 +217,15 @@ App (RN / web)                                 Máy dev
   - **Map stack từ đĩa** (`packages/cli/src/disk-source-maps.ts`): chỉ khi phiên nối từ máy này và không mang header `Origin` (trang web không giả được), chỉ file script và map nằm trong thư mục server chạy sau khi theo symlink, tối đa 20 MB. Chunk webpack của Next hỏi dev server vì chạy bằng `eval`.
   - **UI**: trang được chọn thay server dù server nối trước, trừ khi người dùng đã tự chọn; phiên server chỉ có tab Logs và Network.
 
+- **Vue, Svelte, Angular và web worker (M1c của hiệu năng)**: script, log và số đo ở `plans/261109-performance/reports/30-run.md` (chỉ ở máy).
+  - **Một bộ đọc cho mỗi framework sau cùng một giao diện** (`plugins/performance/frameworks.ts`): lúc event tới thì chỉ giữ thứ sẽ mất khi trang vẽ lại, khi gửi mới hỏi tên. Là một chunk riêng (4,2 KB brotli), chỉ tải khi trang có dấu hiệu của Vue, Svelte hay Angular; trang React không tải.
+  - **Nguồn**: Vue đọc `__vueParentComponent`, vnode và hook devtools (Vue chỉ báo thời gian cho hook có mặt lúc nó khởi động, nên SDK đặt sẵn danh sách `__VUE_DEVTOOLS_HOOK_REPLAY__`); Svelte đọc `__svelte_meta` và handler uỷ quyền; Angular dùng `ng.getOwningComponent`, `ng.getListeners` và `ɵsetProfiler`. Đều là nội bộ của bản dev, bản framework khác có thể khác, nên mỗi chỗ đọc hỏng chỉ mất chi tiết đó.
+  - **Dòng của handler**: Vue và Angular không nói hàm nằm ở đâu. SDK gửi độ dài và hai hash của chữ trong hàm (không gửi code), server tìm đúng đoạn đó trong các script trang đã tải từ dev server rồi map về nguồn. Svelte có sẵn dòng của phần tử.
+  - **Worker tự nối** tới Capybara nên luồng chính của trang không phải chuyển gì. Worker biết trang của mình qua một message mỗi chiều: SDK của trang bọc `Worker` bằng Proxy chỉ để nghe trước, hai bên đều chặn message đó trước app. Không gắn gì vào URL, không dùng blob, `BroadcastChannel` hay đoán theo thời điểm (hai tab tải lại cùng lúc thì nhầm).
+  - **Luật `join` của server**: phiên đích đang nối và cùng địa chỉ với worker; tối đa 16 worker đang chạy mỗi trang; worker không khai được worker khác, không trả lời lệnh, seq và call site đếm riêng; đồng hồ đổi về trục của trang. Trang lạ thì worker thành một phiên riêng.
+  - **Việc dài của worker tự đo** bằng cách bọc handler `message` và timer, vì trình duyệt không báo long task trong worker. Không có tên hàm bên trong: `Profiler` không tồn tại trong worker ở cả Chrome lẫn Safari.
+  - **Service worker**: `workerStart` cho biết trang chờ nó khởi động bao lâu; response 0 byte qua mạng thì "waiting" là việc của service worker, không phải của server.
+
 ## Lộ trình
 
 **M1 — MVP (repo này)**: các mục ở cột trái bảng phạm vi.
@@ -479,6 +488,7 @@ App (RN / web)                                 Máy dev
 
 **Chưa kiểm tra**
 
+- Hiệu năng web, M1c: bấm thật trên Safari với Vue, Svelte, Angular (màn hình khoá; trên Safari mới gọi thẳng bộ đọc, 24/24), Nuxt, SvelteKit và các bản SSR, Vue 2, Svelte 4, Angular dưới 20; phần tử LCP và phần tử bị xô trên ba framework; shared worker, worker lồng nhau trong app thật, worker trong Android WebView, Firefox.
 - W6: Windows và Linux, Node 20 và 24, Pages Router, runtime edge, Nuxt và SvelteKit, Fastify, server chạy nhiều tiến trình, `next dev` chạy lâu nhiều giờ.
 - W5: Firefox, React Native trần ngoài Expo Go và trên Android, Android WebView sau khi viết (spike đã thấy domain `Fetch` chạy), trang có service worker, app thật đã đăng nhập.
 - W4: Expo Go trên Android với SDK (máy ảo không còn Expo Go; cùng mã SDK đã chạy trên iOS), Flutter, VoiceOver, app thật đã đăng nhập, máy ngủ thật giữa phiên (chỉ có test), Firefox.

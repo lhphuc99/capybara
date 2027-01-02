@@ -1356,6 +1356,197 @@ describe('sources that join a session', () => {
   });
 });
 
+describe('workers of a page', () => {
+  const worker = (id = 'w1', name = 'search', shift = 250) => ({ sessionId: 'app-1', thread: { id, name, url: `http://localhost:5173/${name}.js` }, shift });
+  const own = (id = 'w1') => ({ ...session(id), appName: 'search (worker)' });
+  async function connectWorker(join: object | undefined = worker(), id = 'w1', options: Parameters<typeof connect>[2] = {}) {
+    const ws = connect('/client', {}, options);
+    await ws.opened;
+    ws.send({ t: 'hello', protocol: 1, session: own(id), ...(join && { join }) });
+    return { ws, welcome: await ws.next((m) => m.t === 'welcome') };
+  }
+  const workersOf = async () => {
+    const { meta, events } = await load();
+    return { now: meta.workers, kinds: events.filter((e: any) => e.kind.startsWith('thread.')).map((e: any) => `${e.kind} ${e.payload.id}`) };
+  };
+
+  it("adds what a worker does to its page's session, under its name, with its own count of events", async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    await deliver(app, ui, [log(1), log(2), log(3)]);
+    const { ws, welcome } = await connectWorker();
+    // 0, whatever the page is at: seq counts per connection.
+    expect(welcome.lastSeq).toBe(0);
+    ws.send({ t: 'events', events: [log(1)] });
+    await ui.next((m) => m.t === 'events' && m.events[0].thread === 'w1');
+    const { meta, events } = await load();
+    expect(events.map((e: any) => [e.seq, e.kind, e.thread])).toEqual([
+      [1, 'log', undefined],
+      [2, 'log', undefined],
+      [3, 'log', undefined],
+      [4, 'thread.start', undefined],
+      [5, 'log', 'w1'],
+    ]);
+    expect(events[3].payload).toEqual({ id: 'w1', name: 'search', url: 'http://localhost:5173/search.js' });
+    expect(meta.workers).toBe(1);
+  });
+
+  it("puts a worker's clock on the page's, and tells its call sites from the page's", async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    const site = (seq: number) => ({ seq, ts: seq, kind: 'code.site', payload: { id: 1, stack: `    at run (https://shop.example.test/a.js:${seq}:1)` } });
+    await deliver(app, ui, [site(1)]);
+    const { ws } = await connectWorker();
+    ws.send({
+      t: 'events',
+      events: [
+        site(1),
+        { ...log(2), mono: 40, payload: { ...log(2).payload, site: 1 } },
+        { seq: 3, ts: 3, mono: 400, kind: 'perf.task', payload: { start: 50, duration: 300, cause: 'message' } },
+      ],
+    });
+    await ui.next((m) => m.t === 'events' && m.events.some((e: any) => e.kind === 'perf.task'));
+    const { events } = await load();
+    const sites = events.filter((e: any) => e.kind === 'code.site').map((e: any) => e.payload.id);
+    expect(new Set(sites).size).toBe(2);
+    expect(events.find((e: any) => e.kind === 'log')).toMatchObject({ mono: 290, payload: { site: sites[1] } });
+    expect(events.find((e: any) => e.kind === 'perf.task')).toMatchObject({ mono: 650, payload: { start: 300 }, thread: 'w1' });
+  });
+
+  it('says when a worker ended, and leaves the page connected', async () => {
+    await start();
+    await connectApp();
+    const { ws } = await connectWorker();
+    ws.ws.close();
+    await vi.waitFor(async () => expect(await workersOf()).toEqual({ now: undefined, kinds: ['thread.start w1', 'thread.end w1'] }));
+    expect((await load()).meta.connected).toBe(true);
+  });
+
+  it('takes a worker that dropped out back, without what it sent before', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectApp();
+    const first = await connectWorker();
+    first.ws.send({ t: 'events', events: [log(1), log(2)] });
+    await ui.next((m) => m.t === 'events' && m.events.at(-1).thread === 'w1');
+    first.ws.ws.close();
+    await vi.waitFor(async () => expect((await workersOf()).now).toBeUndefined());
+    const again = await connectWorker();
+    expect(again.welcome.lastSeq).toBe(2);
+    again.ws.send({ t: 'events', events: [log(2), log(3)] });
+    await vi.waitFor(async () => expect((await load()).events.filter((e: any) => e.kind === 'log').map((e: any) => e.payload.args[0])).toEqual(['#1', '#2', '#3']));
+    // Running again, as the history has it.
+    expect(await workersOf()).toEqual({ now: 1, kinds: ['thread.start w1'] });
+  });
+
+  it('waits for a page that has yet to connect', async () => {
+    await start();
+    const ws = connect('/client');
+    await ws.opened;
+    ws.send({ t: 'hello', protocol: 1, session: own(), join: worker() });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ws.messages).toEqual([]);
+    await connectApp();
+    await ws.next((m) => m.t === 'welcome');
+    expect((await workersOf()).now).toBe(1);
+    const { sessions } = await (async () => {
+      const ui = viewer();
+      await ui.opened;
+      return ui.next((m) => m.t === 'init');
+    })();
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('gives a worker of a page it does not know a session of its own', { timeout: 10_000 }, async () => {
+    await start();
+    const ws = connect('/client');
+    await ws.opened;
+    ws.send({ t: 'hello', protocol: 1, session: own(), join: worker() });
+    await vi.waitFor(() => expect(ws.messages.some((m) => m.t === 'welcome')).toBe(true), 5_000);
+    expect((await load('w1')).meta.info.appName).toBe('search (worker)');
+  });
+
+  it.skipIf(!lan)('adds nothing to a page that is not connected from the same address', { timeout: 10_000 }, async () => {
+    await start();
+    await connectApp();
+    const ws = connect('/client', {}, { localAddress: lan });
+    await ws.opened;
+    ws.send({ t: 'hello', protocol: 1, session: own(), join: worker() });
+    await vi.waitFor(() => expect(ws.messages.some((m) => m.t === 'welcome')).toBe(true), 5_000);
+    expect((await load()).meta.workers).toBeUndefined();
+    expect((await load('w1')).meta.address).toBe(lan);
+  });
+
+  it('reads 16 workers of a page at a time; the next is an app of its own', async () => {
+    await start();
+    await connectApp();
+    for (let i = 1; i <= 16; i++) await connectWorker(worker(`w${i}`), `w${i}`);
+    await connectWorker(worker('w17'), 'w17');
+    expect((await load()).meta.workers).toBe(16);
+    expect((await load('w17')).meta.connected).toBe(true);
+  });
+
+  it('believes no worker that says others came or went, or what a site maps to', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectApp();
+    const { ws } = await connectWorker();
+    ws.send({
+      t: 'events',
+      events: [
+        { seq: 1, ts: 1, kind: 'thread.start', payload: { id: 'x', name: 'x', url: 'x' } },
+        { seq: 2, ts: 2, kind: 'thread.end', payload: { id: 'w1' } },
+        { seq: 3, ts: 3, kind: 'code.site.mapped', payload: { id: 1, at: { file: '/etc/passwd', line: 1, column: 1, app: true }, frames: [] } },
+        log(4),
+      ],
+    });
+    await ui.next((m) => m.t === 'events' && m.events[0].thread === 'w1');
+    expect((await load()).events.map((e: any) => e.kind)).toEqual(['thread.start', 'log']);
+  });
+
+  it('asks the page rather than a worker, and takes no answer from one', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const { app } = await connectApp();
+    const { ws } = await connectWorker();
+    ui.send({ t: 'command', sessionId: 'app-1', command: { id: 'c1', plugin: 'storage', method: 'keys' } });
+    const asked = await app.next((m) => m.t === 'command');
+    ws.send({ t: 'result', id: asked.command?.id ?? asked.id, ok: true, value: 'forged' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(ui.messages.some((m) => m.t === 'result' && m.value === 'forged')).toBe(false);
+    expect(ws.messages.some((m) => m.t === 'command')).toBe(false);
+  });
+
+  it('is taken over with its workers, so that one that comes back goes on where it was', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    await connectApp();
+    const { ws } = await connectWorker();
+    ws.send({ t: 'events', events: [{ seq: 1, ts: 1, kind: 'code.site', payload: { id: 1, stack: '' } }, log(2)] });
+    await ui.next((m) => m.t === 'events' && m.events.at(-1).thread === 'w1' && m.events.at(-1).kind === 'log');
+    const recorded = server!.recorded();
+    await server!.close();
+    await start({ sessions: recorded });
+    await connectApp();
+    const again = await connectWorker();
+    expect(again.welcome.lastSeq).toBe(2);
+    const next = viewer();
+    await next.opened;
+    again.ws.send({ t: 'events', events: [{ ...log(3), payload: { ...log(3).payload, site: 1 } }] });
+    const { events } = await next.next((m) => m.t === 'events' && m.events[0].kind === 'log');
+    const defined = (await load()).events.find((e: any) => e.kind === 'code.site');
+    expect(events[0].payload.site).toBe(defined.payload.id);
+  });
+});
+
 describe('the Chrome pages are read through', () => {
   const control = () => {
     const actions: unknown[] = [];

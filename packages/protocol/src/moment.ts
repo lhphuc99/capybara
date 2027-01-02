@@ -2,7 +2,7 @@ import type { PerfTarget, SerializedValue, StateEntrySummary } from './index.js'
 import { perfRow, perfRowKey, type PerfRow, type PerfRowList, type RowRef } from './keys.js';
 import { devModules, isDevConnection } from './network-groups.js';
 import { graphqlSocketLabel, isGraphqlSocket, operationLabel } from './operation.js';
-import { emptyPerfSlice, epochOf, pageClock, type PerfNavigationView, type PerfResourceEntry } from './perf-model.js';
+import { emptyPerfSlice, epochOf, frameworkName, pageClock, type PerfNavigationView, type PerfResourceEntry, type PerfTaskEntry } from './perf-model.js';
 import { responseErrors, statusTone } from './request-status.js';
 import { handlerLabel, serverSide, serverSideOfNavigation, type ServerSession, type ServerSide } from './server-link.js';
 import type { LogEntry, NetworkEntry, SessionModel, SocketMessage } from './session-model.js';
@@ -95,7 +95,7 @@ interface Draft extends MomentItem {
 }
 
 interface Reader {
-  model: Pick<SessionModel, 'perf'>;
+  model: Pick<SessionModel, 'perf' | 'threads'>;
   redact: MomentRedactor;
   pageHost: string | undefined;
 }
@@ -148,18 +148,23 @@ function requestTitle(reader: Reader, entry: NetworkEntry): string {
   return clip(entry.socket || entry.initiator === 'eventsource' ? shown : `${entry.method} ${shown}`);
 }
 
+/** `in the worker search`, for what the page did not do itself. */
+const workerOf = (reader: Reader, entry: { thread?: string }) => (entry.thread === undefined ? undefined : `in the worker ${reader.model.threads[entry.thread]?.name ?? entry.thread}`);
+
 function logItem(reader: Reader, entry: LogEntry): Draft {
   const title = clip(formatLogMessage(entry.args.map(reader.redact.value))) || '(empty)';
+  const worker = workerOf(reader, entry);
   const tone = entry.level === 'error' || entry.level === 'warn' ? entry.level : undefined;
   return {
     at: entry.ts,
     ref: { tab: 'logs', key: String(entry.seq) },
     label: entry.level,
     title,
+    ...(worker && { note: worker }),
     ...(tone && { tone }),
     rank: 'log',
     seq: entry.seq,
-    fold: `log ${entry.level} ${entry.site ?? ''} ${title}`,
+    fold: `log ${entry.level} ${entry.thread ?? ''} ${entry.site ?? ''} ${title}`,
     ...(entry.during && { handling: entry.during }),
   };
 }
@@ -177,21 +182,23 @@ function requestItems(reader: Reader, entry: NetworkEntry): Draft[] {
     ...((entry.during ?? (entry.incoming && entry.id)) && { handling: entry.during ?? entry.id }),
   };
   const failed = { tone: 'error' as const };
-  if (entry.oneWay) return [entry.queued === false ? { ...start, note: 'refused by the browser', ...failed } : { ...start, note: 'sent' }];
+  const worker = workerOf(reader, entry);
+  const began = (note: string): Draft => ({ ...start, note: worker ? `${note} · ${worker}` : note });
+  if (entry.oneWay) return [entry.queued === false ? { ...began('refused by the browser'), ...failed } : began('sent')];
   if (entry.socket) {
     const opened = entry.socket.existing ? 'already open when first seen' : entry.status === 101 ? 'opened' : 'connecting';
     const closed = closedAt(entry);
-    if (closed === undefined) return [{ ...start, note: opened }];
+    if (closed === undefined) return [began(opened)];
     const code = entry.socket.closeCode === undefined ? '' : `, code ${entry.socket.closeCode}`;
     const broke = entry.state === 'failed';
     const why = `${broke ? reader.redact.tokens(entry.error ?? 'failed') : 'closed'}${code}`;
     return [
-      { ...start, note: opened },
+      began(opened),
       { ...start, at: closed, note: clip(why), rank: 'answer', ...(broke && failed) },
     ];
   }
   const answered = answeredAt(entry);
-  if (answered === undefined) return [{ ...start, note: 'no answer yet' }];
+  if (answered === undefined) return [began('no answer yet')];
 
   const took = `after ${ms(entry.headersAt ?? entry.duration ?? 0)}`;
   const cut = entry.cut?.reason === 'failed' ? entry.cut : undefined;
@@ -202,6 +209,7 @@ function requestItems(reader: Reader, entry: NetworkEntry): Draft[] {
   else parts.push(`${entry.loaded ? 'loaded' : `${entry.status ?? ''} ${entry.statusText ?? ''}`.trim()} ${took}`);
   const handler = handlerLabel(entry);
   if (handler) parts.push(handler);
+  if (worker) parts.push(worker);
   const [error] = responseErrors(entry);
   if (error !== undefined) parts.push(reader.redact.tokens(error));
   if (entry.stream && entry.stream.received > 0) parts.push(plural(entry.stream.received, 'event'));
@@ -325,7 +333,7 @@ function perfItem(reader: Reader, row: PerfRow): Draft | undefined {
       return { ...base, ...lasting(row.entry.duration), label: 'long frame', title: ms(row.entry.duration), rank: 'frame' };
     case 'renders': {
       const { components, duration } = row.entry;
-      const title = clip(components.slice(0, 2).map((component) => component.name).join(', ')) || 'React commit';
+      const title = clip(components.slice(0, 2).map((component) => component.name).join(', ')) || `${frameworkName(row.entry.framework)} commit`;
       return { ...base, ...lasting(duration), label: 'render', title, note: ms(duration), rank: 'render', fold: 'render', weight: duration };
     }
     case 'shifts': {
@@ -340,6 +348,22 @@ function perfItem(reader: Reader, row: PerfRow): Draft | undefined {
     case 'resources':
       return { ...base, ...lasting(row.entry.duration), label: 'resource', title: clip(urlText(reader, row.entry.url)), note: ms(row.entry.duration), rank: 'resource' };
   }
+}
+
+function taskItem(reader: Reader, task: PerfTaskEntry): Draft | undefined {
+  const epoch = epochOf(reader.model.perf, task);
+  if (epoch === undefined) return undefined;
+  return {
+    at: whole(epoch),
+    end: whole(epoch + task.duration),
+    // Drawn by the Timeline, in no list.
+    ref: { tab: 'performance', list: 'timeline', key: String(task.seq) },
+    label: 'worker task',
+    title: task.handler ?? `${task.cause} handler`,
+    note: `${ms(task.duration)} ${workerOf(reader, task) ?? 'in a worker'}`,
+    rank: 'frame',
+    seq: task.seq,
+  };
 }
 
 function navigationItem(reader: Reader, navigation: PerfNavigationView): Draft | undefined {
@@ -461,6 +485,7 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
     each('renders', perf.commits);
     each('shifts', perf.shifts);
     each('timings', perf.timings);
+    for (const task of perf.tasks) add(taskItem(reader, task));
     for (const navigation of perf.navigations) add(navigationItem(reader, navigation));
   }
 
@@ -513,7 +538,7 @@ export function momentOf(model: SessionModel, anchor: MomentAnchor, options: Mom
 
 /** What a server did to answer one request, a line for each log and request, oldest first. */
 export function serverSideItems(side: ServerSide, options: Pick<MomentOptions, 'redact'> = {}): MomentItem[] {
-  const reader: Reader = { model: { perf: emptyPerfSlice() }, redact: options.redact ?? NOTHING_HIDDEN, pageHost: hostOf(side.incoming.url) };
+  const reader: Reader = { model: { perf: emptyPerfSlice(), threads: {} }, redact: options.redact ?? NOTHING_HIDDEN, pageHost: hostOf(side.incoming.url) };
   const lines: Draft[] = [];
   for (const { log, request } of side.work) {
     const drafts = log ? [logItem(reader, log)] : request ? requestItems(reader, request) : [];

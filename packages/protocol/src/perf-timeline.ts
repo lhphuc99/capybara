@@ -6,6 +6,7 @@ import type {
   PerfResourceEntry,
   PerfShiftEntry,
   PerfSlice,
+  PerfTaskEntry,
   PerfTimingEntry,
 } from './perf-model.js';
 import type { PageEvent, PageEvents } from './moment.js';
@@ -13,11 +14,11 @@ import { inNavigation } from './perf-model.js';
 
 // One time axis for a page load and what ran after it, as the UI's Timeline view and `capybara mcp` show it.
 
-export type TimelineLaneKind = 'document' | 'resources' | 'frames' | 'shifts' | 'interactions' | 'commits' | 'timings' | 'changes' | 'errors';
+export type TimelineLaneKind = 'document' | 'resources' | 'frames' | 'shifts' | 'interactions' | 'commits' | 'timings' | 'tasks' | 'changes' | 'errors';
 export type TimelineResourceGroup = 'script' | 'style' | 'font' | 'image' | 'fetch' | 'other';
 export type TimelineMarkName = 'TTFB' | 'FCP' | 'LCP' | 'DOMContentLoaded' | 'Load' | 'Route';
 
-export type TimelineEntry = PerfResourceEntry | PerfFrameEntry | PerfShiftEntry | PerfInteractionEntry | PerfCommitEntry | PerfTimingEntry | PageEvent;
+export type TimelineEntry = PerfResourceEntry | PerfFrameEntry | PerfShiftEntry | PerfInteractionEntry | PerfCommitEntry | PerfTimingEntry | PerfTaskEntry | PageEvent;
 
 export interface TimelineItem {
   from: number;
@@ -140,6 +141,7 @@ interface Lists {
   interactions: PerfInteractionEntry[];
   commits: PerfCommitEntry[];
   timings: PerfTimingEntry[];
+  tasks: PerfTaskEntry[];
   changes: PageEvent[];
   errors: PageEvent[];
 }
@@ -155,6 +157,7 @@ function listsOf(slice: PerfSlice, navigation: PerfNavigationView | undefined, h
     interactions: of(slice.interactions),
     commits: of(slice.commits),
     timings: of(slice.timings),
+    tasks: of(slice.tasks),
     changes: of(events?.changes ?? []),
     errors: of(events?.errors ?? []),
   };
@@ -293,6 +296,7 @@ export function timelineOf(slice: PerfSlice, navigation: PerfNavigationView | un
   lane('interactions', lists.interactions, span, (interaction) => interaction.duration);
   lane('commits', lists.commits, span, (commit) => commit.duration);
   lane('timings', lists.timings, span, (timing) => timing.duration ?? 0);
+  if (lists.tasks.length > 0) lane('tasks', lists.tasks, span, (task) => task.duration);
   if (lists.changes.length > 0) lane('changes', lists.changes, span, () => 0);
   if (lists.errors.length > 0) lane('errors', lists.errors, span, () => 0);
 
@@ -345,6 +349,7 @@ export type TimelineStep =
   | { kind: 'interaction'; at: number; end: number; entry: PerfInteractionEntry }
   | { kind: 'commit'; at: number; end: number; entry: PerfCommitEntry }
   | { kind: 'timing'; at: number; end?: number; entry: PerfTimingEntry }
+  | { kind: 'task'; at: number; end: number; entry: PerfTaskEntry }
   | { kind: 'change'; at: number; entry: PageEvent }
   | { kind: 'error'; at: number; entry: PageEvent };
 
@@ -393,6 +398,7 @@ export function timelineSteps(slice: PerfSlice, navigation: PerfNavigationView, 
   for (const timing of lists.timings) {
     steps.push({ kind: 'timing', at: timing.start, ...(timing.duration !== undefined && { end: timing.start + timing.duration }), entry: timing, rank: timing.duration ?? 1 });
   }
+  for (const task of lists.tasks) steps.push({ kind: 'task', at: task.start, end: task.start + task.duration, entry: task, rank: task.duration });
   for (const change of lists.changes) steps.push({ kind: 'change', at: change.start, entry: change, rank: 1 });
   // An error is worth a line however short.
   for (const error of lists.errors) steps.push({ kind: 'error', at: error.start, entry: error, rank: Number.MAX_VALUE });

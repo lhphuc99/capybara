@@ -321,6 +321,32 @@ describe('capybara mcp', () => {
     expect(sessions.text).toContain('- web-1: Shop (web, localhost:6868) · connected');
   });
 
+  it("tells what a page's worker logged and asked for from what the page did", async () => {
+    const info = { id: 'page-w', appName: 'Finder', platform: 'web', sdk: { name: '@capybara-devtools/web', version: '0.12.0' }, startedAt: 1, url: 'http://localhost:5173/' };
+    const line = (seq: number, text: string) => ({ seq, ts: 1_700_000_000_000 + seq, kind: 'log', payload: { level: 'log', source: 'console', args: [text] } });
+    const page = await otherApp(info, [line(1, 'from the page')]);
+    const worker = new WebSocket(`ws://127.0.0.1:${port}/client`);
+    await new Promise((resolve) => worker.once('open', resolve));
+    worker.send(JSON.stringify({ t: 'hello', protocol: 1, session: { ...info, id: 'w-1', appName: 'search (worker)' }, join: { sessionId: 'page-w', thread: { id: 'w-1', name: 'search', url: 'http://localhost:5173/search.js' }, shift: 10 } }));
+    worker.once('message', () =>
+      worker.send(JSON.stringify({ t: 'events', events: [line(1, 'from the worker'), { seq: 2, ts: 1_700_000_000_002, kind: 'network.request', payload: { id: 'wr1', initiator: 'fetch', method: 'GET', url: 'http://localhost:5173/api/index', headers: {} } }] })),
+    );
+    const { call } = await connect();
+    const logs = async (args = {}) => (await call('get_logs', { session: 'page-w', ...args })).text;
+    await until(() => logs(), (text) => text.includes('from the worker'));
+    expect(await logs()).toMatch(/LOG {3}from the worker \[in the worker search\]/);
+    expect(await logs({ worker: 'search' })).not.toContain('from the page');
+    expect(await logs({ worker: 'page' })).not.toContain('from the worker');
+    expect(await logs({ worker: 'parse' })).toContain("The page has no worker parse that runs Capybara's SDK; it has search.");
+    expect((await call('get_network', { session: 'page-w', worker: 'search' })).text).toMatch(/GET .*\/api\/index {2}\{in the worker search\}/);
+    expect((await call('get_network', { session: 'page-w', worker: 'page' })).text).toContain('0 of 1 requests match');
+    expect((await call('list_sessions')).text).toMatch(/page-w: Finder .* · 1 worker · /);
+    expect((await call('get_logs', { session: 'web-1', worker: 'search' })).text).toContain('initWorker() of @capybara-devtools/web/worker');
+    worker.close();
+    page.close();
+    await call('remove_session', { session: 'page-w' });
+  });
+
   it('lists what happened around an entry from every tab, with credentials hidden', async () => {
     const { call } = await ready();
     const error = /#(\d+) \S+ ERROR/.exec((await call('get_logs', { level: ['error'] })).text)![1]!;

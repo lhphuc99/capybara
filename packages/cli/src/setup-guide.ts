@@ -882,6 +882,11 @@ function appGuide(project: AppProject, options: GuideOptions): string[] {
       `- The \`${dev}\` check keeps the SDK out of production bundles. init() does nothing in a production build anyway, unless it gets \`allowProduction: true\`.`,
     );
   }
+  if (!native) {
+    lines.push(
+      "- Web workers are recorded in their page's session when `initWorker()` from `@capybara-devtools/web/worker` is called at the top of each worker's file (the one `new Worker(new URL(…))` names). Like init(), it does nothing in a production build.",
+    );
+  }
   if (next?.server) {
     lines.push(
       '- The server is a session of its own, under the page’s in the app menu: what it was asked, what it asked others, its logs and errors. A request of the page has a Server tab with what the server did to answer it.',

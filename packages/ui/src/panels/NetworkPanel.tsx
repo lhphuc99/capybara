@@ -12,6 +12,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { isServerSession } from '../servers';
+import { threadName } from '../threads';
 import { BackChip } from '../components/BackChip';
 import { EmptyMessage } from '../components/EmptyMessage';
 import { HiddenNotice } from '../components/HiddenNotice';
@@ -178,6 +179,10 @@ export function NetworkPanel({ session }: { session: SessionState }) {
   const [mocksView, setMocksView] = useMocksView();
   const [mockFilter, setMockFilter] = useMockFilter();
   const anyMocked = useMemo(() => network.some((entry) => entry.mock), [network]);
+  const { threads } = session;
+  const anyWorkers = useMemo(() => network.some((entry) => entry.thread), [network]);
+  const [onlyWorkers, setOnlyWorkers] = useKept('network:workers', false);
+  const fromWorkers = onlyWorkers && anyWorkers;
 
   const matcher = useMemo(() => makeMatcher(query), [query]);
   // What each part of the toolbar lets through, apart, to tell which of them hides a request.
@@ -186,6 +191,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
       group: (entry: NetworkEntry) => shownGroup === 'all' || networkGroupOf(entry) === shownGroup,
       modules: (entry: NetworkEntry) => showDev || !modules.has(entry.id),
       filter: (entry: NetworkEntry) => passes(entry, shownFilter),
+      workers: (entry: NetworkEntry) => !fromWorkers || entry.thread !== undefined,
       mocked: (entry: NetworkEntry) => mockFilter === null || (mockFilter === 'all' ? entry.mock !== undefined : entry.mock?.rule === mockFilter.rule),
       query(entry: NetworkEntry) {
         if (!matcher) return true;
@@ -195,9 +201,9 @@ export function NetworkPanel({ session }: { session: SessionState }) {
         return inContent && (matcher.test(contentText(entry)) || matcher.test(siteSearchText(callSiteOf({ sites }, entry))));
       },
     }),
-    [sites, shownFilter, shownGroup, showDev, modules, matcher, inContent, mockFilter],
+    [sites, shownFilter, shownGroup, showDev, modules, matcher, inContent, mockFilter, fromWorkers],
   );
-  const visible = useMemo(() => listed.filter((entry) => lets.group(entry) && lets.modules(entry) && lets.filter(entry) && lets.mocked(entry) && lets.query(entry)), [listed, lets]);
+  const visible = useMemo(() => listed.filter((entry) => lets.group(entry) && lets.modules(entry) && lets.filter(entry) && lets.mocked(entry) && lets.workers(entry) && lets.query(entry)), [listed, lets]);
   const selected = selectedId ? network.find((entry) => entry.id === selectedId) : undefined;
 
   const virtualizer = useVirtualizer({
@@ -250,6 +256,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
     if (!lets.query(selected)) hides.push({ by: `the filter “${query}”`, undo: () => setQuery('') });
     if (!lets.filter(selected)) hides.push({ by: `the ${filters.find(({ id }) => id === shownFilter)?.label} filter`, undo: () => setFilter('all') });
     if (!lets.mocked(selected)) hides.push({ by: 'the Mocked filter', undo: () => setMockFilter(null) });
+    if (!lets.workers(selected)) hides.push({ by: 'the Workers filter', undo: () => setOnlyWorkers(false) });
     if (!lets.group(selected)) hides.push({ by: `the ${NETWORK_GROUPS.find((known) => known.group === shownGroup)?.label} filter`, undo: () => setGroup('all') });
     if (!lets.modules(selected)) hides.push({ by: '“Hide the dev server’s modules”', undo: () => setShowDev(true) });
   }
@@ -313,6 +320,11 @@ export function NetworkPanel({ session }: { session: SessionState }) {
                   {label}
                 </button>
               ))}
+          {anyWorkers && (
+            <button type="button" className="chip" aria-pressed={fromWorkers} title="Requests the page’s workers made" onClick={() => setOnlyWorkers(!onlyWorkers)}>
+              Workers
+            </button>
+          )}
           {(anyMocked || mockFilter !== null) && (
             <button
               type="button"
@@ -462,6 +474,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
                     <NetworkRow
                       key={item.key}
                       entry={entry}
+                      thread={entry.thread === undefined ? undefined : threadName(threads, entry.thread)}
                       index={item.index}
                       top={item.start}
                       selected={entry.id === selectedId}
@@ -492,6 +505,7 @@ export function NetworkPanel({ session }: { session: SessionState }) {
 
 function NetworkRow({
   entry,
+  thread,
   index,
   top,
   selected,
@@ -501,6 +515,8 @@ function NetworkRow({
   onKey,
 }: {
   entry: NetworkEntry;
+  /** The worker that made it. */
+  thread: string | undefined;
   index: number;
   top: number;
   selected: boolean;
@@ -541,6 +557,11 @@ function NetworkRow({
         {errors > 0 && <span className="net-op-errors">{errors === 1 ? '1 error' : `${errors} errors`}</span>}
         {hops > 0 && <span className="net-tag">{hops === 1 ? '1 redirect' : `${hops} redirects`}</span>}
         {entry.preflight && <span className={`net-tag${preflightRefused ? ' warn' : ''}`}>{preflightRefused ? 'preflight failed' : 'preflight'}</span>}
+        {thread !== undefined && (
+          <span className="net-tag" title={`Made in the worker ${thread}`}>
+            {thread}
+          </span>
+        )}
         {entry.mock && <MockTag mock={entry.mock} />}
         {entry.throttled && (
           <span className="net-tag slowed" title="Capybara’s network throttling added to its time">
