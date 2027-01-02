@@ -30,6 +30,7 @@ import { debug } from './debug.js';
 import { CdpError, METHOD_NOT_FOUND, type CdpCall, type CdpEvent, type EvaluateResult } from './metro-debugger.js';
 import { relayEvent, releaseEvent, siteOf, type Request, type SiteTable } from './metro-events.js';
 import { MAX_HELD_EVENTS, openSession, type Session } from './metro-relay.js';
+import { resendIn } from './resend.js';
 import type { JoinOptions, PerfControl, SessionSink } from './server.js';
 
 /** What a tab's watcher needs from the bridge. */
@@ -611,7 +612,7 @@ export class PageWatcher {
       url: doc.url,
       ...(probe?.userAgent && { userAgent: probe.userAgent }),
       runtime: `${this.host.browserName()} · no SDK`,
-      plugins: ['console', 'errors', 'network', 'mock', 'performance', 'storage', 'app'],
+      plugins: ['console', 'errors', 'network', 'mock', 'resend', 'performance', 'storage', 'app'],
       ...(doc.late && { attachedLate: true }),
     };
     doc.state = 'reading';
@@ -672,9 +673,9 @@ export class PageWatcher {
     const join = () =>
       this.host.join(sdk, {
         // An SDK that leaves its requests to the bridge leaves their mocking to it too.
-        plugins: yields ? ['browser', 'mock'] : ['browser'],
+        plugins: yields ? ['browser', 'mock', 'resend'] : ['browser'],
         onCommand: (plugin, method, params, from) =>
-          plugin === 'mock' && method === 'status' ? Promise.resolve(this.mock.book()) : plugin === 'browser' && doc.storage ? doc.storage.command(method, params, from) : Promise.reject(new Error(`Unknown command ${plugin}.${method}`)),
+          plugin === 'resend' ? this.resend(doc, method, params) : plugin === 'mock' && method === 'status' ? Promise.resolve(this.mock.book()) : plugin === 'browser' && doc.storage ? doc.storage.command(method, params, from) : Promise.reject(new Error(`Unknown command ${plugin}.${method}`)),
         ...(!yields && { note: OLD_SDK_NOTE }),
       });
     let sink = join();
@@ -777,13 +778,27 @@ export class PageWatcher {
   /** Runs in the page's main world; `onReply` as the answer comes, before any later event. */
   private evaluate(expression: string, onReply?: (value: unknown) => void): Promise<unknown> {
     return this.host
-      .call('Runtime.evaluate', { expression, returnByValue: true, ...(this.contextId && { contextId: this.contextId }) }, { sessionId: this.sessionId, ...(onReply && { onReply: (answer: unknown) => onReply((answer as EvaluateResult | undefined)?.result?.value) }) })
+      .call<EvaluateResult>('Runtime.evaluate', { expression, returnByValue: true, ...(this.contextId && { contextId: this.contextId }) }, { sessionId: this.sessionId, ...(onReply && { onReply: (answer: unknown) => onReply((answer as EvaluateResult | undefined)?.result?.value) }) })
+      .then((answer) => answer?.result?.value)
       .catch((error: unknown) => debug(`Could not run code in ${this.doc?.url ?? 'a tab'}`, error));
+  }
+
+  /** Has the page send a request: its own `fetch` does, with the page's cookies, origin and policies. */
+  private resend(doc: Doc, method: string, params: unknown): Promise<unknown> {
+    const { network } = doc;
+    if (method !== 'send' || !network) return Promise.reject(new Error('The page is not ready to send requests'));
+    return resendIn(network.expected, params, {
+      evaluate: (expression) => this.evaluate(expression),
+      pageUrl: doc.url,
+      browser: true,
+      hidden: (id, name) => network.hidden(id, name),
+    });
   }
 
   private command(doc: Doc, plugin: string, method: string, params: unknown, local: boolean): Promise<unknown> {
     if (plugin === 'storage' && doc.storage) return doc.storage.command(method, params, { local });
     if (plugin === 'mock' && method === 'status') return Promise.resolve(this.mock.book());
+    if (plugin === 'resend') return this.resend(doc, method, params);
     if (plugin === 'network' && method === 'body') {
       const id = (params as { id?: unknown } | undefined)?.id;
       if (typeof id !== 'string' || !doc.network) return Promise.reject(new Error('No such request'));

@@ -69,6 +69,7 @@ export function InitiatorTab({ entry, session }: { entry: NetworkEntry; session:
 
 function whyNoSite(entry: NetworkEntry, session: SessionState): string {
   const { info } = session.meta;
+  if (entry.resent) return 'Capybara had the app send it: no line of the app’s own code did.';
   if (entry.observed === 'events') return "React Native's native code loaded this image: no call in the app's JavaScript made the request.";
   if (readsWithoutSdk(info)) return 'Metro reported this request without the JavaScript stack that made it, as Expo Go does for every request.';
   const older = compareVersions(info.sdk.version, SITES_SINCE);

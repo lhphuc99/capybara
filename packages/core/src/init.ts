@@ -5,6 +5,7 @@ import { appPlugin } from './plugins/app.js';
 import { consolePlugin } from './plugins/console.js';
 import { networkPlugin, type NetworkPluginOptions } from './plugins/network.js';
 import { createMocks, type MockOptions } from './plugins/network/mock.js';
+import { createResend } from './plugins/network/resend.js';
 import { performancePlugin, type PerformancePlatform, type PerformancePluginOptions } from './plugins/performance/index.js';
 import { statePlugin, type StatePluginOptions } from './plugins/state/index.js';
 import { storagePlugin, type StorageAdapter, type StorageProvider } from './plugins/storage.js';
@@ -86,8 +87,10 @@ export function initClient(options: CommonInitOptions, production: boolean, plat
     const ignoreUrls = [...setup.networkNoise, ...(network.ignoreUrls ?? [])];
     // In a production build, an app mocked by mistake is somebody's app.
     const mock = setup.mocks && (network.mock ?? !production) ? createMocks(setup.mocks) : undefined;
-    plugins.push(networkPlugin({ ...network, ignoreUrls }, mock?.mocks));
+    const resend = (network.resend ?? !production) ? createResend(network.redactHeaders) : undefined;
+    plugins.push(networkPlugin({ ...network, ignoreUrls }, mock?.mocks, resend?.resend));
     if (mock) plugins.push(mock.plugin);
+    if (resend) plugins.push(resend.plugin);
     if (setup.images && network.images !== false) {
       const isIgnored = (url: string) =>
         ignoreUrls.some((pattern) => {

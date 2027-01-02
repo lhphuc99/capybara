@@ -1,7 +1,9 @@
+import { resolve } from 'node:path';
 import { matchesEverything, ruleEffect, ruleSummary, type MockBook, type MockDraft, type MockRule, type NetworkEntry, type SessionMeta } from '@capybara-devtools/protocol';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ViewerConnection } from './mcp-connection.js';
+import { readMockSeed, writeMocks } from './mock-files.js';
 import type { Redactor } from './mcp-redact.js';
 import { count, pickSession, sessionHeader, truncate } from './mcp-text.js';
 
@@ -95,6 +97,8 @@ export function registerMockWrites(server: McpServer, { connection, run, open, r
       }),
   );
 
+  registerMockFiles(server, { connection, run, open, redact }, openMockable);
+
   server.registerTool(
     'remove_mock',
     {
@@ -116,6 +120,49 @@ export function registerMockWrites(server: McpServer, { connection, run, open, r
         for (const rule of chosen) await connection.mock(meta.info.id, { op: 'remove', ruleId: rule.id });
         const { requests } = await open(meta.info.id);
         return `${sessionHeader(meta)}: removed ${chosen.length === 0 ? 'nothing' : chosen.map((rule) => redact.url(ruleSummary(rule))).join(', ')}.\n${listText(meta, await connection.mocksOf(meta.info), requests, redact)}`;
+      }),
+  );
+}
+
+function registerMockFiles(server: McpServer, { connection, run }: MockToolContext, openMockable: (id: string | undefined) => Promise<SessionMeta>): void {
+  const file = z.string().describe('Path of the file, ending in .json, from the folder the assistant works in or absolute: e.g. mocks/empty-cart.mocks.json.');
+  server.registerTool(
+    'save_mocks',
+    {
+      title: 'Save the mocks of an app to a file',
+      description:
+        'Writes the mock rules of an app to a JSON file, as Save to file in the Mocks pane does: to keep them once Capybara stops, or to commit them beside the app. load_mocks, the pane and npx capybara-devtools --mocks <file> read it. An existing file is replaced only when it holds Capybara mocks.',
+      inputSchema: { session, file },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    (args) =>
+      run(async () => {
+        const { sessions } = await connection.listSessions();
+        const meta = pickSession(sessions, args.session);
+        const { rules } = await connection.mocksOf(meta.info);
+        if (rules.length === 0) throw new Error(`${sessionHeader(meta)} has no mocks to save.`);
+        const path = writeMocks(args.file, rules, meta.info.appName);
+        return `${sessionHeader(meta)}: ${count(rules.length, 'mock')} written to ${path}. Their bodies are in it as they are, so look for tokens or personal data before it is committed.`;
+      }),
+  );
+
+  server.registerTool(
+    'load_mocks',
+    {
+      title: 'Load mocks from a file',
+      description: 'Sets the mock rules of a file save_mocks or the Mocks pane wrote, above the ones the app has, or in place of all of them with replace. Every rule of the file is set, or none when one is wrong. They stay until they are removed or Capybara stops.',
+      inputSchema: { session, file, replace: z.boolean().optional().describe("Take the app's other rules away, the user's own included. Only when they ask for it.") },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    (args) =>
+      run(async () => {
+        const meta = await openMockable(args.session);
+        const { rules } = readMockSeed(resolve(args.file));
+        await connection.mock(meta.info.id, { op: 'load', rules: rules.map((rule) => ({ ...rule, by: 'mcp' as const })), ...(args.replace && { replace: true as const }) });
+        const { off } = await connection.mocksOf(meta.info);
+        return [`${sessionHeader(meta)}: ${count(rules.length, 'mock')} set from ${args.file}. list_mocks lists them; remove_mock without an id takes them away again.`, off && 'All mocks of this app are turned off in the UI, so they do nothing until the user turns them on again.']
+          .filter(Boolean)
+          .join('\n');
       }),
   );
 }

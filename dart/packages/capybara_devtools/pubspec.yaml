@@ -1,6 +1,6 @@
 name: capybara_devtools
 description: "See a Flutter app's logs, errors, network, storage, state and frames in Capybara, the local devtools for React Native, Flutter and web apps."
-version: 0.1.1
+version: 0.1.2
 homepage: https://capybara.lhphuc.com
 repository: https://github.com/lhphuc99/capybara/tree/main/dart/packages/capybara_devtools
 issue_tracker: https://github.com/lhphuc99/capybara/issues

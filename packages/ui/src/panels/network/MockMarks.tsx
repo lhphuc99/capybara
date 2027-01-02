@@ -1,4 +1,5 @@
-import { formOf, useMocks, useMocksView } from '../../mocks';
+import { formOf, useMocks, useSidePane } from '../../mocks';
+import { reveal } from '../../reveal';
 import type { NetworkEntry, SessionState } from '../../store';
 
 const TAGS = { respond: 'mocked', modify: 'changed', delay: 'delayed', fail: 'failed by a mock', block: 'blocked by a mock', skipped: 'not mocked' } as const;
@@ -16,7 +17,7 @@ const SAID = { respond: 'Answered by a mock', modify: 'Changed by a mock', delay
 
 /** In its details: which rule, and the way to it while it is there. */
 export function MockLine({ mock, session }: { mock: NonNullable<NetworkEntry['mock']>; session: SessionState }) {
-  const [, setView] = useMocksView();
+  const [, setView] = useSidePane();
   const { book, allowed } = useMocks(session);
   const rule = book.rules.find((one) => one.id === mock.rule);
   return (
@@ -34,10 +35,33 @@ export function MockLine({ mock, session }: { mock: NonNullable<NetworkEntry['mo
   );
 }
 
+/** On the row of a request Capybara had the app send. */
+export function ResentTag() {
+  return (
+    <span className="net-tag" title="Sent from Capybara, by the app">
+      resent
+    </span>
+  );
+}
+
+export function ResentLine({ resent, session }: { resent: NonNullable<NetworkEntry['resent']>; session: SessionState }) {
+  const from = resent.of === undefined ? undefined : session.network.find((entry) => entry.id === resent.of);
+  return (
+    <p className="mock-said resent">
+      <span>{from ? 'Sent again from Capybara, after an earlier request.' : 'Sent from Capybara, by the app.'}</span>
+      {from && (
+        <button type="button" className="link-button" onClick={() => reveal(session.meta.info.id, { tab: 'network', key: from.id })}>
+          Show that one
+        </button>
+      )}
+    </p>
+  );
+}
+
 /** At the top of the window while rules are on, whichever tab is open: an app that is mocked can look broken. */
 export function MocksChip({ session, onOpen }: { session: SessionState; onOpen: () => void }) {
   const { on } = useMocks(session);
-  const [, setView] = useMocksView();
+  const [, setView] = useSidePane();
   if (on === 0) return null;
   return (
     <button

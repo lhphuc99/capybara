@@ -68,6 +68,7 @@ import { recordingsText, registerHeapTool, registerRecordTool, type RecordingToo
 import { adapterLine, storageEntryLines, storageEntryText } from './mcp-storage.js';
 import { clock, newest, pickSession, sessionHeader, sessionLine } from './mcp-text.js';
 import { MOCK_INSTRUCTIONS, registerMockReads, registerMockWrites } from './mcp-mocks.js';
+import { registerResendTool, RESEND_INSTRUCTIONS } from './mcp-resend.js';
 import { registerWriteTools, WRITE_INSTRUCTIONS } from './mcp-writes.js';
 import { resolveProjectDir, setupGuide } from './setup-guide.js';
 
@@ -85,7 +86,8 @@ Options:
   -p, --port <port>   Port of the Capybara server (default ${DEFAULT_PORT}, or $CAPYBARA_PORT)
       --host <host>   Its address (default 127.0.0.1); Capybara on another computer needs --remote-ui
       --show-secrets  Don't hide values that look like credentials
-      --read-only     Leave out the tools that change the app's storage and queries or Capybara's sessions
+      --read-only     Leave out the tools that change the app's storage and queries, mock or send its requests, or clear
+                      Capybara's sessions
   -h, --help          Show this help
 
 Claude Code:  claude mcp add capybara -- npx capybara-devtools mcp
@@ -116,7 +118,7 @@ const maxChars = z.number().int().min(1_000).max(200_000).optional().describe('C
 const STATE_CHARS = 20_000;
 
 export function createMcpServer(connection: ViewerConnection, options: McpOptions): McpServer {
-  const instructions = options.readOnly ? INSTRUCTIONS : `${INSTRUCTIONS}\n\n${WRITE_INSTRUCTIONS} ${MOCK_INSTRUCTIONS}`;
+  const instructions = options.readOnly ? INSTRUCTIONS : `${INSTRUCTIONS}\n\n${WRITE_INSTRUCTIONS} ${MOCK_INSTRUCTIONS} ${RESEND_INSTRUCTIONS}`;
   const server = new McpServer({ name: 'capybara', version: options.version }, { instructions });
   const redact = redactor(!options.showSecrets);
   const reads = { readOnlyHint: true, openWorldHint: false } as const;
@@ -823,6 +825,7 @@ export function createMcpServer(connection: ViewerConnection, options: McpOption
     registerRecordTool(server, recordingTools);
     registerWriteTools(server, { connection, run, openState, currentStores, pickStore, findEntry });
     registerMockWrites(server, { connection, run, open, redact });
+    registerResendTool(server, { connection, run, open, redact });
   }
 
   server.registerPrompt(

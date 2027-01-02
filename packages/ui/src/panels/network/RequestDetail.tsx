@@ -4,7 +4,8 @@ import { CopyButton } from '../../components/CopyButton';
 import { formatDuration, formatTime, requestType, responseErrors, toCurl } from '../../format';
 import { ownServerSide, type BodyPreview, type ServerSide } from '@capybara-devtools/protocol';
 import { ofSession, useKept } from '../../keep';
-import { isMockable, useMocks } from '../../mocks';
+import { isMockable, useMocks, useSidePane } from '../../mocks';
+import { mayResend, sendFormOf, useResend } from '../../resend';
 import { isServerSession, useServerSide } from '../../servers';
 import { useStore, type NetworkEntry, type SessionState } from '../../store';
 import { LazyBody, PreflightSection, RedirectsSection } from './BrowserSections';
@@ -12,7 +13,7 @@ import { CookiesTab } from './CookiesTab';
 import { BodyView, KeyValues } from './DetailSections';
 import { FailureView } from './FailureView';
 import { InitiatorTab } from './InitiatorTab';
-import { MockLine } from './MockMarks';
+import { MockLine, ResentLine } from './MockMarks';
 import { MockMenu } from './MockMenu';
 import { GraphqlRequest, OperationErrors, queryRows } from './OperationView';
 import { threadTitle } from '../../threads';
@@ -70,11 +71,14 @@ export function RequestDetail({
   const tab = tabs.includes(chosen) ? chosen : tabs[0]!;
   const serverVersion = useStore((s) => s.server?.version);
   const mockable = isMockable(entry, useMocks(session));
+  const resendable = mayResend(entry, session);
+  const { refused } = useResend(session);
+  const [, setSidePane] = useSidePane();
 
   return (
     <aside className="detail">
       {resize}
-      <div className={`detail-head${tabs.length + (mockable ? 1 : 0) > 6 ? ' crowded' : ''}`}>
+      <div className={`detail-head${tabs.length + (mockable ? 1 : 0) + (resendable ? 1 : 0) > 6 ? ' crowded' : ''}`}>
         <div className="subtabs" role="tablist">
           {tabs.map((id) => (
             <button key={id} type="button" role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
@@ -83,6 +87,11 @@ export function RequestDetail({
           ))}
         </div>
         <div className="pane-actions">
+          {resendable && (
+            <button type="button" className="btn small" disabled={refused !== undefined} title={refused ?? 'Have the app send this request again, as it is or changed'} onClick={() => setSidePane({ send: sendFormOf(entry, session) })}>
+              Resend
+            </button>
+          )}
           {mockable && <MockMenu entry={entry} session={session} />}
           <CopyButton
             className="btn small"
@@ -97,6 +106,7 @@ export function RequestDetail({
           </button>
         </div>
       </div>
+      {entry.resent && <ResentLine resent={entry.resent} session={session} />}
       {entry.mock && <MockLine mock={entry.mock} session={session} />}
       {tab === 'events' &&
         (entry.stream ? <StreamEvents entry={entry as StreamEntry} /> : <NoStreamEvents session={session} serverVersion={serverVersion} />)}

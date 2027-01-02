@@ -49,7 +49,7 @@ import { capybaraDataDir } from './data-dir.js';
 import { createHeapAnalyzer } from './heap-analysis.js';
 import { checkUrl, diagnoseRequest, urlFromHere } from './diagnose.js';
 import { openInEditor } from './editor.js';
-import { createMocks } from './mocks.js';
+import { createMocks, type MockSeed } from './mocks.js';
 import { createRecordingStore, type StoredRecording } from './recordings.js';
 import { isAllowedHost, isAllowedViewerOrigin, isLocalConnection, isLoopbackAddress, unmapped } from './security.js';
 import { refuseHost, refuseRemote, serveStatic } from './static.js';
@@ -131,12 +131,16 @@ export interface ServerOptions {
   sessions?: RecordedSession[];
   /** What that server kept of apps (`kept()`). */
   kept?: KeptOfApps;
+  /** Mock rules an app starts with when it first connects, from files. */
+  mockSeeds?: readonly MockSeed[];
 }
 
 /** What a server keeps of an app through its sessions, by `perfAppKey`. */
 export interface KeptOfApps {
   baselines: Record<string, PerfBaseline>;
   mocks: Record<string, MockBook>;
+  /** Apps given the rules of `mockSeeds` already; missing from older servers. */
+  seeded?: string[];
 }
 
 /** A session as a server recorded it, for another server to take over. */
@@ -383,7 +387,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       options.onMocks?.(on ? `Mocks are on for ${app}: its requests may get made-up answers. The Network tab lists them.` : `Mocks are off for ${app}.`);
     }
     for (const session of sessions.values()) if (perfAppKey(session.info) === app) sendMocks(session);
-  }, options.kept?.mocks);
+  }, { initial: options.kept?.mocks, seeded: options.kept?.seeded, seeds: options.mockSeeds });
   const recordings = createRecordingStore({
     dir: options.recordingsDir ?? join(capybaraDataDir(), 'recordings'),
     kept: options.sessions?.flatMap((session) => session.recordings ?? []),
@@ -923,6 +927,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
         }
         session = attach(Number.isFinite(info.startedAt) ? info : { ...info, startedAt: Date.now() }, ws, address, page);
         send(ws, { t: 'welcome', lastSeq: session.lastSeq });
+        if (session.info.plugins?.includes('mock')) mocks.seed(perfAppKey(session.info), session.info.appName);
         // Sent without rules too: a page that kept some from before its reload learns here which still hold.
         sendMocks(session);
         return;
@@ -955,6 +960,11 @@ export function createServer(options: ServerOptions): CapybaraServer {
   // ---------------------------------------------------------------------------
 
   const forward = (viewer: WebSocket, message: Extract<ViewerToServer, { t: 'command' }>) => {
+    // The app sends it signed in as its user, and it may change what the server keeps.
+    if (message.plugin === 'resend' && !localViewers.get(viewer)) {
+      send(viewer, { t: 'result', id: message.id, ok: false, error: 'Only the computer Capybara runs on can have the app send a request' });
+      return;
+    }
     const session = sessions.get(message.sessionId);
     const joined = session?.joined?.find((source) => source.plugins.includes(message.plugin) && source.onCommand);
     if (joined?.onCommand) {
@@ -1164,7 +1174,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
     const session = sessions.get(message.sessionId);
     if (!session) return fail('This session is gone');
     // Rules already there can be taken away whatever reads the app now.
-    if (message.op === 'set' && !withJoinedPlugins(session).plugins?.includes('mock')) {
+    if ((message.op === 'set' || message.op === 'load') && !withJoinedPlugins(session).plugins?.includes('mock')) {
       return fail('Nothing that reads this app can mock its requests: update its Capybara SDK, or open the page through Chrome');
     }
     try {
@@ -1408,7 +1418,7 @@ export function createServer(options: ServerOptions): CapybaraServer {
       }));
     },
 
-    kept: () => ({ baselines: Object.fromEntries(baselines), mocks: mocks.all() }),
+    kept: () => ({ baselines: Object.fromEntries(baselines), mocks: mocks.all(), ...(mocks.seeded().length > 0 && { seeded: mocks.seeded() }) }),
 
     join(sessionId, joinOptions) {
       const session = sessions.get(sessionId);

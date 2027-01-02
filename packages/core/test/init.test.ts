@@ -53,7 +53,7 @@ describe('initClient', () => {
 
   it('turns on the plugins asked for, with the platform ones', () => {
     const client = initClient({ plugins: [{ name: 'custom' }] }, false, platform({ storage: [] }));
-    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'storage', 'state', 'custom']);
+    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'resend', 'storage', 'state', 'custom']);
     client?.stop();
     expect(initClient({ logs: false, network: false, state: false }, false, platform())?.session.plugins).toEqual([]);
   });
@@ -72,7 +72,7 @@ describe('initClient', () => {
 
   it('can reload the app where the platform says how', () => {
     const client = initClient({ plugins: [{ name: 'custom' }] }, false, platform({ reload: () => {} }));
-    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'state', 'app', 'custom']);
+    expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'resend', 'state', 'app', 'custom']);
   });
 
   it("leaves the platform's dev tool traffic out, next to the app's own ignores", () => {

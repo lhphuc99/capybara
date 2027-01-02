@@ -48,9 +48,13 @@ export interface MockBook {
   off?: true;
 }
 
-/** What a viewer asks of an app's rules (`t: 'mock'`). `set` adds a rule, above the others, or replaces the one with its id. */
+/**
+ * What a viewer asks of an app's rules (`t: 'mock'`). `set` adds a rule, above the others, or replaces the one with its
+ * id; `load` adds those of a file in their order, all or none of them, in place of the app's own with `replace`.
+ */
 export type MockOp =
   | { op: 'set'; rule: MockDraft }
+  | { op: 'load'; rules: MockDraft[]; replace?: true }
   | { op: 'remove' | 'enable' | 'disable'; ruleId: string }
   | { op: 'clear' | 'off' | 'on' };
 
@@ -61,7 +65,7 @@ export const MAX_MOCK_RULES = 50;
 export const MAX_MOCK_DELAY_MS = 60_000;
 export const MAX_MOCK_URL = 2_000;
 const MAX_MOCK_TIMES = 1_000;
-const MAX_MOCK_HEADERS = 50;
+const MAX_HEADERS = 50;
 const MAX_MOCK_NOTE = 500;
 
 const ACTIONS: readonly MockAction[] = ['respond', 'modify', 'fail', 'delay', 'block'];
@@ -113,14 +117,9 @@ export function validateRule(value: unknown): { ok: true; rule: MockDraft } | { 
   if (body !== undefined && body.length > MAX_BODY_SIZE) return fail(`The body is longer than ${MAX_BODY_SIZE / 1024} KB`);
   let kept: Record<string, string> | undefined;
   if (headers !== undefined) {
-    if (!isRecord(headers)) return fail('headers is an object of names and values');
-    const entries = Object.entries(headers);
-    if (entries.length > MAX_MOCK_HEADERS) return fail(`A rule has at most ${MAX_MOCK_HEADERS} headers`);
-    for (const [name, text] of entries) {
-      if (!TOKEN.test(name)) return fail(`"${name}" is not a header name`);
-      if (typeof text !== 'string' || !HEADER_VALUE.test(text)) return fail(`The value of ${name} holds characters a header cannot have`);
-    }
-    if (entries.length > 0) kept = Object.fromEntries(entries as Array<[string, string]>);
+    const checked = checkHeaders(headers);
+    if (typeof checked === 'string') return fail(checked);
+    if (Object.keys(checked).length > 0) kept = checked;
   }
   if (action === 'modify' && status === undefined && statusText === undefined && body === undefined && !kept) {
     return fail('Say what to change: the status, the headers or the body');
@@ -136,6 +135,20 @@ export function validateRule(value: unknown): { ok: true; rule: MockDraft } | { 
     },
   };
 }
+
+/** The headers, or what is wrong with them: `fetch` and `new Response` throw on these. */
+export function checkHeaders(headers: unknown): Record<string, string> | string {
+  if (!isRecord(headers)) return 'headers is an object of names and values';
+  const entries = Object.entries(headers);
+  if (entries.length > MAX_HEADERS) return `There are more than ${MAX_HEADERS} headers`;
+  for (const [name, text] of entries) {
+    if (!TOKEN.test(name)) return `"${name}" is not a header name`;
+    if (typeof text !== 'string' || !HEADER_VALUE.test(text)) return `The value of ${name} holds characters a header cannot have`;
+  }
+  return Object.fromEntries(entries as Array<[string, string]>);
+}
+
+export const isMethod = (text: string) => TOKEN.test(text);
 
 /** A request's URL without its fragment, as rules look at it; each part is worked out once, however many rules there are. */
 class Target {

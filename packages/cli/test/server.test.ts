@@ -1208,6 +1208,50 @@ describe('mock rules', () => {
     expect(await ui.next((m) => m.t === 'result' && m.id === 'f')).toMatchObject({ ok: false, error: 'This rule is gone' });
   });
 
+  it('come as a set from a file, all of them or none', async () => {
+    await start();
+    const ui = viewer();
+    await ui.opened;
+    const app = await connectMockable();
+    const ask = async (id: string, op: object) => {
+      ui.send({ t: 'mock', id, sessionId: 'app-1', op: 'load', ...op });
+      return ui.next((m) => m.t === 'result' && m.id === id);
+    };
+    ui.send({ t: 'mock', id: 'own', sessionId: 'app-1', op: 'set', rule: draft });
+    await ui.next((m) => m.t === 'result' && m.id === 'own');
+    const one = { match: { kind: 'exact', url: '/one' }, action: 'fail' };
+    const two = { match: { kind: 'exact', url: '/two' }, action: 'block', enabled: false };
+    expect(await ask('a', { rules: [one, { ...two, action: 'nope' }] })).toMatchObject({ ok: false, error: expect.stringContaining('Rule 2: action is one of') });
+    expect(mocks(ui).rules).toHaveLength(1);
+    expect(await ask('b', { rules: [one, two] })).toMatchObject({ ok: true });
+    expect(mocks(ui).rules.map((rule: any) => [rule.match.url, rule.enabled])).toEqual([['/one', true], ['/two', false], ['/api/cart', true]]);
+    expect(new Set(mocks(ui).rules.map((rule: any) => rule.id)).size).toBe(3);
+    await ask('c', { rules: [two], replace: true });
+    expect(await app.next((m) => m.t === 'mocks' && m.rules.length === 1 && m.rules[0].match.url === '/two')).toBeDefined();
+    expect(await ask('d', { rules: Array.from({ length: 50 }, () => one) })).toMatchObject({ ok: false, error: expect.stringContaining('at most 50 rules') });
+    expect(await ask('e', { rules: 'x' })).toMatchObject({ ok: false });
+  });
+
+  it('start an app off once, when the CLI is given a file of them', async () => {
+    const one = { match: { kind: 'exact' as const, url: '/one' }, action: 'fail' as const };
+    await start({ mockSeeds: [{ app: 'Shop', rules: [one] }, { app: 'Other', rules: [{ ...one, match: { kind: 'exact', url: '/other' } }] }] });
+    const ui = viewer();
+    await ui.opened;
+    const app = await connectMockable();
+    const { rules } = await app.next((m) => m.t === 'mocks' && m.rules.length > 0);
+    expect(rules).toMatchObject([one]);
+    ui.send({ t: 'mock', id: 'a', sessionId: 'app-1', op: 'remove', ruleId: rules[0].id });
+    await ui.next((m) => m.t === 'result');
+    // Taken away, it stays away: after a reload, and in the background.
+    const reloaded = await connectMockable('app-2');
+    expect(await reloaded.next((m) => m.t === 'mocks')).toEqual({ t: 'mocks', rules: [] });
+    const kept = server!.kept();
+    expect(kept.seeded).toEqual(['Shop ios']);
+    await server!.close();
+    await start({ kept, mockSeeds: [{ app: 'Shop', rules: [one] }] });
+    expect(await (await connectMockable()).next((m) => m.t === 'mocks')).toEqual({ t: 'mocks', rules: [] });
+  });
+
   it('are refused with why: one that cannot be, and an app nothing can mock', async () => {
     await start();
     const ui = viewer();
@@ -1274,6 +1318,26 @@ describe('mock rules', () => {
     await ui.opened;
     ui.send({ t: 'mock', id: 'a', sessionId: 'app-1', op: 'set', rule: draft });
     expect(await device.next((m) => m.t === 'mocks')).toMatchObject({ app: 'Shop ios', rules: [draft] });
+  });
+});
+
+describe('requests sent from the app', () => {
+  it.skipIf(!lan)('are asked for from this computer only, even with remote UI', async () => {
+    await start({ remoteUi: true });
+    const app = connect('/client');
+    await app.opened;
+    app.send({ t: 'hello', protocol: 1, session: { ...session(), plugins: ['network', 'resend'] } });
+    await app.next((m) => m.t === 'welcome');
+    const device = connect('/viewer', { origin: `http://127.0.0.1:${port}` }, { localAddress: lan });
+    await device.opened;
+    const message = { t: 'command', sessionId: 'app-1', plugin: 'resend', method: 'send', params: { url: 'https://a.test/' } };
+    device.send({ ...message, id: 'd' });
+    expect(await device.next((m) => m.t === 'result')).toMatchObject({ ok: false, error: expect.stringContaining('Only the computer Capybara runs on') });
+    const ui = viewer();
+    await ui.opened;
+    ui.send({ ...message, id: 'a' });
+    expect(await app.next((m) => m.t === 'command')).toMatchObject({ plugin: 'resend', params: { url: 'https://a.test/' } });
+    expect(app.messages.filter((m) => m.t === 'command')).toHaveLength(1);
   });
 });
 

@@ -1,5 +1,6 @@
 import { TextDecoder } from 'node:util';
 import {
+  REDACTED,
   corsReason,
   humanize,
   MAX_BODY_SIZE,
@@ -24,6 +25,7 @@ import {
 } from '@capybara-devtools/protocol';
 import { headerValue, isTextual, responseBody, textBody, type CallFrame } from './cdp.js';
 import { debug } from './debug.js';
+import { ExpectedRequests } from './resend.js';
 
 /** A body larger than this is not fetched from the browser only to be cut. */
 const MAX_BODY_FETCH = 4 * 1024 * 1024;
@@ -44,6 +46,8 @@ const WIRE_HOLD_MS = 1_000;
 /** Requests the browser told of only in ExtraInfo, as a service worker's: kept a while in case their event comes. */
 const MAX_ORPHANS = 500;
 /** URLs of the page load's requests remembered, so a browser message that names one can link to it. */
+/** Requests whose hidden headers are remembered. */
+const MAX_HIDDEN = 200;
 const MAX_URLS = 1_000;
 
 /** What the relay needs from the page load it records. */
@@ -312,8 +316,17 @@ export class ChromeNetwork {
   /** Mock rules applied to requests not told of yet: a request is paused before or after the browser tells of it. */
   private readonly mocks = new Map<string, Array<Omit<NetworkMockPayload, 'id'>>>();
   private disposed = false;
+  /** Requests the page is having sent for Capybara. */
+  readonly expected = new ExpectedRequests();
+  /** What the headers the app hides held, to send them again. */
+  private readonly hiddenHeaders = new Map<string, Record<string, string>>();
 
   constructor(private readonly host: NetworkHost) {}
+
+  /** A header of a recorded request whose value the session does not have. */
+  hidden(id: string, name: string): string | undefined {
+    return this.hiddenHeaders.get(id)?.[name];
+  }
 
   /** Sends an event as the app would have recorded it: headers it hides hidden, bodies cut where it cuts them. */
   private emit<K extends EventKind>(kind: K, payload: EventPayloads[K], ts?: number): void {
@@ -323,7 +336,7 @@ export class ChromeNetwork {
       return;
     }
     const headers = (record: Record<string, string> | undefined) =>
-      record && redacted?.size ? Object.fromEntries(Object.entries(record).map(([name, value]) => [name, redacted.has(name.toLowerCase()) ? '[redacted]' : value])) : record;
+      record && redacted?.size ? Object.fromEntries(Object.entries(record).map(([name, value]) => [name, redacted.has(name.toLowerCase()) ? REDACTED : value])) : record;
     const cookies = (list: NetworkCookie[] | undefined) => (list && redacted?.has('cookie') ? list.map((cookie) => ({ ...cookie, value: '[redacted]' })) : list);
     const lines = (list: NetworkSetCookie[] | undefined) =>
       list && redacted?.has('set-cookie') ? list.map((line) => ({ ...line, line: line.line.replace(/^([^=;]*=)[^;]*/, '$1[redacted]') })) : list;
@@ -497,13 +510,19 @@ export class ChromeNetwork {
       chain.responseExtras.push(...early.responses);
     }
     this.chains.set(requestId, chain);
+    const resent = params.type === 'Fetch' ? this.expected.claim(requestId, request.method, url, !chain.ignored) : undefined;
     if (chain.ignored) return;
     if (params.type === 'EventSource') {
       this.eventSourceStarted(chain, params);
       this.sync(chain);
       return;
     }
-    const site = this.host.site(params.initiator?.stack?.callFrames);
+    const site = resent ? undefined : this.host.site(params.initiator?.stack?.callFrames);
+    const secret = Object.entries(hop.headers).filter(([name]) => this.host.redacted?.has(name.toLowerCase()));
+    if (secret.length > 0) {
+      this.hiddenHeaders.set(requestId, Object.fromEntries(secret.map(([name, value]) => [name.toLowerCase(), value])));
+      if (this.hiddenHeaders.size > MAX_HIDDEN) this.hiddenHeaders.delete(this.hiddenHeaders.keys().next().value!);
+    }
     const body = await this.requestBody(chain, request);
     if (this.disposed) return;
     this.emit(
@@ -518,6 +537,7 @@ export class ChromeNetwork {
         ...(site !== undefined && { site }),
         resource: RESOURCES[params.type ?? ''] ?? 'other',
         ...(request.initialPriority && { priority: request.initialPriority }),
+        ...(resent && { resent }),
       },
       Math.round(chain.clock + timestamp * 1000),
     );

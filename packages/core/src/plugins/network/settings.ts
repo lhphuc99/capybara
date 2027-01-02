@@ -1,8 +1,9 @@
-import { MAX_BODY_SIZE } from '@capybara-devtools/protocol';
+import { MAX_BODY_SIZE, REDACTED } from '@capybara-devtools/protocol';
 import { bridgeRecordsNetwork } from '../../bridge.js';
 import type { CallSites } from '../../call-sites.js';
 import { failureExplainer, type FailureExplainer } from './failure.js';
 import type { Mocks } from './mock.js';
+import type { Resend } from './resend.js';
 import type { RequestTiming } from './timing.js';
 
 export interface NetworkPluginOptions {
@@ -43,6 +44,11 @@ export interface NetworkPluginOptions {
    * someone sets a rule there. Default true, and false in a production build, where `true` turns it on.
    */
   mock?: boolean;
+  /**
+   * Let Capybara send a request again from the app, as it was or edited, when someone asks for it there. Default true,
+   * and false in a production build, where `true` turns it on.
+   */
+  resend?: boolean;
 }
 
 export interface Settings {
@@ -56,6 +62,7 @@ export interface Settings {
   /** Capybara's Chrome bridge records fetch and XHR now: requests that reach the network are left to it. */
   yielded(): boolean;
   mocks?: Mocks;
+  resend?: Resend;
 }
 
 export function resolveSettings(options: NetworkPluginOptions): Settings {
@@ -74,7 +81,7 @@ export function resolveSettings(options: NetworkPluginOptions): Settings {
       if (redacted.size === 0) return headers;
       const out: Record<string, string> = {};
       for (const [name, value] of Object.entries(headers)) {
-        out[name] = redacted.has(name.toLowerCase()) ? '[redacted]' : value;
+        out[name] = redacted.has(name.toLowerCase()) ? REDACTED : value;
       }
       return out;
     },

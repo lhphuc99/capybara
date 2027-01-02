@@ -5796,6 +5796,7 @@ button.pf-loc-open:hover {
 
 .mock-area textarea {
   min-height: 0;
+  color: var(--text);
   resize: vertical;
 }
 
@@ -5806,6 +5807,49 @@ button.pf-loc-open:hover {
 .mock-menu .appearance-option {
   display: block;
   white-space: nowrap;
+}
+
+.mock-files {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.mock-files .callout {
+  margin: 0;
+}
+
+.mock-files .callout p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.mock-files .pane-actions {
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.mock-files .callout .btn:not(.primary) {
+  color: var(--text);
+}
+
+.mock-form .mock-fields + .mock-area {
+  margin-top: 10px;
+}
+
+.send-method {
+  flex: none;
+  width: 92px;
+  font-family: var(--font-mono);
+}
+
+.mock-fields .send-url {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 10px;
+  resize: none;
+  overflow-wrap: anywhere;
 }
 
 /* Recordings: what to record, the list, and a recording with its calls over time. */

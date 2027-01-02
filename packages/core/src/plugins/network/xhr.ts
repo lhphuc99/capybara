@@ -80,6 +80,8 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
   /** Records a request; `madeUp` says whether what answers it is, and then the browser has nothing to tell of it. */
   const track = (xhr: XMLHttpRequest, info: XhrInfo, body: unknown, madeUp: () => boolean = () => false) => {
     const id = randomId();
+    const resent = settings.resend?.claim(id);
+    settings.resend?.keep(id, info.headers);
     const start = now();
     ctx.emit('network.request', {
       id,
@@ -88,7 +90,10 @@ export function patchXhr(ctx: PluginContext, settings: Settings, fetchOverXhr: b
       url: absoluteUrl(info.url),
       headers: settings.redact(info.headers),
       body: previewRequestBody(body, settings.maxBody, findHeader(info.headers, 'content-type')),
-      ...(info.site !== undefined && { site: info.site }),
+      ...(info.site !== undefined && !resent && { site: info.site }),
+      // React Native's is true unless the app says otherwise.
+      ...(xhr.withCredentials === true && 'document' in globalThis && { credentials: 'include' as const }),
+      ...(resent && { resent }),
     });
     if (!madeUp()) settings.timing?.track(id, absoluteUrl(info.url), start);
 

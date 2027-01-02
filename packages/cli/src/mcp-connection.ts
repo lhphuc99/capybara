@@ -22,6 +22,8 @@ import {
   type ServerInfo,
   type SourcePosition,
   type ServerToViewer,
+  type SendRequest,
+  type SendResult,
   type SessionInfo,
   type SessionMeta,
   type StateCommands,
@@ -127,6 +129,11 @@ export class ViewerConnection {
 
   network<M extends keyof NetworkCommands>(sessionId: string, method: M, params: NetworkCommands[M]['params']): Promise<NetworkCommands[M]['result']> {
     return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'network', method, params }), COMMAND_WAIT_MS);
+  }
+
+  /** Has the app send a request. */
+  resend(sessionId: string, params: SendRequest): Promise<SendResult> {
+    return this.request((id) => ({ t: 'command', id, sessionId, plugin: 'resend', method: 'send', params }), COMMAND_WAIT_MS);
   }
 
   /**

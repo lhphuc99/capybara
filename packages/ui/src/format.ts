@@ -1,4 +1,5 @@
 import {
+  formFields,
   formatLogMessage,
   isExpandable,
   isSpecial,
@@ -129,33 +130,6 @@ export function toCurl(entry: NetworkEntry): { command: string; note?: string } 
   }
   if (body?.truncated) note = 'Copied with only the beginning of the body';
   return { command: parts.join(' \\\n  '), note };
-}
-
-interface FormField {
-  name: string;
-  value: string;
-  file?: { name: string; type?: string };
-}
-
-/** The SDK writes a form as `name=value` lines, a file as `name=[file photo.jpg, image/jpeg, 1200 B]`. */
-function formFields(text: string): FormField[] {
-  const fields: FormField[] = [];
-  for (const line of text.split('\n')) {
-    const at = line.indexOf('=');
-    const last = fields[fields.length - 1];
-    // The rest of a value that has line breaks.
-    if (at < 0 && last) {
-      last.value += `\n${line}`;
-      continue;
-    }
-    fields.push(at < 0 ? { name: line, value: '' } : { name: line.slice(0, at), value: line.slice(at + 1) });
-  }
-  for (const field of fields) {
-    const file = /^\[file (.*?)(?:, ([\w.+-]+\/[\w.+-]+))?(?:, \d+ B)?\]$/.exec(field.value);
-    // React Native names a file by its URI when it has no name.
-    if (file) field.file = { name: file[1]!.split('/').pop() || 'file', type: file[2] };
-  }
-  return fields;
 }
 
 const ENGINE_IO_PACKETS = ['open', 'close', 'ping', 'pong', 'message', 'upgrade', 'noop'];

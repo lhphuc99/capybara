@@ -16,6 +16,7 @@ import { debug } from './debug.js';
 import type { CdpCall, CdpEvent, EvaluateResult } from './metro-debugger.js';
 import { parsePerfReport, PERF_BINDING } from './metro-performance.js';
 import type { Session } from './metro-relay.js';
+import type { ExpectedRequests } from './resend.js';
 import { parseWebSocketReport, WEBSOCKET_BINDING } from './metro-websocket.js';
 
 const MAX_BODY_FETCH = 4 * 1024 * 1024;
@@ -99,6 +100,8 @@ export interface EventContext {
   release(objects: RemoteObject[]): void;
   contextId: number;
   requests: Map<string, Request>;
+  /** Requests the app is having sent for Capybara. */
+  expected?: ExpectedRequests;
   /** Open `console.group()` calls of this run. */
   groups: { depth: number };
   /** The call sites of this run, by stack: an app without the SDK has them from the stacks CDP sends. */
@@ -204,11 +207,12 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
       // Redirects reuse the id; the first request stands for the chain.
       if (context.requests.has(requestId)) return;
       const ignored = context.ignore(request.url);
+      const resent = context.expected?.claim(requestId, request.method, request.url, !ignored);
       const kind = initiatorOf(type, initiator);
       context.requests.set(requestId, { start: timestamp, ignored, initiator: kind });
       if (ignored) return;
       const headers = request.headers ?? {};
-      const site = siteOf(initiator?.stack?.callFrames, context);
+      const site = resent ? undefined : siteOf(initiator?.stack?.callFrames, context);
       session.emit(
         'network.request',
         {
@@ -219,6 +223,7 @@ export async function relayEvent(event: CdpEvent, context: EventContext): Promis
           headers,
           body: request.postData ? textBody(request.postData, headerValue(headers, 'content-type')) : undefined,
           ...(site !== undefined && { site }),
+          ...(resent && { resent }),
         },
         wallTime ? Math.round(wallTime * 1000) : undefined,
       );

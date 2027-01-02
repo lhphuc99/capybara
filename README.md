@@ -417,6 +417,17 @@ An error rarely says what led to it. Open a log entry, a request, a WebSocket, a
 - The **Timeline** of the Performance tab has lanes for state changes and errors too, and failed requests are red in it.
 - Works with any app Capybara reads; the tabs an app fills are the ones in the list. A React Native app read through Metro has logs and requests; with the SDK, state too.
 
+### Send a request again
+
+To try another parameter or body without clicking through the app again, open a request in the Network tab and press **Resend**: its address, method, headers and body are there to change, and **Send** (`⌘`/`Ctrl`+`Enter`) has the app send it. Its answer opens as it arrives, and a link leads back to the request it came from.
+
+- **The app sends it**, not Capybara: with the page's own cookies, origin and sign-in, and CORS applies as it does to the page. It goes to the server, past the browser's cache. Mock rules apply to it.
+- **It works** in a page with the SDK or read [through Chrome](#read-a-page-through-chrome), in React Native with the SDK or through Metro, and in Flutter with the `capybara_devtools` package. For requests of the app's own code: `fetch` and XHR, and dart:io's `HttpClient`.
+- **Headers hidden with `redactHeaders` stay hidden**: the app puts the value back itself as it sends, for its last 200 requests that had one.
+- Files of a form, a body that is not text and one cut for its length were not recorded; the form says so and leaves them out.
+- What the app's own client adds, as an axios interceptor does, was recorded with the request and goes as it was: a token that has expired since has to be changed by hand.
+- Only the computer Capybara runs on can have the app send something. `init({ network: { resend: false } })` leaves it out, and it is out of a production build unless you pass `resend: true`.
+
 ### Try the app with another answer
 
 To see how a screen looks when its API is slow, empty or broken, give the app another answer without touching the server. In the Network tab, open a request and press **Mock**: **Mock this answer…** starts from what it got, its status, headers and body, for you to change; **Fail the next one**, **Delay by 2 s** and **Block** are one step. Or write a rule from nothing with **Mocks › New mock**.
@@ -426,6 +437,21 @@ To see how a screen looks when its API is slow, empty or broken, give the app an
 - **In a page with the SDK**, rules are for `fetch` and XHR, and so for axios, jQuery and the like, from the page's first request on. Not for images, scripts, workers, `EventSource`, a synchronous XHR, or what a service worker or your server asks for. In React Native they are for `fetch` and XHR once the app has connected, with text and JSON bodies.
 - **In a page read [through Chrome](#read-a-page-through-chrome)**, they are for everything the page loads, from its document's first request, and a page of another origin is let see the answer as your rule gives it. What a service worker answers does not reach them. Requests no rule is for take about 0.1 ms longer while one is on.
 - Rules belong to the app, so they go on through reloads and hot updates. Capybara keeps them in memory, and they go when it stops: a page that no longer hears from it gets its real answers again within 5 seconds.
+- **Save to file** in the Mocks pane writes the rules to a JSON file, to keep them, to share them, or to have one file for each situation: an empty cart, an API that is down. **Open file…** brings them back, in place of the rules there are or added to them. `npx capybara-devtools --mocks mocks/empty-cart.json` starts with them: each app gets the rules of a file that names it, or of one that names no app, when it first connects.
+- The file is made to be read, edited and committed beside the app:
+
+  ```json
+  {
+    "capybaraMocks": 1,
+    "app": "Shop",
+    "rules": [
+      { "url": "/api/cart", "method": "GET", "json": { "items": [] } },
+      { "url": "/api/orders/*", "match": "glob", "action": "fail", "times": 1 }
+    ]
+  }
+  ```
+
+  The first rule that matches wins. `action` is `respond` (the default), `modify`, `delay`, `fail` or `block`; with them go `status`, `headers`, `json` or `body` (text), `delayMs`, `times`, `note` and `enabled`. Bodies are saved as they are, so look for tokens and personal data before you commit one.
 - Only the computer Capybara runs on can set rules; with `--remote-ui`, other devices see them and cannot change them. A rule is data and never runs as code.
 - `init({ network: { mock: false } })` leaves mocking out. It is out of a production build, also with `allowProduction`, unless you pass `mock: true`.
 
@@ -645,7 +671,7 @@ Packages land in `apps/desktop/release/`, named like `Capybara-0.1.0-win-x64.exe
 
 ## AI assistants (MCP)
 
-`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and performance. When you ask it to, the assistant can also change the app's storage, mock its requests, refetch or reset its queries, clear what Capybara recorded, and keep a performance baseline to check its fix against. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
+`capybara mcp` lets an AI assistant read and filter what Capybara records: logs, network requests, WebSocket messages, storage, state and performance. When you ask it to, the assistant can also change the app's storage, mock its requests, have it send one again, refetch or reset its queries, clear what Capybara recorded, and keep a performance baseline to check its fix against. It is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout that reads the Capybara app or `npx capybara-devtools` already running on this computer.
 
 ```bash
 claude mcp add capybara -- npx capybara-devtools mcp    # Claude Code
@@ -688,6 +714,8 @@ npx capybara-devtools setup-guide            # the app in this folder, or pass i
 | `set_performance_baseline` | Keep what a web page measures now, so that `get_performance` says how each number changed after a fix; `clear` forgets it |
 | `set_performance_conditions` | Slow a page read through Chrome down, as **Slow down** does: its CPU, its network (Fast 4G, Slow 4G, 3G, offline) and its cache; `reset` brings it back to full speed |
 | `mock_request`, `remove_mock`, `list_mocks` | Give the app another answer to a request, or change, delay, fail or block it, e.g. to see its error screen. A rule the assistant sets is for one request unless it asks for more; `remove_mock` takes back the assistant's own rules, and yours only when you say so. `get_network` marks the requests a rule was for |
+| `save_mocks`, `load_mocks` | Write an app's mocks to a JSON file, and set them from one, as the Mocks pane does |
+| `send_request` | Have the app send a request again, as it was or with another address, method, headers or body, and read the answer. Values hidden from the assistant go with it unseen, and stay behind when the address is of another origin |
 | `set_storage`, `remove_storage`, `clear_storage` | Set or remove a key in one of the app's stores, or empty the store, e.g. to try the app with a made-up user or a feature flag turned on; change a cookie of a page read through Chrome; remove a cached response or unregister a service worker |
 | `act_on_query` | Refetch, invalidate, reset, cancel or remove a TanStack Query query, or revalidate, clear or reset an SWR key, as the State tab's buttons do |
 | `reload_app` | Reload a web page that runs the SDK or is read through Chrome, or a React Native app that runs the SDK, and read the session it comes back as: with a baseline, an assistant can change the code, reload and compare without anyone pressing a key |

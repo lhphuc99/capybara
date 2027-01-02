@@ -11,6 +11,7 @@ import { watchMetroPerformance, type MetroPerformance } from './metro-performanc
 import { MetroRecorder, recordable } from './metro-record.js';
 import { metroStorage } from './metro-storage.js';
 import { watchMetroWebSockets } from './metro-websocket.js';
+import { ExpectedRequests, resendIn } from './resend.js';
 import type { CapybaraServer } from './server.js';
 
 /** Expo moves to 8082 when 8081 is taken. */
@@ -96,6 +97,7 @@ interface Run {
   performance?: MetroPerformance;
   recorder?: { take: MetroRecorder; end(): void };
   requests: Map<string, Request>;
+  expected: ExpectedRequests;
   groups: { depth: number };
   sites: SiteTable;
 }
@@ -200,6 +202,7 @@ function watchApp(
       appName: projectName || metadata.appDisplayName || target.appId || target.title || 'React Native app',
       platform,
       sdk: { name: METRO_SDK, version },
+      plugins: ['resend'],
       startedAt: Date.now(),
       device: {
         model,
@@ -241,6 +244,7 @@ function watchApp(
       recheck: false,
       sawRunning: false,
       requests: new Map(),
+      expected: new ExpectedRequests(),
       groups: { depth: 0 },
       sites: { ids: new Map(), next: 0 },
     };
@@ -319,6 +323,11 @@ function watchApp(
     current.session = openSession(capybaraUrl, info, end, (command) => {
       if (command.plugin === 'performance' && command.method === 'monitor' && current.performance) {
         return Promise.resolve({ until: current.performance.monitor((command.params as { ttl?: number } | undefined)?.ttl ?? 0) });
+      }
+      if (command.plugin === 'resend' && command.method === 'send') {
+        return resendIn(current.expected, command.params, {
+          evaluate: async (expression) => (await call<EvaluateResult>('Runtime.evaluate', { expression, contextId: current.contextId, returnByValue: true })).result?.value,
+        });
       }
       if (command.plugin !== 'storage') return Promise.reject(new Error('This plugin is unavailable through Metro'));
       return metroStorage(call, current.contextId, () => run === current, command.method, command.params);
@@ -432,6 +441,7 @@ function watchApp(
       release,
       contextId: current.contextId,
       requests: current.requests,
+      expected: current.expected,
       groups: current.groups,
       sites: current.sites,
       ignore: (url) => isDevServerRequest(url, metroPort),
