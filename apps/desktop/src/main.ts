@@ -56,6 +56,7 @@ let tidied = false;
 async function tidyUp(): Promise<void> {
   tidied = true;
   await closeChrome();
+  await own?.server.endLighthouse();
   await own?.server.recordings.store.close();
 }
 

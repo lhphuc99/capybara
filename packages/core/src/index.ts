@@ -1,4 +1,4 @@
-export { CLIENT_GLOBAL, createClient, getActiveClient } from './client.js';
+export { CLIENT_GLOBAL, createClient, getActiveClient, OFF_GLOBAL } from './client.js';
 export { BRIDGE_GLOBAL, NETWORK_GLOBAL, type BridgeNetworkInfo } from './bridge.js';
 export type { ClientOptions, CapybaraClient, Plugin, PluginContext } from './client.js';
 export { initClient } from './init.js';

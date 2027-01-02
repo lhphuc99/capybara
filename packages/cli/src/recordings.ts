@@ -21,7 +21,10 @@ const FILES: Record<RecordingKind, { extension: string; type: string }> = {
   cpu: { extension: 'cpuprofile', type: 'application/json' },
   heap: { extension: 'heapsnapshot', type: 'application/json' },
   coverage: { extension: 'json', type: 'application/json' },
+  lighthouse: { extension: 'html', type: 'text/html; charset=utf-8' },
 };
+
+const REPORT_POLICY = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 /** A recording's files, for the server that takes over. */
 export interface StoredRecording {
@@ -171,6 +174,8 @@ export function createRecordingStore(options: RecordingStoreOptions): RecordingS
         if (!/^\d{1,4}$/.test(index ?? '')) return gone();
         return send(req, res, join(recording.dir, `${Number(index)}.jpg`), { ...headers, 'content-type': 'image/jpeg' }, false, gone);
       }
+      // It has scripts, and text of the page it is about: shown as a page of no origin, which reaches nothing of Capybara's.
+      if (part === 'report' && recording.kind === 'lighthouse') return send(req, res, join(recording.dir, 'file.gz'), { ...headers, 'content-type': FILES.lighthouse.type, 'content-security-policy': REPORT_POLICY }, true, gone);
       if (part === 'view') return send(req, res, join(recording.dir, 'view.gz'), { ...headers, 'content-type': 'application/json' }, true, gone);
       if (part) return gone();
       send(req, res, join(recording.dir, 'file.gz'), { ...headers, 'content-type': FILES[recording.kind].type, 'content-disposition': `attachment; filename="${recording.name}"` }, true, gone);

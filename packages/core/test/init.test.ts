@@ -51,6 +51,16 @@ describe('initClient', () => {
     expect(initClient({ allowProduction: true }, true, setup)).toBe(getActiveClient());
   });
 
+  it('leaves a page Capybara measures with Lighthouse alone', () => {
+    (globalThis as Record<string, unknown>).__CAPYBARA_OFF__ = true;
+    try {
+      expect(initClient({}, false, platform())).toBeUndefined();
+      expect(getActiveClient()).toBeUndefined();
+    } finally {
+      delete (globalThis as Record<string, unknown>).__CAPYBARA_OFF__;
+    }
+  });
+
   it('turns on the plugins asked for, with the platform ones', () => {
     const client = initClient({ plugins: [{ name: 'custom' }] }, false, platform({ storage: [] }));
     expect(client?.session.plugins).toEqual(['console', 'errors', 'network', 'resend', 'storage', 'state', 'custom']);

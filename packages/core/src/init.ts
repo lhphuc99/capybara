@@ -1,6 +1,6 @@
 import { CLIENT_PATH, DEFAULT_PORT } from '@capybara-devtools/protocol';
 import type { StackKeyer } from './call-sites.js';
-import { createClient, getActiveClient, type CapybaraClient, type ClientOptions, type Plugin } from './client.js';
+import { createClient, getActiveClient, isTurnedOff, type CapybaraClient, type ClientOptions, type Plugin } from './client.js';
 import { appPlugin } from './plugins/app.js';
 import { consolePlugin } from './plugins/console.js';
 import { networkPlugin, type NetworkPluginOptions } from './plugins/network.js';
@@ -72,6 +72,7 @@ export interface PlatformSetup {
 export function initClient(options: CommonInitOptions, production: boolean, platform: () => PlatformSetup): CapybaraClient | undefined {
   if (options.enabled === false) return undefined;
   if (production && !options.allowProduction) return undefined;
+  if (isTurnedOff()) return undefined;
   // Hot reload re-runs the entry file; patching again would record everything twice.
   const existing = getActiveClient();
   if (existing) return existing;

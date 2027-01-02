@@ -240,7 +240,15 @@ App (RN / web)                                 Máy dev
   - **Flame chart vẽ canvas** theo cửa sổ nhìn: mỗi hàng không quá một ô mỗi pixel, nên một triệu mẫu vẫn vẽ ngay. Không đóng gói công cụ ngoài.
   - **Heap đọc vào mảng số** (`heap-file.ts`), không `JSON.parse`; chỉ giữ một bản trong bộ nhớ, bản trước chỉ giữ tóm tắt. Object mới nhận ra nhờ id của V8 tăng dần, nên **không bao giờ gọi `HeapProfiler.disable`** (nó đánh số lại từ đầu). Số của Blink (id chẵn) và của chuỗi thì không ổn định: đếm theo hiệu. Đường giữ tìm từ `window` trước, bỏ qua cạnh weak, bảng của WeakMap và những gì SDK của Capybara giữ.
   - **Coverage chia theo file nguồn** bằng source map; không tính source map nhúng mà dev server đặt cuối file.
-  - Chưa làm: retained size (cần cây dominator), Lighthouse (phase 16, chỉ khi người dùng muốn).
+  - Chưa làm: retained size (cần cây dominator).
+- **Lighthouse (phase 16, M4 của hiệu năng, 02/01/2027)**: script, log và ảnh ở `plans/270102-lighthouse/reports` (chỉ ở máy).
+  - **Trình duyệt riêng, chạy ẩn, hồ sơ tạm** thay vì mở tab trong Chrome của Capybara như plan cũ: cầu Chrome không thấy tab lạ, không tranh trace (mỗi trình duyệt một trace), không cần cửa sổ ở trước, và đo được trang chỉ có SDK. Cờ `--use-mock-keychain` để hồ sơ tạm không làm macOS hỏi chuỗi khoá.
+  - **Trang đã đăng nhập**: cầu Chrome đọc cookie (cả HttpOnly) và storage của trang rồi cấy vào hồ sơ tạm; chỉ khi địa chỉ đo cùng origin với trang.
+  - **Tự cài, không qua npm** (`lighthouse-install.ts`): 71 gói ghim version và sha512 trong `lighthouse-packages.ts` (tạo bằng `packages/cli/scripts/lock-lighthouse.mjs <version>`), tự giải nén, không chạy script nào, có đủ thì mới đổi tên vào chỗ. App desktop thường không thấy npm trong PATH.
+  - **Chạy trong tiến trình con** (`lighthouse-child.ts`; app desktop chép thành `.mjs` vì bundle là CJS) bằng chính Node của Capybara hoặc của Electron. Lighthouse 13 ghi cần Node 22.19 nhưng chạy được trên 22.13.
+  - **SDK tự tắt** trong trang đang đo nhờ biến `__CAPYBARA_OFF__`, để không mở thêm phiên và không tính vào điểm. SDK cũ hơn không biết biến này.
+  - **Báo cáo HTML mở với CSP `sandbox`** không có `allow-same-origin`: nó chứa chữ của trang được đo và có script, mà origin của Capybara điều khiển được mọi thứ.
+  - So với lần trước theo địa chỉ, thiết bị và có đăng nhập hay không, giữ ở server nên còn qua các lần tải lại trang.
 - **Hiệu năng app React Native và Flutter (M5 của hiệu năng)**: báo cáo, script và log ở `plans/261109-performance/reports/20-run.md` (chỉ ở máy).
   - **Bộ thu riêng cho React Native** (`native.ts`) thay vì thêm nhánh vào bộ thu web: entry của RN không có `interactionId`, không có phần tử, thời lượng tính tới lúc view được mount. Chạm vào đâu thì lấy từ `RawEventEmitter` của RN (làm ra cho việc đo) rồi tìm fiber theo `nativeTag`, lúc ngón tay còn giữ hoặc ngay trước handler. Vuốt và cuộn bị bỏ theo quãng đường.
   - **Giờ 0 là lúc app khởi động**, không phải đồng hồ máy: `appStart()` tính một lần rồi giữ trong app, để SDK, mã tiêm qua Metro và bản ghi dùng chung. Android chỉ nói giờ của phần native sau khi bundle chạy xong, nên mốc khởi động có thể hơi âm.
@@ -278,6 +286,7 @@ App (RN / web)                                 Máy dev
 
 **Đã xong và đã chạy thử**
 
+- Lighthouse 13.9.1 (02/01/2027, chưa phát hành), Chrome 159, macOS 27.2, M3 Pro: từ cửa sổ của Capybara bằng chuột thật trên `examples/web` bản build và một trang phải đăng nhập 14/14 (hỏi trước khi tải, 8 giây cả tải lẫn đo, 5,6 giây mỗi lần sau, không đổi storage và cookie của trang đang mở, dừng giữa chừng và tắt Capybara giữa chừng không để lại gì). App desktop bản đóng gói, PATH chỉ có `/usr/bin:/bin`: 4/4.
 - Gửi lại request và mock ra file (02/01/2027, chưa phát hành), macOS 27.2, M3 Pro:
   - Trang thật (`examples/web`, Chrome 159) với SDK, với SDK và Chrome, và không SDK: 16/16 mỗi cách (cookie khác origin, form, cache, CORS từ chối, stream, mock, `--mocks`). Giao diện bằng chuột và phím thật 11/11, app desktop bản dev 4/4.
   - Expo Go iOS (RN 0.86.2): có SDK 10/10, `fetch` gốc của React Native 10/10, không SDK qua Metro 9/9. Flutter 3.47.8 trên simulator iOS 9/9.
@@ -525,6 +534,7 @@ App (RN / web)                                 Máy dev
 
 **Chưa kiểm tra**
 
+- Lighthouse: Windows và Linux, Edge, Brave, dev server https có chứng chỉ tự ký, registry riêng của công ty, trang thật đã đăng nhập bằng IndexedDB.
 - Gửi lại request: Android, Safari, Firefox, máy thật, trang có service worker, app thật đã đăng nhập; một request của `fetch` Expo bị lỗi khi đọc qua Metro không thấy báo lỗi (gửi lại cũng vậy).
 - Hiệu năng app, M5: iPhone và Android thật, React Native dưới 0.86 và kiến trúc cũ, bản release với `allowProduction`, app nhiều React Native host, React Native DevTools ghi cùng lúc (chỉ thử hai debugger của mình); Flutter trên macOS có cửa sổ (màn hình khoá nên hệ thống bóp còn 1 khung/giây), Windows, Linux, web, bản release có `CAPYBARA_ENABLED`, Flutter dưới 3.47.
 - Hiệu năng web, M3: Windows và Linux (quyền file, đường dẫn dữ liệu), Edge, điện thoại Android thật, trang có iframe khác site, trace của trang chuyển sang tiến trình khác giữa chừng (chỉ có test), so coverage với công cụ của trình duyệt.

@@ -10,6 +10,8 @@ import {
   type HeapClass,
   type HeapGrowthRow,
   type HeapPath,
+  type LighthouseInstall,
+  type LighthouseSummary,
   type PerfRecordingEntry,
   type PerfRecordingPayload,
   type PerfSlice,
@@ -39,7 +41,8 @@ export function recordingText(recording: PerfRecordingPayload, redact: Redactor,
   if (recording.state === 'failed') return [`${head}  failed: ${recording.error ?? 'no reason given'}`];
   if (recording.state !== 'done') return [`${head}  still ${recording.state === 'saving' ? 'being saved' : 'recording'}`];
   const lines = [head];
-  const { trace, cpu, heap, coverage } = recording;
+  const { trace, cpu, heap, coverage, lighthouse } = recording;
+  if (lighthouse) lines.push(...lighthouseLines(lighthouse, redact));
   if (trace) {
     lines.push(`  Main thread: ${workText(trace.work)}; ${trace.layouts} layouts, ${trace.styles} style updates, ${trace.gc.count} garbage collections.`);
     if (trace.longTasks === 0) lines.push('  No task of 50 ms or more.');
@@ -63,6 +66,32 @@ export function recordingText(recording: PerfRecordingPayload, redact: Redactor,
   if (recording.truncated) lines.push('  It stopped early, at the largest size kept.');
   for (const note of recording.notes ?? []) lines.push(`  ${note}`);
   lines.push(recording.gone ? '  Its file was deleted to make room for newer ones.' : `  The file, while Capybara runs and on its computer only: ${url}`);
+  return lines;
+}
+
+function lighthouseLines({ version, device, url, signedIn, scores, metrics, findings, passed, beforeAt }: LighthouseSummary, redact: Redactor): string[] {
+  const change = (now: number | null, before: number | undefined) => (now === null || before === undefined || now === before ? '' : ` (was ${before})`);
+  const lines = [
+    `  Lighthouse ${version} on ${redact.url(url)}, as on ${device === 'mobile' ? 'a mid-range phone on slow 4G' : 'a desktop computer'}, ${signedIn ? 'signed in as the page it was asked from' : 'on a first visit'}${beforeAt === undefined ? '' : `; compared with ${clock(beforeAt)}`}.`,
+    `  Scores of 100: ${scores.map(({ title, score, before }) => `${title} ${score ?? 'none'}${change(score, before)}`).join(', ')}.`,
+    `  ${metrics.map(({ id, text, value, before }) => `${id} ${text}${before !== undefined && Math.abs(value - before) >= (id === 'CLS' ? 0.01 : 50) ? ` (was ${id === 'CLS' ? before.toFixed(2) : duration(before)})` : ''}`).join(', ')}.`,
+  ];
+  for (const { id, title } of scores) {
+    const own = findings.filter((one) => one.category === id);
+    if (own.length === 0) continue;
+    lines.push(`  ${title}, to fix:`);
+    for (const one of own) {
+      const saved = [one.savedMs && duration(one.savedMs), one.savedBytes && formatBytes(one.savedBytes)].filter(Boolean).join(', ');
+      lines.push(`  - ${one.title}${saved ? `, saves ${saved}` : one.display ? `: ${one.display}` : ''}`);
+      for (const item of one.items.slice(0, 3)) {
+        const wasted = [item.wastedMs && duration(item.wastedMs), item.wastedBytes && formatBytes(item.wastedBytes)].filter(Boolean).join(', ');
+        lines.push(`      ${redact.url(item.text)}${item.detail ? `  ${redact.url(item.detail)}` : ''}${wasted ? `  (${wasted})` : ''}`);
+      }
+      const more = (one.count ?? one.items.length) - Math.min(one.items.length, 3);
+      if (more > 0) lines.push(`      and ${more} more`);
+    }
+  }
+  lines.push(`  ${passed} checks passed.`);
   return lines;
 }
 
@@ -201,6 +230,46 @@ export function registerRecordTool(server: McpServer, { connection, redact, run,
         const { recording, sessionId } = answer;
         const lines = recordingText(recording, redact, connection.recordingUrl(recording.id));
         return [`Recorded ${sessionHeader(meta)}${sessionId === meta.info.id ? '' : `, which came back as session ${sessionId}`}.`, ...lines].join('\n');
+      }),
+  );
+}
+
+/** The first run gets Lighthouse from npm, which can be slow. */
+const LIGHTHOUSE_MS = 5 * 60_000;
+
+export function registerLighthouseTool(server: McpServer, { connection, redact, run, pick: pickSession }: RecordingToolContext): void {
+  server.registerTool(
+    'run_lighthouse',
+    {
+      title: 'Run Lighthouse on a page',
+      description:
+        'Has Lighthouse load the page of a web session in a browser of its own, out of sight, and score its performance, accessibility, best practices and SEO, with what to fix and what that would save: about ten seconds. Run again on the same page, it says what each score was before, so take one before a change and one after. Use it on a production build for the performance score: a dev server sends far more code. For why a real interaction or page load was slow, get_performance knows more. The first time, Lighthouse has to be downloaded: the answer says how much, and it is fetched only with install.',
+      inputSchema: {
+        session,
+        url: z.string().optional().describe('The address to measure. Default: the page the session is on.'),
+        device: z.enum(['mobile', 'desktop']).optional().describe('As on a mid-range phone on slow 4G (mobile, the default) or on a desktop computer.'),
+        signed_in: z.boolean().optional().describe('With a copy of the cookies and storage of the page, which has to be read through Chrome: for a page behind a sign-in.'),
+        install: z.boolean().optional().describe('Download Lighthouse from npm when it is not on this computer. Only once the user agreed.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    (args) =>
+      run(async () => {
+        const meta = await pickSession(args.session);
+        if (meta.info.platform !== 'web') throw new Error(`${sessionHeader(meta)} is no web page, which is what Lighthouse measures.`);
+        const url = args.url === undefined ? meta.info.url : new URL(args.url, meta.info.url).href;
+        if (!url) throw new Error('Give the url of the page to measure.');
+        const answer = await connection.record<{ install: LighthouseInstall }>(
+          meta.info.id,
+          { kind: 'lighthouse', url, device: args.device ?? 'mobile', ...(args.signed_in && { signedIn: true }), ...(args.install && { install: true }) },
+          LIGHTHOUSE_MS,
+        );
+        if ('install' in answer) {
+          const { version, packages, download, disk, folder } = answer.install;
+          return `Lighthouse ${version} is not on this computer. Getting it downloads ${packages} packages from npm, ${formatBytes(download)}, into ${folder} (${formatBytes(disk)}); each is checked against the one Capybara was released with, and runs nothing as it is installed. Ask the user, then pass install: true.`;
+        }
+        const { recording } = answer;
+        return [`Measured for ${sessionHeader(meta)}.`, ...recordingText(recording, redact, `${connection.recordingUrl(recording.id)}/report`)].join('\n');
       }),
   );
 }

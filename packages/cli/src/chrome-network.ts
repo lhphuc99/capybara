@@ -323,6 +323,13 @@ export class ChromeNetwork {
 
   constructor(private readonly host: NetworkHost) {}
 
+  /** Of each origin the page asked lately, one address. */
+  addresses(): string[] {
+    const origins = new Map<string, string>();
+    for (const url of this.urls.keys()) if (/^https?:/.test(url)) origins.set(new URL(url).origin, url);
+    return [...origins.values()];
+  }
+
   /** A header of a recorded request whose value the session does not have. */
   hidden(id: string, name: string): string | undefined {
     return this.hiddenHeaders.get(id)?.[name];

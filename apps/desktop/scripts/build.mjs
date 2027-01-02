@@ -45,3 +45,5 @@ cpSync(path('../build/icon.png'), `${dist}icon.png`);
 // What measures pages read through Chrome is injected as text, which the bundle cannot hold: it is read from here.
 const vitals = join(dirname(createRequire(import.meta.url).resolve('web-vitals/attribution')), 'web-vitals.attribution.iife.js');
 cpSync(vitals, `${dist}web-vitals.attribution.iife.js`);
+// Runs in a process of its own. `.mjs`, as nothing here says that a `.js` is a module.
+cpSync(path('../../../packages/cli/dist/lighthouse-child.js'), `${dist}lighthouse-child.mjs`);

@@ -1,18 +1,19 @@
 import type { PerfProfilePayload, SourcePosition } from './index.js';
+import type { LighthouseSummary } from './lighthouse.js';
 
 // What Capybara records of a page when asked: a trace, a CPU profile, a heap snapshot, which code ran. The recording is
 // a file on the computer Capybara runs on, too large for the events of a session, which only tell of it and sum it up.
 
-export type RecordingKind = 'trace' | 'cpu' | 'heap' | 'coverage';
+export type RecordingKind = 'trace' | 'cpu' | 'heap' | 'coverage' | 'lighthouse';
 
-export const RECORDING_NAMES: Record<RecordingKind, string> = { trace: 'Trace', cpu: 'CPU profile', heap: 'Heap snapshot', coverage: 'Coverage' };
+export const RECORDING_NAMES: Record<RecordingKind, string> = { trace: 'Trace', cpu: 'CPU profile', heap: 'Heap snapshot', coverage: 'Coverage', lighthouse: 'Lighthouse' };
 
 /** Seconds a recording may go on. */
 export const RECORDING_MAX_SECONDS = 60;
 export const RECORDING_DEFAULT_SECONDS = 10;
 /** A heap this large is asked about first: the page stands still while it is written, and the file is about three times its size. */
 export const HEAP_CONFIRM_BYTES = 300 * 1024 * 1024;
-/** Under this path the server gives a recording to viewers on its own computer: `<id>` downloads the file, `<id>/view` is its `RecordingView`. */
+/** Under this path the server gives a recording to viewers on its own computer: `<id>` downloads the file, `<id>/view` is its `RecordingView`, `<id>/report` the page Lighthouse made. */
 export const RECORDINGS_PATH = '/recordings/';
 
 /** What the main thread did: running JavaScript, working out styles, layout, painting, collecting garbage. */
@@ -151,7 +152,7 @@ export interface PerfRecordingPayload {
   start?: number;
   /** Ms it may go on for while it records, and went on for after. */
   duration?: number;
-  /** 0 to 1, while the page's heap is written. */
+  /** 0 to 1, while the page's heap is written, or Lighthouse is installed. */
   progress?: number;
   /** Bytes of the file as it downloads. */
   size?: number;
@@ -170,6 +171,7 @@ export interface PerfRecordingPayload {
   cpu?: CpuSummary;
   heap?: HeapSummary;
   coverage?: CoverageSummary;
+  lighthouse?: LighthouseSummary;
 }
 
 /** What the browser itself did on the main thread, `[start, duration]` in ms from the recording's start. */

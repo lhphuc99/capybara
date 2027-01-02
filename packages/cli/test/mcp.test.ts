@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { lighthouseDir } from '../src/lighthouse-install.js';
 import { ViewerConnection } from '../src/mcp-connection.js';
 import { createMcpServer } from '../src/mcp.js';
 import { createServer, type CapybaraServer } from '../src/server.js';
@@ -20,6 +21,8 @@ const closers: Array<() => Promise<unknown> | void> = [];
 /** Storage writes and query actions the app was asked for. */
 const storageWrites: Array<{ method: string; params: unknown }> = [];
 const queryActions: unknown[] = [];
+/** Pages Lighthouse was asked to measure. */
+const measured: unknown[] = [];
 
 const STORAGE = [
   { key: 'user', value: '{"id":1,"name":"Ada","token":"abc123"}', size: 38, truncated: false },
@@ -100,7 +103,28 @@ beforeAll(async () => {
   api = http.createServer((_req, res) => res.writeHead(200).end());
   await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
   apiUrl = `http://127.0.0.1:${(api.address() as AddressInfo).port}/data`;
-  server = createServer({ port: 0, host: '127.0.0.1', version: 'test' });
+  const tools = mkdtempSync(join(tmpdir(), 'capybara-mcp-lh-'));
+  closers.push(() => rmSync(tools, { recursive: true, force: true }));
+  const lhr = JSON.parse(readFileSync(new URL('./fixtures/lighthouse.json', import.meta.url), 'utf8'));
+  server = createServer({
+    port: 0,
+    host: '127.0.0.1',
+    version: 'test',
+    lighthouse: {
+      dataDir: tools,
+      browsers: () => [{ name: 'Chrome', executable: '/nowhere' }],
+      install: async () => {
+        const folder = join(lighthouseDir(tools), 'node_modules', 'lighthouse');
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, 'package.json'), '{}');
+        return folder;
+      },
+      measure: async (job) => {
+        measured.push(job);
+        return { lhr, html: '<!doctype html>' };
+      },
+    },
+  });
   ({ port } = await server.start());
 
   app = new WebSocket(`ws://127.0.0.1:${port}/client`);
@@ -308,7 +332,7 @@ describe('capybara mcp', () => {
     ];
     const writes = ['act_on_query', 'clear_session', 'clear_storage', 'load_mocks', 'mock_request', 'reload_app', 'remove_session', 'remove_storage', 'save_mocks', 'send_request', 'set_storage'];
     // Keeps something in Capybara, and takes nothing away from the app or its records.
-    const keeps = ['record_performance', 'remove_mock', 'set_performance_baseline', 'set_performance_conditions'];
+    const keeps = ['record_performance', 'remove_mock', 'run_lighthouse', 'set_performance_baseline', 'set_performance_conditions'];
     expect(tools.map((tool) => tool.name).sort()).toEqual([...reads, ...writes, ...keeps].sort());
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBe(reads.includes(tool.name));
@@ -1057,6 +1081,29 @@ describe('capybara mcp', () => {
     ] as const) expect(await call('send_request', { ...at, id: 'q1', ...args })).toMatchObject({ isError: true, text: expect.stringContaining(why) });
     expect((await call('send_request', { ...at, id: 'img' })).text).toContain('not a request of the app’s own code');
     expect(sent).toHaveLength(3);
+  });
+
+  it('runs Lighthouse on a page, once the user agreed to download it, and sums its report up', async () => {
+    const { call } = await connect();
+    const page = new WebSocket(`ws://127.0.0.1:${port}/client`);
+    closers.push(() => page.close());
+    await new Promise((resolve) => page.once('open', resolve));
+    page.send(JSON.stringify({ t: 'hello', protocol: 1, session: { id: 'lh-1', appName: 'Cart', platform: 'web', sdk: { name: 'test', version: '0' }, startedAt: 1, url: 'http://localhost:5798/cart', plugins: [] } }));
+    const at = { session: 'lh-1' };
+    await vi.waitFor(async () => expect((await call('list_sessions')).text).toContain('lh-1'));
+    const asked = await call('run_lighthouse', at);
+    expect(asked).toMatchObject({ isError: false });
+    expect(asked.text).toContain('is not on this computer');
+    expect(asked.text).toContain('Ask the user, then pass install: true');
+    const first = (await call('run_lighthouse', { ...at, install: true, url: '/' })).text;
+    expect(measured.at(-1)).toMatchObject({ url: 'http://localhost:5798/', device: 'mobile' });
+    expect(first).toContain('Scores of 100: Performance 93, Accessibility 33, Best Practices 92, SEO 73, Agentic Browsing 50.');
+    expect(first).toContain('- Render-blocking requests, saves 1.95 s');
+    expect(first).toMatch(/\/recordings\/[\da-f-]+\/report/);
+    const again = (await call('run_lighthouse', { ...at, url: '/' })).text;
+    expect(again).toContain('compared with');
+    expect((await call('get_performance', { ...at, section: 'recordings' })).text).toContain('Accessibility 33');
+    expect((await call('run_lighthouse', { ...at, signed_in: true })).text).toContain('Only a page read through Chrome');
   });
 
   it('leaves out the tools that change things when read-only', async () => {

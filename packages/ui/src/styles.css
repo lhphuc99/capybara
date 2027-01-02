@@ -6024,6 +6024,195 @@ button.pf-loc-open:hover {
   white-space: nowrap;
 }
 
+.lh > .section {
+  margin-top: 18px;
+}
+
+.lh-scores a.btn {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.lh .tone-ok {
+  color: var(--ok);
+}
+
+.lh .tone-warn {
+  color: var(--warn);
+}
+
+.lh .tone-error {
+  color: var(--error);
+}
+
+.lh-form {
+  display: grid;
+  gap: 8px;
+}
+
+.lh-form .vm-input {
+  flex: 1 1 260px;
+}
+
+.lh-form .callout p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.lh-form .callout .btn:not(.primary) {
+  color: var(--text);
+}
+
+.lh-what,
+.lh > .note {
+  margin: 0;
+  padding: 8px 12px;
+}
+
+.lh-url {
+  font-family: var(--font-mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.lh-scores {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  padding: 10px 12px 14px;
+}
+
+.lh-score {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 72px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.lh-gauge circle {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 4;
+}
+
+.lh-gauge circle.of {
+  stroke: currentcolor;
+  stroke-linecap: round;
+}
+
+.lh-gauge text {
+  fill: currentcolor;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lh-change {
+  margin-left: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.lh-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px;
+  margin: 0;
+  border-block: 1px solid var(--border);
+  background: var(--border);
+}
+
+.lh-metrics > div {
+  padding: 8px 12px;
+  background: var(--bg);
+}
+
+.lh-metrics dt {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-metrics dd {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.lh-findings {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.lh-finding + .lh-finding {
+  border-top: 1px solid var(--border);
+}
+
+.lh-finding > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+
+.lh-finding > summary::-webkit-details-marker {
+  display: none;
+}
+
+.lh-finding > summary::before {
+  content: '▸';
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.lh-finding[open] > summary::before {
+  content: '▾';
+}
+
+.lh-title {
+  flex: 1 1 220px;
+}
+
+.lh-saved {
+  color: var(--warn);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lh-finding > .note {
+  max-width: 78ch;
+  margin: 0;
+  padding: 0 10px 8px 28px;
+}
+
+.lh-finding ul {
+  margin: 0;
+  padding: 0 10px 8px 28px;
+  list-style: none;
+}
+
+.lh-finding li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.lh-finding li code {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 .pf-rec-shots {
   position: relative;
   height: 62px;

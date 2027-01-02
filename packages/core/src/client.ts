@@ -85,6 +85,9 @@ export interface CapybaraClient {
 
 /** Where the active client lives on `globalThis`. The Metro bridge checks it to leave apps with the SDK alone. */
 export const CLIENT_GLOBAL = '__CAPYBARA_CLIENT__';
+/** Set in a page Capybara measures with Lighthouse: the SDK leaves it alone. */
+export const OFF_GLOBAL = '__CAPYBARA_OFF__';
+export const isTurnedOff = () => (globalThis as Record<string, unknown>)[OFF_GLOBAL] === true;
 const MAX_BATCH_EVENTS = 200;
 const MAX_BATCH_CHARS = 512 * 1024;
 
